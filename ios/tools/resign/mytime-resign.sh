@@ -58,8 +58,15 @@ fi
 if [[ ! -d "$SRC/.git" ]]; then
   git clone --quiet "$(git -C "$REPO" remote get-url origin)" "$SRC" >> "$LOG" 2>&1 || { log "取得に失敗"; notify "署名の更新に失敗" "ソースを取得できませんでした"; exit 1; }
 fi
-git -C "$SRC" fetch --quiet origin main >> "$LOG" 2>&1 && git -C "$SRC" checkout --quiet -B main origin/main >> "$LOG" 2>&1 \
-  || log "最新の取得に失敗（手元にある版でビルドする）"
+if ! git -C "$SRC" fetch --quiet origin main >> "$LOG" 2>&1 ||
+   ! git -C "$SRC" checkout --quiet -B main FETCH_HEAD >> "$LOG" 2>&1; then
+  log "main の取得に失敗（旧版の上書きを防ぐため、次の回にもう一度）"
+  if (( LEFT < 24 )); then
+    notify "署名の更新を待っています" "GitHub の main を取得できませんでした（残り ${LEFT} 時間）"
+  fi
+  exit 1
+fi
+log "GitHub main $(git -C "$SRC" rev-parse --short HEAD) をビルドする"
 
 # 署名の設定（チームとバンドルID）は手元だけのファイル。作業用の場所へ写す
 if [[ -f "$REPO/ios/Config/Local.xcconfig" ]]; then

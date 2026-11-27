@@ -54,6 +54,7 @@ final class ChatGPTLiveConnection {
 
     func scene(active isActive: Bool, model: AppModel) {
         active = isActive
+        LiveBackground.setChatGPTEnabled(connected)
         loop?.cancel()
         if !isActive {
             guard connected, backgroundSync == nil else { return }
@@ -117,6 +118,7 @@ final class ChatGPTLiveConnection {
         }
         token = key
         connectingKey = nil
+        LiveBackground.setChatGPTEnabled(true)
         await sync(model)
     }
 
@@ -130,6 +132,7 @@ final class ChatGPTLiveConnection {
         _ = try await request("/device/disconnect")
         SecItemDelete(Self.keychain as CFDictionary)
         token = nil
+        LiveBackground.setChatGPTEnabled(false)
         proposals = []
         held = [:]
         lastSent = nil
@@ -146,8 +149,9 @@ final class ChatGPTLiveConnection {
         }
     }
 
-    func sync(_ model: AppModel) async {
-        guard connected, !running, model.storeFailure == nil else { return }
+    @discardableResult
+    func sync(_ model: AppModel) async -> Bool {
+        guard connected, !running, !Task.isCancelled, model.storeFailure == nil else { return false }
         running = true
         defer { running = false }
         do {
@@ -155,7 +159,7 @@ final class ChatGPTLiveConnection {
             let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
             let generation = token
             let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
-            guard token == generation else { return }
+            guard token == generation, !Task.isCancelled else { return false }
             if shouldSend {
                 sent = snapshot
                 lastSent = .now
@@ -175,7 +179,7 @@ final class ChatGPTLiveConnection {
                     }
                 }
             }
-            guard token == generation else { return }
+            guard token == generation, !Task.isCancelled else { return false }
             proposals = (data["pending"]?.arrayValue ?? []).compactMap { row in
                 guard let id = row["id"]?.stringValue, results[id] == nil,
                       let created = row["created"]?.intValue, let payload = row["payload"] else { return nil }
@@ -185,11 +189,13 @@ final class ChatGPTLiveConnection {
             // 確認なしで反映して、結果をすぐ ChatGPT に返す
             if autoApply, !proposals.isEmpty, applyPending(model) {
                 running = false
-                await sync(model)
+                return await sync(model)
             }
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             failure = (error as? RepositoryError)?.description ?? error.localizedDescription
+            return false
         }
     }
 

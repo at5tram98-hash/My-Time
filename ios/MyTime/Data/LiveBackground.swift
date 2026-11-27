@@ -1,31 +1,65 @@
 import Foundation
 import BackgroundTasks
 
-/// アプリが閉じている間も、移動の区間の切り替わりなどで Live Activity を更新するための、裏での照合。
-/// iOS が実行の時刻を決めるため、頼んだ時刻より遅れることがある（遅れても、各区間の残りの分は OS が数える）
+/// Live Activity と ChatGPT の次回更新をひとつのバックグラウンド更新にまとめる。
+@MainActor
 enum LiveBackground {
     static let id = "com.fujiiyuuki.mytime.live"
+    private static let syncInterval: TimeInterval = 15 * 60
+    private static var activityDate: Date?
+    private static var chatGPTDate: Date?
+    private static var submittedDate: Date?
 
-    @MainActor
     static func register(model: AppModel) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
-            Task { @MainActor in
+            let refresh = Task { @MainActor in
+                submittedDate = nil
+                if let date = activityDate, date <= .now { activityDate = nil }
+                chatGPTDate = nil
+                setChatGPTEnabled(model.chatGPT.connected)
+
+                guard !Task.isCancelled else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
                 model.reload()
-                // ChatGPT からの変更も、アプリを開いていない間に取り込む（確認なしで反映）
-                await model.chatGPT.sync(model)
-                await LiveActivityCoordinator.shared.reconcile(model: model)
-                task.setTaskCompleted(success: true)
-                // ChatGPT とつないでいる間は、30分ごとにまた見に来る（iOS が時刻を決める）
-                if model.chatGPT.connected { schedule(at: Date().addingTimeInterval(30 * 60)) }
+                let synced = model.chatGPT.connected ? await model.chatGPT.sync(model) : true
+                if !Task.isCancelled { await LiveActivityCoordinator.shared.reconcile(model: model) }
+                task.setTaskCompleted(success: synced && !Task.isCancelled)
             }
+            task.expirationHandler = { refresh.cancel() }
         }
     }
 
-    static func schedule(at date: Date?) {
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
-        guard let date else { return }
-        let r = BGAppRefreshTaskRequest(identifier: id)
-        r.earliestBeginDate = date
-        try? BGTaskScheduler.shared.submit(r)
+    static func setChatGPTEnabled(_ enabled: Bool) {
+        if enabled {
+            // 画面の再表示や Live Activity の再計算では、予約済みの同期を先送りしない。
+            if chatGPTDate == nil { chatGPTDate = Date(timeIntervalSinceNow: syncInterval) }
+        } else {
+            chatGPTDate = nil
+        }
+        schedule()
+    }
+
+    static func setActivityDate(_ date: Date?) {
+        activityDate = date
+        schedule()
+    }
+
+    private static func schedule() {
+        guard let next = [activityDate, chatGPTDate].compactMap({ $0 }).min() else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+            submittedDate = nil
+            return
+        }
+        guard next != submittedDate else { return }
+        let request = BGAppRefreshTaskRequest(identifier: id)
+        request.earliestBeginDate = next
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            submittedDate = next
+        } catch {
+            Diagnostics.failure("chatgpt", error, context: "バックグラウンド更新を予約できませんでした")
+        }
     }
 }
