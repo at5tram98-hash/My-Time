@@ -12,6 +12,11 @@ struct MyTimeApp: App {
         UIScrollView.appearance().scrollsToTop = false
         // UI テスト・スクリーンショット用：起動引数 -inMemory で端末のデータに触れずに起動する
         let inMemory = ProcessInfo.processInfo.arguments.contains("-inMemory")
+        #if DEBUG
+        if inMemory, ProcessInfo.processInfo.arguments.contains("-resetTestPreferences"), let bundleID = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bundleID)
+        }
+        #endif
         var failure: String?
         do {
             container = try MyTimeSchema.container(inMemory: inMemory)
@@ -21,7 +26,13 @@ struct MyTimeApp: App {
             container = try! MyTimeSchema.container(inMemory: true)
         }
         let model = AppModel.live(container: container)
-        model.errorMessage = failure
+        #if DEBUG
+        if inMemory && ProcessInfo.processInfo.arguments.contains("-v4Fixture") {
+            do { try V4PreviewData.install(in: model) }
+            catch { model.errorMessage = "テストデータの準備に失敗しました：\(error.localizedDescription)" }
+        }
+        #endif
+        model.errorMessage = failure ?? model.errorMessage
         model.storeFailure = failure
         _model = State(initialValue: model)
         // 通知を押したときの受け口（起動の最初に設定しないと、閉じていたときの通知を受け取れない）

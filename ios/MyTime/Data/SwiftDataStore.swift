@@ -143,8 +143,10 @@ final class SwiftDataStore: RecordStore {
         do {
             try body()
             try context.save()
+            lastSaveError = nil
         } catch {
             context.rollback()
+            lastSaveError = error
             throw error
         }
     }

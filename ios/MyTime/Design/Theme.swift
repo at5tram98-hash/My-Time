@@ -24,7 +24,11 @@ extension SpecDef {
 struct GlassBackground<S: Shape>: ViewModifier {
     var shape: S
     var interactive = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(Color(.secondarySystemGroupedBackground), in: shape)
+        } else {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
@@ -34,6 +38,7 @@ struct GlassBackground<S: Shape>: ViewModifier {
         #else
         content.background(.regularMaterial, in: shape)
         #endif
+        }
     }
 }
 

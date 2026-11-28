@@ -91,8 +91,10 @@ struct DayTimeline: View {
         var person: MTCalendar? = nil
         /// 予定の前の移動時間（分）。札の上に「移動」の帯を出す
         var travel: Int? = nil
-        var movable: Bool { !tomorrow && (kind == .event || kind == .task) }
-        static func == (a: Block, b: Block) -> Bool { a.id == b.id && a.start == b.start && a.end == b.end && a.placed == b.placed && a.faded == b.faded && a.running == b.running && a.title == b.title && a.meta == b.meta && a.late == b.late && a.pending == b.pending && a.struck == b.struck && a.person?.id == b.person?.id && a.travel == b.travel }
+        var actual = false
+        var plannedOutline = false
+        var movable: Bool { !tomorrow && !actual && (kind == .event || kind == .task) }
+        static func == (a: Block, b: Block) -> Bool { a.id == b.id && a.start == b.start && a.end == b.end && a.placed == b.placed && a.faded == b.faded && a.running == b.running && a.title == b.title && a.meta == b.meta && a.late == b.late && a.pending == b.pending && a.struck == b.struck && a.person?.id == b.person?.id && a.travel == b.travel && a.actual == b.actual && a.plannedOutline == b.plannedOutline }
     }
 
     struct Meta: Equatable, Hashable {
@@ -131,7 +133,7 @@ struct DayTimeline: View {
                                     onMenu: { open(b) },
                                     onDragging: { dragging = $0 }
                                 )
-                                .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
+                                .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(2, CGFloat(b.placed.height) / 60 * hourHeight - 2))
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
                                 // 日を開いたとき、朝から順に札がふわっと出る
                                 .appearIn(delay: min(0.25, Double(b.placed.top) / 1440 * 0.35), rise: 6)
@@ -364,12 +366,19 @@ struct DayTimeline: View {
         }
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for t in tasks {
-            if t.kind == .do, let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
-                let end = delayInfo(t, now: now).delayed ? max(e, now) : e
-                let id = "task:\(t.id)"
-                add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
-                    Block(id: id, kind: .task, refId: t.id, title: t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: taskMeta(t), late: delayInfo(t, now: now).delayed)
-                })
+            if t.kind == .do {
+                for span in taskTimeSpans(t, now: now) where span.start < d1 && max(span.end, span.start + MINUTE) > d0 {
+                    let actual = span.source == .actual
+                    let id = "task:\(span.id)"
+                    add(taskLane, Draft(item: TimedItem(id: id, start: span.start, end: span.end)) { p in
+                        Block(id: id, kind: .task, refId: t.id, title: t.title, start: span.start, end: span.end,
+                              plannedEnd: span.end, color: taskColor(t), symbol: actual ? "clock.fill" : "calendar",
+                              lane: taskLane, placed: p, faded: actual && t.isDone, running: actual && span.running,
+                              meta: [Meta(symbol: actual ? "clock" : "calendar", text: actual ? "実績" : "予定")] + taskMeta(t),
+                              late: !actual && t.status == .notStarted && span.start < now,
+                              actual: actual, plannedOutline: !actual)
+                    })
+                }
             } else if t.kind == .check, let c = t.checkAt, c >= d0, c < d1 {
                 let id = "check:\(t.id)"
                 add(taskLane, Draft(item: TimedItem(id: id, start: c, end: c + 15 * MINUTE)) { p in
@@ -390,16 +399,16 @@ struct DayTimeline: View {
         var runs = mr.history.filter { $0.finishedAt != nil }
         if let a = mr.active { runs.append(a) }
         for r in runs {
-            let st = r.startedAt, en = r.finishedAt ?? max(now, r.startedAt + 5 * MINUTE)
+            let st = r.startedAt, en = r.finishedAt ?? r.pausedAt ?? now
             guard st < d1, en > d0 else { continue }
             let id = "morning:\(r.id)"
             let running = r.finishedAt == nil
             // 朝のタスクを実行中なら、そのタスクの札で見せる（同じものを2つ並べない）
-            if running && model.tasks.contains(where: { $0.specType == .morning && $0.status == .running }) { continue }
-            add(taskLane, Draft(item: TimedItem(id: id, start: st, end: max(en, st + 15 * MINUTE))) { p in
+            if let taskID = r.taskID, model.tasks.contains(where: { $0.id == taskID && $0.actualStart != nil }) { continue }
+            add(taskLane, Draft(item: TimedItem(id: id, start: st, end: en)) { p in
                 Block(id: id, kind: .session, refId: "morning:", title: running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 \(Int((en - st) / MINUTE))分",
-                      start: st, end: max(en, st + 15 * MINUTE), plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
-                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [])
+                      start: st, end: en, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
+                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [], actual: true)
             })
         }
         // 計画：前の日に立てたこの日の計画（承認済みなら承認した時点のまま）を灰色で並べる
@@ -414,7 +423,7 @@ struct DayTimeline: View {
             }
         }
         func place(_ list: [Draft]) -> [Block] {
-            let placed = Dictionary(layoutDay(list.map(\.item), day: d0, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let placed = Dictionary(layoutDay(list.map(\.item), day: d0, minMinutes: 1, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return list.compactMap { d in placed[d.item.id].map(d.make) }
         }
         return place(mains) + place(details) + place(tomorrowDrafts)
@@ -423,13 +432,6 @@ struct DayTimeline: View {
     private func taskColor(_ t: MTTask) -> Color {
         if let c = t.extra?["color"]?.stringValue { return Color(hex: c) }
         return t.specType.flatMap { SPEC_BY_ID[$0]?.tint } ?? .accentColor
-    }
-
-    /// 持ち物（予定の「持ち物」。以前の種類の項目も読む）
-    private func bringList(_ extra: JSONValue?) -> [String] {
-        var e = MTEvent.make(title: "", calendarId: "", start: 0, end: 0, now: 0)
-        e.extra = extra
-        return BelongingsList.eventItems(e)
     }
 
     private func firstLine(_ s: String) -> String? {
@@ -457,7 +459,7 @@ struct DayTimeline: View {
     private func taskMeta(_ t: MTTask) -> [Meta] {
         var m: [Meta] = []
         if let p = PlaceValue(t.extra?["place"])?.name ?? t.location, !p.isEmpty { m.append(Meta(symbol: "mappin", text: p)) }
-        let b = bringList(t.extra)
+        let b = model.belongingsSelection(source: "task:\(t.id)").map(\.name)
         if !b.isEmpty { m.append(Meta(symbol: "bag", text: b.joined(separator: "・"))) }
         if let n = firstLine(t.notes) { m.append(Meta(symbol: "note.text", text: n)) }
         let subs = model.subtasks(of: t.id)
@@ -552,7 +554,7 @@ struct DayTimeline: View {
         } else if b.kind == .task {
             Button("削除", role: .destructive) {
                 guard let snap = model.tasks.first(where: { $0.id == b.refId }) else { return }
-                model.perform("削除しました", undo: { try model.repo.saveTask(snap, isNew: true) }) { try model.repo.deleteTask(b.refId) }
+                model.perform("削除しました", undo: { try model.repo.restoreDeletedTask(snap) }) { try model.repo.deleteTask(b.refId) }
             }
         }
         Button("キャンセル", role: .cancel) {}
@@ -619,7 +621,10 @@ struct TimelineBlock: View {
     }
 
     var body: some View {
-        blockCard
+        Group {
+            if CGFloat(block.placed.height) / 60 * hourHeight < 22 { shortMarker }
+            else { blockCard }
+        }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(.isButton)
@@ -635,6 +640,30 @@ struct TimelineBlock: View {
             }
     }
 
+    /// A short task keeps its true duration mark; the separate invisible hit target remains 44 pt.
+    private var shortMarker: some View {
+        let height = max(2, CGFloat(block.placed.height) / 60 * hourHeight - 2)
+        let muted = block.struck || block.tomorrow || (block.person != nil && Prefs.dimOthers)
+        let color = muted ? Color.secondary : block.color
+        let offset = drag.active && block.movable ? CGFloat(ghost.start - block.start) / CGFloat(HOUR) * hourHeight : 0
+        return RoundedRectangle(cornerRadius: 2)
+            .fill(block.plannedOutline || muted ? color.opacity(0.15) : color)
+            .overlay { if block.plannedOutline || muted { RoundedRectangle(cornerRadius: 2).strokeBorder(color, lineWidth: 1) } }
+            .frame(height: height)
+            .overlay(alignment: .topLeading) {
+                Text("\(block.actual ? "実績 " : "")\(block.title)")
+                    .font(.caption2.weight(.medium)).lineLimit(1).padding(.leading, 4).offset(y: height + 1)
+                    .strikethrough(block.struck).foregroundStyle(muted ? .secondary : .primary)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .top) {
+                pressRecognizer(edge: nil).frame(height: 44).accessibilityHidden(true)
+            }
+            .offset(y: offset)
+            .onChange(of: drag.active) { _, active in onDragging(active) }
+            .zIndex(drag.active ? 10 : 0)
+    }
+
     private var blockCard: some View {
         let shape = RoundedRectangle(cornerRadius: block.kind == .check ? 10 : 7, style: .continuous)
         let g = ghost
@@ -647,7 +676,7 @@ struct TimelineBlock: View {
         // 予定＝色で塗った札、タスク＝白い札に色の帯、確認＝丸い札、翌日計画＝灰色
         // 取り消した予定は計画と同じく灰色（塗らずに枠だけ）
         // ほかの人の予定は塗らずに、うすい枠だけ（自分の予定より目立たせない）
-        let filled = block.kind == .event && !block.tomorrow && !block.struck && !(block.person != nil && Prefs.dimOthers)
+        let filled = (block.kind == .event || block.actual) && !block.tomorrow && !block.struck && !(block.person != nil && Prefs.dimOthers)
         let fg: Color = block.tomorrow || block.struck ? .secondary : filled ? .white : .primary
         let sub: Color = block.tomorrow || block.struck ? Color.secondary.opacity(0.8) : filled ? .white.opacity(0.85) : .secondary
         // 取り消した予定・横に並んで細い札は、名前と時刻だけ（場所などは出さない）
@@ -663,7 +692,7 @@ struct TimelineBlock: View {
                     Image(systemName: statusSymbol).imageScale(.small)
                         .foregroundStyle(block.tomorrow ? Color.secondary : filled ? Color.white : block.running ? Color.green : block.late ? Color.red : block.color)
                     Text(block.title).lineLimit(h > 60 ? 2 : 1)
-                        .strikethrough((block.faded && block.kind != .event) || block.struck)
+                        .strikethrough((block.faded && block.kind != .event && !block.actual) || block.struck)
                         .layoutPriority(1)
                     if compact {
                         Text(model.hm(block.start)).font(.caption2).monospacedDigit().foregroundStyle(sub).lineLimit(1)
@@ -672,7 +701,7 @@ struct TimelineBlock: View {
                 }
                 .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                 if !compact {
-                    Text("\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・遅れ" : ""))
+                    Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : ""))
                         .font(.caption2).monospacedDigit().foregroundStyle(block.late ? Color.red : sub)
                 }
                 // 場所・持ち物・メモ（入る分だけ）
@@ -692,7 +721,9 @@ struct TimelineBlock: View {
         let decorated = content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(fg)
         .background {
-            if block.tomorrow || block.struck {
+            if block.plannedOutline {
+                shape.fill(block.color.opacity(0.06))
+            } else if block.tomorrow || block.struck {
                 shape.fill(Color(.tertiarySystemFill))
             } else if filled {
                 shape.fill(block.color.gradient.opacity(block.faded ? 0.45 : 0.92))
@@ -703,6 +734,7 @@ struct TimelineBlock: View {
         }
         .overlay {
             if clash { shape.strokeBorder(Color.red, lineWidth: 2) }
+            else if block.plannedOutline { shape.strokeBorder(block.color.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if block.running { shape.strokeBorder(Color.green, lineWidth: 2) }
             else if block.tomorrow { shape.strokeBorder(Color.gray.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if !filled { shape.strokeBorder(Color(.separator).opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: block.kind == .session ? [3, 2] : [])) }
@@ -763,6 +795,8 @@ struct TimelineBlock: View {
         var text = block.struck ? "取り消した" : ""
         if let person = block.person { text += "\(person.name)の" }
         if block.tomorrow { text += "計画の" }
+        if block.actual { text += "実績の" }
+        if block.plannedOutline { text += "予定時刻の" }
         text += "\(kind) \(block.title)、\(model.hm(block.start))〜\(model.hm(block.end))"
         if block.late { text += "、遅れ" }
         if block.pending { text += "、調整中" }

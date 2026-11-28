@@ -67,11 +67,19 @@ public struct NextAction: Equatable, Sendable {
 
 /// 今やること（Web 版 nextAction と同じ優先順位）
 public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs, time: DomainTime = .current) -> NextAction {
-    if let r = tasks.first(where: { $0.kind == .do && $0.status == .running }) {
+    let tasks = tasks.filter { !$0.isArchived }
+    let events = events.filter { !$0.isStruck }
+    if let r = tasks.filter({ $0.kind == .do && $0.status == .running }).min(by: {
+        ($0.actualStart ?? $0.createdAt, $0.id) < ($1.actualStart ?? $1.createdAt, $1.id)
+    }) {
         return NextAction(kind: .continue, title: r.title, detail: "実行中", taskId: r.id)
     }
-    let due = tasks.filter { $0.kind == .do && $0.status == .notStarted && $0.plannedStart != nil && ($0.plannedEnd ?? 0) > now && $0.plannedStart! <= now + 30 * MINUTE }.min { $0.plannedStart! < $1.plannedStart! }
-    let ev = events.filter { !$0.event.allDay && $0.start > now && $0.start < now + 3 * HOUR }.min { $0.start < $1.start }
+    let today = time.startOfDay(now)
+    let due = tasks.filter { t in
+        guard t.kind == .do, t.status == .notStarted, let start = t.plannedStart else { return false }
+        return start <= now + 30 * MINUTE && (start >= today || (t.plannedEnd ?? start) > today)
+    }.min { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }
+    let ev = events.filter { !$0.event.allDay && $0.start > now && $0.start < now + 3 * HOUR }.min { ($0.start, $0.id) < ($1.start, $1.id) }
     if let ev, let tm = ev.event.travelMinutes, tm > 0 {
         let leave = ev.start - EpochMs(tm) * MINUTE
         if leave - now <= 30 * MINUTE && (due == nil || leave <= due!.plannedStart!) {
@@ -79,16 +87,27 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
         }
     }
     if let due { return NextAction(kind: .start, title: due.title, detail: due.plannedStart! <= now ? "\(time.hm(due.plannedStart!))開始の予定" : "\(time.hm(due.plannedStart!))から", taskId: due.id, at: due.plannedStart) }
-    if let cur = events.first(where: { !$0.event.allDay && $0.start <= now && $0.end > now }) {
+    if let paused = tasks.filter({ $0.kind == .do && $0.status == .paused }).min(by: { ($0.actualStart ?? $0.createdAt, $0.id) < ($1.actualStart ?? $1.createdAt, $1.id) }) {
+        return NextAction(kind: .start, title: paused.title, detail: "一時停止中・再開できます", taskId: paused.id)
+    }
+    if let cur = events.filter({ !$0.event.allDay && $0.start <= now && $0.end > now }).min(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
         return NextAction(kind: .event, title: cur.title, detail: "\(time.hm(cur.end))まで", eventId: cur.id, at: cur.end)
     }
     let dayEnd = time.addDays(time.startOfDay(now), 1)
-    let upTask = tasks.filter { $0.kind == .do && $0.status == .notStarted && ($0.plannedStart ?? 0) > now && ($0.plannedStart ?? .max) < dayEnd }.min { $0.plannedStart! < $1.plannedStart! }
+    let upTask = tasks.filter { $0.kind == .do && $0.status == .notStarted && ($0.plannedStart ?? 0) > now && ($0.plannedStart ?? .max) < dayEnd }.min { ($0.plannedStart!, $0.id) < ($1.plannedStart!, $1.id) }
     var cands: [NextAction] = []
     if let upTask { cands.append(NextAction(kind: .start, title: upTask.title, detail: "\(time.hm(upTask.plannedStart!))から", taskId: upTask.id, at: upTask.plannedStart)) }
     if let ev { cands.append(NextAction(kind: .event, title: ev.title, detail: "\(time.hm(ev.start))から", eventId: ev.id, at: ev.start)) }
-    if let c = cands.min(by: { ($0.at ?? 0) < ($1.at ?? 0) }) { return c }
-    if let inbox = tasks.filter({ !$0.isDone && $0.kind == .do && $0.plannedStart == nil }).min(by: { ($0.deadline ?? .max) < ($1.deadline ?? .max) }) {
+    let firstCandidate = cands.min { (a: NextAction, b: NextAction) -> Bool in
+        let leftTime: EpochMs = a.at ?? 0
+        let rightTime: EpochMs = b.at ?? 0
+        if leftTime != rightTime { return leftTime < rightTime }
+        let leftID: String = a.taskId ?? a.eventId ?? ""
+        let rightID: String = b.taskId ?? b.eventId ?? ""
+        return leftID < rightID
+    }
+    if let firstCandidate { return firstCandidate }
+    if let inbox = tasks.filter({ !$0.isDone && $0.kind == .do && $0.plannedStart == nil }).min(by: { ($0.deadline ?? .max, $0.id) < ($1.deadline ?? .max, $1.id) }) {
         return NextAction(kind: .plan, title: inbox.title, detail: inbox.deadline.map { "期限 \(time.dayLabel($0))・時間を決めましょう" } ?? "いつやるか決めていません", taskId: inbox.id)
     }
     return NextAction(kind: .free, title: "この後の予定はありません", detail: "自由に過ごせる時間です")

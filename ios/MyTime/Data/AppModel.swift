@@ -86,52 +86,86 @@ final class AppModel {
         outboxPending = repo.store.outbox().filter { $0["synced"]?.intValue == 0 }.count
     }
 
-    // MARK: 朝の自動配置（今日と明日。最初の「自分」の予定の2時間前）
+    // MARK: 朝の自動配置（予定・タスクと起床アラームで同じ計算を使う）
 
-    /// 予定が変わったら朝も置き直す。手で動かした・始めた朝はそのまま（MorningAuto）
     func autoPlaceMornings() {
-        // 前の日から続いたままの朝は終わりにする（ロック画面に「経過25時間」と出続けないように）
-        var m = morning
-        if m.closeStale(now: now) { saveMorning(m) }
+        // 長時間の実行を完了と推測しない。本人が準備画面で実績を確定する。
         if placeMornings() { reload() }
         syncWakeAlarms()
     }
 
-    /// 自動の起床アラーム（これから7日分）。最初の予定・移動時間・準備の見込みから、ゆとりを持った時刻を毎回計算する。
-    /// 予定が変わるたびに通知・アラームの予約し直しで入れ替わるので、アプリを開かなくても毎朝その日に合った時刻で鳴る
-    var autoWakeAlarms: [WakeAlarm] {
-        guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
-        let prep = max(30, morning.estimate().minutes)
-        return MorningAuto.wakeAlarms(now: now, prepMinutes: prep, time: time) { d in
-            self.myEvents(from: d, to: self.time.addDays(d, 1))
-                .filter { !$0.event.allDay && $0.start >= d }
-                .min { $0.start < $1.start }
-                .map { (start: $0.start, travel: $0.event.travelMinutes) }
-        }
+    func morningPlanning(on day: EpochMs) -> MorningPlanningResult {
+        let day = time.startOfDay(day)
+        let estimate = morning.estimate()
+        let occurrences = myEvents(from: time.addDays(day, -1), to: time.addDays(day, 1))
+        return MorningAuto.planning(day: day, events: occurrences, tasks: tasks,
+                                    prepMinutes: estimate.minutes, unknownSteps: estimate.unknown,
+                                    bufferMinutes: morning.bufferMinutes, time: time)
     }
 
-    /// 前の形（曜日くり返しの「自動」アラームを朝の設定に入れていた）を外す
+    var nextMorningAnchor: MorningAnchor? {
+        (0..<2).flatMap { offset in
+            let day = time.addDays(time.startOfDay(now), offset)
+            return MorningAuto.candidates(day: day, events: myEvents(from: day, to: time.addDays(day, 1)), tasks: tasks, time: time)
+        }.filter { $0.start > now }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.first
+    }
+
+    /// 7日分。固定された朝はその開始を尊重し、生成分は同じ planning の開始で鳴らす。
+    var autoWakeAlarms: [WakeAlarm] {
+        guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
+        var plans: [MorningPlan] = []
+        for offset in 0..<7 {
+            let day = time.addDays(time.startOfDay(now), offset)
+            guard !repo.isAutoMorningSkipped(day: day, time: time) else { continue }
+            let dayMornings = tasks.filter {
+                $0.specType == .morning && !$0.isArchived && $0.plannedStart.map { time.isSameDay($0, day) } == true
+            }
+            if dayMornings.contains(where: { $0.isDone || $0.status == .running || $0.status == .paused }) { continue }
+            let fixed = dayMornings.filter { !$0.isAutoMorning || !MorningAuto.canReposition($0) }
+                .sorted { ($0.plannedStart ?? 0, $0.id) < ($1.plannedStart ?? 0, $1.id) }.first
+            var plan = morningPlanning(on: day).plan
+            if let fixed, let start = fixed.plannedStart {
+                let duration = max(0, morning.estimate().minutes)
+                if plan == nil {
+                    let anchor = MorningAnchor(id: "manual:\(fixed.id)", kind: .task, title: fixed.title,
+                                               start: fixed.plannedEnd ?? start, travelMinutes: 0)
+                    plan = MorningPlan(anchor: anchor, start: start, end: fixed.plannedEnd ?? start,
+                                       leaveAt: fixed.plannedEnd ?? start, prepMinutes: duration,
+                                       belongingsMinutes: MorningAuto.belongingsMinutes, bufferMinutes: morning.bufferMinutes)
+                } else {
+                    plan?.start = start
+                    plan?.end = fixed.plannedEnd ?? start + EpochMs(duration) * MINUTE
+                }
+            }
+            if let plan { plans.append(plan) }
+        }
+        return MorningAuto.wakeAlarms(plans: plans, now: now, time: time)
+    }
+
     func syncWakeAlarms() {
         guard !isPreview else { return }
-        let r = morning
-        let cleaned = MorningAuto.removeLegacyAutoAlarms(r)
-        if cleaned.alarms != r.alarms { saveMorning(cleaned) }
+        let routine = morning
+        let cleaned = MorningAuto.removeLegacyAutoAlarms(routine)
+        if cleaned.alarms != routine.alarms { saveMorning(cleaned) }
     }
     static let autoWakeKey = "morning.autoWake"
 
-    /// 置いた・動かした・外したら true
     private func placeMornings() -> Bool {
-        let est = morning.estimate().minutes
-        let minutes = est > 0 ? est : 60
+        let estimate = morning.estimate()
         var changed = false
-        // 試作の版が置いた形の古い朝（autoMorning が文字の日付）は外す（新しい形で置き直す）
-        for t in tasks where t.extra?["autoMorning"]?.stringValue != nil && t.status == .notStarted {
-            try? repo.deleteTask(t.id, byUser: false); changed = true
-        }
-        for i in 0..<2 {
-            let d = time.addDays(time.startOfDay(now), i)
-            let occ = expandAll(events, from: d, to: time.addDays(d, 1), time: time).filter { $0.event.calendarId == MTCalendar.selfId }
-            if (try? repo.autoPlaceMorning(day: d, events: occ, minutes: minutes, time: time)) != nil { changed = true }
+        do {
+            changed = try repo.preserveLegacyAutoMornings(time: time)
+            for offset in 0..<7 {
+                let day = time.addDays(time.startOfDay(now), offset)
+                // 前日から続く予定も衝突判定に含める。
+                let occurrences = expandAll(events, from: time.addDays(day, -1), to: time.addDays(day, 1), time: time)
+                    .filter { $0.event.calendarId == MTCalendar.selfId }
+                if try repo.autoPlaceMorning(day: day, events: occurrences, minutes: estimate.minutes,
+                                             unknownSteps: estimate.unknown, bufferMinutes: morning.bufferMinutes, time: time) != nil { changed = true }
+            }
+        } catch {
+            errorMessage = "朝の自動配置を保存できませんでした。\(error.localizedDescription)"
+            Diagnostics.failure("morning", error, context: "朝の自動配置")
         }
         return changed
     }
