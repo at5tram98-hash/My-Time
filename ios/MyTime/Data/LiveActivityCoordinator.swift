@@ -297,7 +297,7 @@ final class LiveActivityCoordinator {
 
         // 朝：実行中の朝
         let m = model.morning
-        if let r = m.active, r.finishedAt == nil, let cur = r.current {
+        if let r = m.active, r.finishedAt == nil, !r.needsReview(now: now), let cur = r.current {
             let elapsed = r.elapsed(now: now)
             out.append(Item(
                 candidate: LiveCandidate(id: "morning:\(r.id)", kind: .morning, showFrom: r.startedAt, showUntil: now + 4 * HOUR, start: r.startedAt),
@@ -305,7 +305,7 @@ final class LiveActivityCoordinator {
                                elapsedFrom: date(now - elapsed), pausedElapsed: r.isPaused ? Double(elapsed) / 1000 : nil,
                                progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name, status: r.isPaused ? "一時停止中" : nil,
                                tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: true,
-                               token: "\(r.id):\(r.index)", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run"),
+                               token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run"),
                 staleAt: now + 4 * HOUR))
         }
 
@@ -328,6 +328,8 @@ final class LiveActivityCoordinator {
 
         // 実行中のタスク（勉強は種類で分ける）
         for t in model.tasks where t.status == .running {
+            // 同じ準備を「朝」と「タスク」の2枚として出さない。長時間の未確認も自動完了せず画面で確認する。
+            if t.specType == .morning, m.active?.taskID == t.id { continue }
             let study = t.specType?.isExamLike == true || t.specType == .assignment || t.specType == .report || t.extra?["studyFor"] != nil
             let worked = workedMs(t, at: now)
             let kind: LiveKind = study ? .study : .task
@@ -368,24 +370,24 @@ enum LiveActions {
         case "morning":
             let parts = value.split(separator: ":").map(String.init)
             guard let op = parts.first else { return false }
-            var x = model.morning
-            guard var run = x.active else { return false }
-            if parts.count >= 3, let idx = Int(parts[2]) {
-                // 押した表示の工程と、保存されているいまの工程が違う → すでに処理済み
-                guard parts[1] == run.id, idx == run.index else { return true }
+            guard let run = model.morning.active else { return true }
+            if parts.count >= 3, let index = Int(parts[2]) {
+                guard parts[1] == run.id, index == run.index else { return true }
             }
-            let now = model.now
+            if parts.count >= 4 {
+                guard parts[3] == (run.isPaused ? "paused" : "running") else { return true }
+            }
+            let ok: Bool
             switch op {
-            case "complete": run.complete(now: now)
-            case "skip": run.complete(now: now, skipped: true)
-            case "back": run.back(now: now)
-            case "pause": run.isPaused ? run.resume(now: now) : run.pause(now: now)
+            case "complete", "skip":
+                guard let step = run.current else { return true }
+                ok = model.advanceMorning(runID: run.id, stepID: step.id, skipped: op == "skip") != nil
+            case "back":
+                ok = model.controlMorning(runID: run.id, index: run.index, action: .back)
+            case "pause":
+                ok = model.controlMorning(runID: run.id, index: run.index, action: run.isPaused ? .resume : .pause)
             default: return false
             }
-            x.active = run
-            if run.finishedAt != nil { x.finishActive() }
-            model.saveMorning(x)
-            let ok = model.lastSaveSucceeded
             Diagnostics.record("live", ok: ok, ok ? "ロック画面の操作（朝）を保存" : "ロック画面の操作（朝）を保存できませんでした")
             return ok
         case "finishTask":

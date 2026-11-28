@@ -32,18 +32,34 @@ extension AppModel {
     }
 
     /// 保存する。message を付けると、iPhone を振って元に戻せる
-    func setLifeValue<T: Encodable>(_ key: LifeKey, _ value: T, message: String? = nil) {
-        guard let json = try? JSONValue.from(value) else { return }
+    @discardableResult
+    func setLifeValue<T: Encodable>(_ key: LifeKey, _ value: T, message: String? = nil) -> Bool {
+        let json: JSONValue
+        do { json = try JSONValue.from(value) }
+        catch { errorMessage = error.localizedDescription; return false }
         let before = settings.raw[key.rawValue] ?? .null
-        guard before != json else { return }
-        updateSettings { s in s.raw = s.raw.merging(.object([key.rawValue: json])) }
+        guard before != json else { return true }
+        let saved = perform {
+            try repo.store.transaction {
+                var current = repo.settings()
+                current.raw = current.raw.merging(.object([key.rawValue: json]))
+                repo.store.putSettings(current.json)
+            }
+        }
+        guard saved else { return false }
         if let message {
             toast = Toast(text: message, undo: { [weak self] in
-                self?.updateSettings { s in s.raw = s.raw.merging(.object([key.rawValue: before])) }
-                if let self { LiveActivityCoordinator.shared.refresh(model: self) }
+                self?.perform {
+                    guard let self else { return }
+                    try self.repo.store.transaction {
+                        var current = self.repo.settings()
+                        current.raw = current.raw.merging(.object([key.rawValue: before]))
+                        self.repo.store.putSettings(current.json)
+                    }
+                }
             })
         }
-        LiveActivityCoordinator.shared.refresh(model: self)
+        return true
     }
 
     // MARK: いつもの持ち物
@@ -64,15 +80,61 @@ extension AppModel {
     // MARK: 清掃
 
     var cleaning: CleaningBook { lifeValue(.cleaning, as: CleaningBook.self) ?? .template() }
-    func saveCleaning(_ b: CleaningBook, message: String? = nil) { setLifeValue(.cleaning, b, message: message) }
+    @discardableResult
+    func saveCleaning(_ b: CleaningBook, message: String? = nil) -> Bool { setLifeValue(.cleaning, b, message: message) }
 
     // MARK: 朝
 
     var morning: MorningRoutine { lifeValue(.morning, as: MorningRoutine.self) ?? .template() }
-    func saveMorning(_ r: MorningRoutine, message: String? = nil) {
-        setLifeValue(.morning, r, message: message)
-        Task { await AlarmService.sync(model: self) }
-        finishMorningTasksIfDone()
+    @discardableResult
+    func saveMorning(_ r: MorningRoutine, message: String? = nil) -> Bool {
+        let previous = morning
+        let saved = perform(message, undo: message == nil ? nil : { try self.repo.saveMorningConfiguration(previous) }) {
+            try repo.saveMorningConfiguration(r)
+        }
+        if saved { Task { await AlarmService.sync(model: self) } }
+        return saved
+    }
+
+    @discardableResult
+    func startMorning(taskID: String? = nil) -> Bool {
+        let at = now
+        return perform { try repo.beginMorning(taskID: taskID, at: at, time: time) }
+    }
+
+    @discardableResult
+    func advanceMorning(runID: String, stepID: String, skipped: Bool = false) -> MorningRun? {
+        var result: MorningRun?
+        let at = now
+        let saved = perform { result = try repo.advanceMorning(runID: runID, expectedStepID: stepID, at: at, skipped: skipped) }
+        return saved ? result : nil
+    }
+
+    @discardableResult
+    func controlMorning(runID: String, index: Int? = nil, action: MorningControl) -> Bool {
+        let at = now
+        return perform { try repo.controlMorning(runID: runID, expectedIndex: index, action: action, at: at) }
+    }
+
+    @discardableResult
+    func completeMorning(runID: String) -> MorningRun? {
+        var result: MorningRun?
+        let at = now
+        let saved = perform { result = try repo.completeMorning(runID: runID, at: at) }
+        return saved ? result : nil
+    }
+
+    /// 古い履歴は案内しない。新しい完了のみ、同日の1回を共通入口で消費する。
+    var pendingMorningCompletion: MorningRun? {
+        morning.history.first { $0.belongingsPending == true && $0.finishedAt.map { time.isSameDay($0, now) } == true }
+    }
+
+    @discardableResult
+    func consumeMorningBelongings(runID: String) -> MorningRun? {
+        var result: MorningRun?
+        let at = now
+        let saved = perform { result = try repo.consumeMorningBelongings(runID: runID, at: at) }
+        return saved ? result : nil
     }
 
     // MARK: Live Activity の設定

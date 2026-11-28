@@ -7,18 +7,73 @@ final class MyTimeUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-inMemory"]
+        app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
     }
 
-    /// 4つのタブすべてに移動でき、それぞれの画面が出る
+    /// 今日はカレンダーへ統合され、3つのタブに移動できる。
     func testAllTabsReachable() {
-        for (tab, title) in [("カレンダー", nil), ("タスク", "タスク"), ("その他", "その他"), ("今日", nil)] as [(String, String?)] {
+        XCTAssertFalse(app.tabBars.buttons["今日"].exists)
+        for (tab, title) in [("カレンダー", nil), ("タスク", "タスク"), ("その他", "その他")] as [(String, String?)] {
             let b = app.tabBars.buttons[tab]
             XCTAssertTrue(b.waitForExistence(timeout: 5), "\(tab) のタブ")
             b.tap()
             if let title { XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 3), "\(title) の画面") }
         }
+    }
+
+    func testV4CalendarCleaningAndAudioScreens() {
+        app.terminate()
+        app.launchArguments.append("-v4Fixture")
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["カレンダー"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["今日の行動"].waitForExistence(timeout: 5))
+        capture("v4-native-calendar")
+
+        app.tabBars.buttons["タスク"].tap()
+        let cleaning = app.staticTexts["清掃"].firstMatch
+        XCTAssertTrue(cleaning.waitForExistence(timeout: 5)); cleaning.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["cleaning.floorPlan"].waitForExistence(timeout: 5))
+        capture("v4-native-cleaning-map")
+
+        app.tabBars.buttons["その他"].tap()
+        let audio = app.staticTexts["Audio Center"].firstMatch
+        var attempts = 0
+        while !audio.isHittable && attempts < 12 { app.swipeUp(velocity: .slow); attempts += 1 }
+        XCTAssertTrue(audio.isHittable); audio.tap()
+        XCTAssertTrue(app.navigationBars["Audio Center"].waitForExistence(timeout: 5))
+        let enabled = app.switches["audio.enabled"]
+        XCTAssertTrue(enabled.waitForExistence(timeout: 5)); enabled.tap()
+        capture("v4-native-audio-disconnected")
+        app.tabBars.buttons["カレンダー"].tap()
+        let control = app.buttons["MyTimeコントロールセンターを開く"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5)); control.tap()
+        XCTAssertTrue(app.navigationBars["コントロールセンター"].waitForExistence(timeout: 5))
+        capture("v4-native-control-center")
+        app.navigationBars.buttons["閉じる"].tap()
+        XCTAssertTrue(app.tabBars.buttons["カレンダー"].isSelected)
+    }
+
+    func testV4MorningCompletionOpensBelongings() {
+        app.terminate(); app.launchArguments.append("-v4Fixture"); app.launch()
+        app.tabBars.buttons["タスク"].tap()
+        let morning = app.staticTexts["朝"].firstMatch
+        XCTAssertTrue(morning.waitForExistence(timeout: 5)); morning.tap()
+        let start = app.buttons["morning.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5)); start.tap()
+        let next = app.buttons["morning.completeStep"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        capture("v4-native-morning-forecast")
+        for _ in 0..<3 {
+            XCTAssertTrue(next.waitForExistence(timeout: 5)); next.tap()
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["belongings.center"].waitForExistence(timeout: 8))
+        capture("v4-native-morning-belongings")
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
 
     /// タスクの一覧の下の入力欄から追加でき、一覧に出る

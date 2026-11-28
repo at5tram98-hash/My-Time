@@ -12,6 +12,7 @@ struct TaskDetailView: View {
     @State private var scrub: Double?
     @State private var confirmDelete = false
     @State private var feedback = 0
+    @State private var editActualStart = false
 
     var body: some View {
         NavigationStack {
@@ -22,13 +23,16 @@ struct TaskDetailView: View {
                     switch task.specType {
                     case .morning: MorningTaskDetail(task: task) { confirmDelete = true }
                     case .cleaning: CleaningTaskDetail(task: task) { confirmDelete = true }
+                    case .belongings:
+                        let at = task.plannedStart ?? task.onDay ?? model.now
+                        BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
                     default:
                         TimelineView(.periodic(from: .now, by: task.status == .running ? 1 : 30)) { ctx in
                             form(task, now: model.time.ms(ctx.date))
                         }
                     }
                 }
-                .navigationTitle(task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.kind == .check ? "確認" : "タスク")
+                .navigationTitle(task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.specType == .belongings ? "持ち物チェック" : task.kind == .check ? "確認" : "タスク")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -42,10 +46,8 @@ struct TaskDetailView: View {
                 .alert(task.kind == .check ? "この確認を削除しますか？" : "このタスクを削除しますか？", isPresented: $confirmDelete) {
                     Button("削除", role: .destructive) {
                         let snapshot = task
-                        let subs = model.subtasks(of: task.id)
                         if model.perform("削除しました", undo: {
-                            try model.repo.saveTask(snapshot, isNew: true)
-                            for s in subs { try model.repo.addSubtask(taskId: snapshot.id, title: s.title) }
+                            try model.repo.restoreDeletedTask(snapshot)
                         }, { try model.repo.deleteTask(task.id) }) {
                             // 朝のタスクを消して、ほかに朝のタスクが無ければ起床アラームも解除する（設定は残し、オフにする）
                             if task.specType == .morning && !task.isAutoMorning && !model.tasks.contains(where: { $0.specType == .morning }) {
@@ -68,6 +70,11 @@ struct TaskDetailView: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
+        .sheet(isPresented: $editActualStart) {
+            if let task = model.tasks.first(where: { $0.id == taskId }) {
+                ActualStartEditor(task: task).environment(model)
+            }
+        }
     }
 
     private struct TimeCard { var title: String; var symbol: String; var tint: Color; var value: String; var sub: String? }
@@ -223,6 +230,14 @@ struct TaskDetailView: View {
                 } header: { Text("進み具合") } footer: { Text("サブタスクがないときは、どこまで進んだかを手で記録します。") }
             }
 
+            if !model.belongingsSelection(source: "task:\(task.id)").isEmpty {
+                Section("持ち物") {
+                    let at = task.plannedStart ?? task.onDay ?? model.now
+                    NavigationLink {
+                        BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
+                    } label: { Label("持ち物を確認", systemImage: "bag") }
+                }
+            }
             if let spec = task.specType, SPEC_BY_ID[spec] != nil {
                 SpecPanel(spec: spec, details: task.extra?["spec"]?["details"]?.objectValue ?? [:], start: nil, end: nil, employerName: nil, task: task) { d in
                     var t = task
@@ -330,19 +345,25 @@ struct TaskDetailView: View {
                 }
             } else if avail.contains(.start) {
                 BigActionButton(title: task.specType == .morning ? "朝の準備を始める" : task.specType == .cleaning ? "清掃を始める" : "開始", symbol: "play.fill", tint: .accentColor, prominent: true) { model.startTask(task, router: router) }
+                Button("すでに始めています") { editActualStart = true }
+                    .font(.subheadline).frame(minHeight: 44)
             } else if avail.contains(.undoFinish) {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
             if avail.contains(.undoStart) && task.status == .running && workedMs(task, at: model.now) < 2 * MINUTE {
                 Button("開始を取り消す") { run(task, .undoStart) }.font(.footnote).buttonStyle(.borderless)
             }
+            if task.status != .notStarted && task.kind == .do {
+                Button("実際の開始時刻を修正") { editActualStart = true }
+                    .font(.subheadline).frame(minHeight: 44)
+            }
         }
     }
 
     private func run(_ task: MTTask, _ a: TaskAction) {
-        if a == .finish { feedback += 1 }
         let undo: TaskAction? = a == .start ? .undoStart : a == .finish ? .undoFinish : nil
         let ok = model.perform(label(a) + "しました", undo: undo.map { u in { try model.repo.taskAction(task.id, u) } }) { try model.repo.taskAction(task.id, a) }
+        if ok && a == .finish { feedback += 1 }
         if ok && (a == .start || a == .resume) { router.taskStarted(task.id, model: model) }
     }
 
@@ -671,7 +692,7 @@ struct InboxView: View {
                             }
                             .swipeActions(edge: .trailing) {
                                 Button("削除", systemImage: "trash", role: .destructive) {
-                                    model.perform("削除しました", undo: { try model.repo.saveTask(t, isNew: true) }) { try model.repo.deleteTask(t.id) }
+                                    model.perform("削除しました", undo: { try model.repo.restoreDeletedTask(t) }) { try model.repo.deleteTask(t.id) }
                                 }
                                 Button(t.flagged ? "フラグを外す" : "フラグ", systemImage: t.flagged ? "flag.slash" : "flag") {
                                     var x = t; x.flagged.toggle()
@@ -718,7 +739,7 @@ struct DayTasksView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            let list = orderHomeTasks(tasksForDay(model.tasks, day: day, time: model.time), now: model.now)
+            let list = orderHomeTasks(calendarTasksForDay(model.tasks, day: day, now: model.now, time: model.time), now: model.now)
             Group {
                 if list.isEmpty {
                     ContentUnavailableView("タスクはありません", systemImage: "checklist")

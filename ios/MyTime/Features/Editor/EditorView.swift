@@ -65,7 +65,8 @@ struct EditorView: View {
     /// Create Studio の種類と値（extra.studio = { typeId, version, values }）
     @State private var studioId: String?
     @State private var studioValues: [String: JSONValue] = [:]
-    @State private var bring: [String] = []
+    @State private var bring: [BelongingItem] = []
+    @State private var includeWorkplaceBring = true
     /// 種類を自分で選んだか（選んでいなければ、タイトルから自動で決める）
     @State private var specPicked = false
     /// タイトルから自動で決めた種類（自分で選んだら使わない）
@@ -363,12 +364,17 @@ struct EditorView: View {
                 }
             }
         }
-        // 持ち物（予定はここ1か所で入れる。種類に合わせた候補を出す。持ち物チェックのタスクは「専用」のリスト）
-        if kind == .event {
-            Section {
-                BelongingsEditor(items: $bring, spec: spec)
-            } header: { Text("持ち物") }
-        }
+        Section {
+            if kind == .event, let employerId, let employer = model.employer(employerId) {
+                Toggle("\(employer.name)の持ち物を含める", isOn: $includeWorkplaceBring)
+                if includeWorkplaceBring {
+                    ForEach(model.belongingsSelection(source: "workplace:\(employerId)")) { item in
+                        Label(item.name, systemImage: "briefcase").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            BelongingsEditor(selection: $bring, spec: spec)
+        } header: { Text(kind == .event && employerId != nil ? "この予定で追加する持ち物" : "持ち物") }
     }
 
     /// バイトのシフトか（種類が勤務シフト、またはアルバイトのカレンダー）
@@ -789,12 +795,9 @@ struct EditorView: View {
         alarm = extra?["alarm"]?.boolValue ?? false
         details = extra?["spec"]?["details"]?.objectValue ?? [:]
         // 持ち物は1か所に：以前の種類の項目（授業・通院の「持ち物」、旅行の「持ち物」）もここへまとめる
-        var names = (extra?["bring"]?.arrayValue ?? []).compactMap(\.stringValue)
-        for k in ["bring", "packing"] {
-            names += (details[k]?.arrayValue ?? []).compactMap { $0.stringValue ?? $0["name"]?.stringValue ?? $0["title"]?.stringValue }
-            details[k] = nil
-        }
-        bring = BelongingSuggest.split(names.joined(separator: "、"))
+        bring = model.belongingsSelection(source: kind == .event ? "event:\(event.id)" : "task:\(task.id)")
+        includeWorkplaceBring = extra?["includeWorkplaceBelongings"]?.boolValue != false
+        for k in ["bring", "packing"] { details[k] = nil }
         studioId = extra?["studio"]?["typeId"]?.stringValue
         studioValues = extra?["studio"]?["values"]?.objectValue ?? [:]
     }
@@ -804,7 +807,7 @@ struct EditorView: View {
         [title, notes, spec?.rawValue ?? "", "\(details.count)", "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
          "\(hasDeadline)", "\(deadline.timeIntervalSince1970)", "\(estimate)", "\(hasEstimate)", calendarId, "\(String(describing: rule))", place?.name ?? "", "\(travel ?? -1)",
          "\(notifies)", meetingUrl, "\(links.map { $0.title + $0.url })", color ?? "", category, hideAfterEnd ? "1" : "0", subjectName, room, flagged ? "1" : "0", icon,
-         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", "\(studioValues.count)", bring.joined(separator: "、"), "\(kind)"].joined(separator: "|")
+         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", "\(studioValues.count)", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
     }
     private var hasChanges: Bool { loaded && !initialSignature.isEmpty && signature != initialSignature }
 
@@ -875,8 +878,9 @@ struct EditorView: View {
         }
         if kind == .event { extra["shiftPending"] = isShiftKind && shiftPending ? .bool(true) : nil }
         extra["alarm"] = kind == .task && alarm && (isCheck || hasTime) ? .bool(true) : nil
-        let items = BelongingSuggest.split(bring.joined(separator: "、"))
-        extra["bring"] = items.isEmpty ? nil : .array(items.map { .string($0) })
+        extra["bring"] = .array(bring.map { .string($0.name) })
+        extra["belongingIDs"] = .array(bring.map { .string($0.id) })
+        extra["includeWorkplaceBelongings"] = .bool(includeWorkplaceBring)
         return extra.isEmpty ? (old == nil ? nil : .object([:])) : .object(extra)
     }
 
@@ -914,7 +918,7 @@ struct EditorView: View {
                 e.classInfo = .object(ci)
             }
             e.extra = mergeExtra(e.extra, dueAt: nil)
-            ok = model.perform { try model.repo.saveEvent(e, isNew: isNew) }
+            ok = model.perform { try model.repo.saveEvent(e, isNew: isNew, belongings: bring) }
             // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる
             if ok, place != nil, travel == nil { model.fillTravel(eventId: e.id) }
         } else {
@@ -947,7 +951,7 @@ struct EditorView: View {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
             }
             if !hasDeadline, t.assignment != nil, var a = t.assignment?.objectValue { a["deadline"] = .null; t.assignment = .object(a) }
-            ok = model.perform { try model.repo.saveTask(t, isNew: isNew) }
+            ok = model.perform { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
         }
         if ok {
             rememberPlace()

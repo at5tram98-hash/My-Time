@@ -79,6 +79,7 @@ struct EmployerEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var p = PayProfile()
+    @State private var belongings: [BelongingItem] = []
     @State private var loaded = false
     @State private var saved = 0
 
@@ -195,6 +196,11 @@ struct EmployerEditor: View {
             Section {
                 GlassSlider(value: $p.noticeMinutes, steps: [5, 10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .orange, symbol: "bell.fill", title: "勤務の")
             } header: { Text("案内") } footer: { Text("ロック画面とダイナミックアイランドに、この時刻から勤務の終わりまで出します（iOS の状態によっては出ないこともあります。そのときは通知で知らせます）。") }
+            Section {
+                BelongingsEditor(selection: $belongings, spec: .shift)
+            } header: { Text("勤務時の持ち物") } footer: {
+                Text("この勤務先のシフトで共通して使います。特定のシフトだけに必要な物は、その予定の編集で追加できます。")
+            }
             Section("場所とメモ") {
                 TextField("住所・場所", text: $p.address)
                 TextField("メモ", text: $p.memo, axis: .vertical).lineLimit(2...6)
@@ -208,15 +214,15 @@ struct EmployerEditor: View {
         .sensoryFeedback(.success, trigger: saved)
         .onAppear {
             guard !loaded, let e = model.employer(employerId) else { return }
-            name = e.name; p = e.pay; loaded = true
+            name = e.name; p = e.pay; belongings = model.belongingsSelection(source: "workplace:\(employerId)"); loaded = true
         }
     }
 
     private func save() {
         guard let before = model.employer(employerId) else { return }
-        let prevName = before.name, prevPay = before.pay
-        if model.perform("勤務先を保存しました", undo: { try model.repo.updateEmployer(employerId, name: prevName, pay: prevPay) }, {
-            try model.repo.updateEmployer(employerId, name: name, pay: p)
+        let prevName = before.name, prevPay = before.pay, prevBelongings = model.belongingsSelection(source: "workplace:\(employerId)")
+        if model.perform("勤務先を保存しました", undo: { try model.repo.updateEmployer(employerId, name: prevName, pay: prevPay, belongings: prevBelongings) }, {
+            try model.repo.updateEmployer(employerId, name: name, pay: p, belongings: belongings)
         }) {
             saved += 1
             dismiss()

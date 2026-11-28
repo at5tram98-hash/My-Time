@@ -166,17 +166,18 @@ public final class Repository {
 
     /// `byUser`：人が消したとき true。自動で置いた朝を人が消したら、その日はもう自動で置かない
     public func deleteTask(_ id: String, byUser: Bool = true) throws {
-        if byUser, let t = task(id), t.isAutoMorning, let d = MorningAuto.dayKey(t) {
-            updateSettings { s in
-                var xs = (s.raw["autoMorningSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= d - 30 * DAY }
-                if !xs.contains(d) { xs.append(d) }
-                s.raw = s.raw.merging(.object(["autoMorningSkip": .array(xs.map { .number(Double($0)) })]))
-            }
-        }
         try store.transaction {
+            if byUser, let t = task(id), t.isAutoMorning, let d = MorningAuto.dayKey(t) {
+                updateSettings { s in
+                    var xs = (s.raw["autoMorningSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= d - 30 * DAY }
+                    if !xs.contains(d) { xs.append(d) }
+                    s.raw = s.raw.merging(.object(["autoMorningSkip": .array(xs.map { .number(Double($0)) })]))
+                }
+            }
             let prev = store.get(.task, id: id)
             let subs = store.all(.subtask).filter { $0["taskId"]?.stringValue == id }
             for s in subs { if let sid = s["id"]?.stringValue { store.delete(.subtask, id: sid) } }
+            if task(id)?.specType == .morning { try cancelMorningForDeletedTask(id: id, at: clock()) }
             store.delete(.task, id: id)
             var d: [String: JSONValue] = ["subtasks": .number(Double(subs.count))]
             if let prev { d["snapshot"] = prev; d["subtasksSnapshot"] = .array(subs) }
@@ -186,7 +187,9 @@ public final class Repository {
 
     public func taskAction(_ id: String, _ action: TaskAction) throws {
         guard let t = task(id) else { throw RepositoryError("タスクが見つかりません") }
-        try apply(try applyTaskAction(t, action, at: clock()))
+        let at = clock()
+        if try handleMorningTaskAction(t, action, at: at) { return }
+        try apply(try applyTaskAction(t, action, at: at))
     }
 
     public func toggleCheck(_ id: String) throws {
@@ -203,6 +206,7 @@ public final class Repository {
     public func completeFromProgress(_ id: String) throws {
         guard var t = task(id) else { throw RepositoryError("タスクが見つかりません") }
         let now = clock()
+        if t.specType == .morning { _ = try handleMorningTaskAction(t, .finish, at: now); return }
         try store.transaction {
             var trs: [TaskTransition] = []
             let p = try recordManualProgress(t, subtasks: [], value: 1, at: now); trs.append(p); t = p.task

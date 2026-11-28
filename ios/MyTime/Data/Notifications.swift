@@ -22,7 +22,7 @@ enum NotificationScheduler {
 
     /// アラームを付けたタスクの鳴らす時刻（実行は開始、確認は確認の時刻）
     static func alarmTime(_ t: MTTask) -> EpochMs? {
-        guard !t.isDone, t.extra?["alarm"]?.boolValue == true else { return nil }
+        guard !t.isDone, t.status == .notStarted, t.extra?["alarm"]?.boolValue == true else { return nil }
         return t.kind == .check ? t.checkAt : t.plannedStart
     }
 
@@ -83,12 +83,15 @@ enum NotificationScheduler {
                                 at: at + EpochMs(i) * MINUTE, alarm: true, subtitle: time.hm(at)))
             }
         }
+        let byID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for reminder in taskStartReminders(tasks, now: now, leadMinutes: minutesBefore) {
+            guard let task = byID[reminder.taskID] else { continue }
+            let missing = reminder.kind == .missingStart
+            out.append(Plan(id: reminder.id, title: task.title,
+                            body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。" : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
+                            at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです"))
+        }
         for t in tasks where !t.isDone {
-            if t.kind == .do, let s = t.plannedStart {
-                var parts = [t.plannedEnd.map { range(s, $0) } ?? time.hm(s)]
-                if let m = t.estimateMinutes { parts.append("見積\(m)分") }
-                out.append(Plan(id: "task:\(t.id)", title: t.title, body: parts.joined(separator: "・"), at: s, subtitle: "開始の時刻です"))
-            }
             if t.kind == .check, let c = t.checkAt {
                 out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes, at: c, subtitle: "確認の時刻です"))
             }

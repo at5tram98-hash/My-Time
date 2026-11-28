@@ -157,7 +157,16 @@ struct MonthView: View {
         }
         // タスク（純正のリマインダーと同じく、丸の札で）：時刻のあるもの・日付だけのもの・確認
         for t in model.tasks {
-            let at = t.kind == .check ? t.checkAt : (t.plannedStart ?? t.onDay)
+            if let span = taskTimeSpans(t, now: model.now).last {
+                var day = model.time.startOfDay(max(first, span.start))
+                let end = min(last, max(span.end, span.start + MINUTE))
+                while day < end {
+                    byDay[day, default: []].append(.task(t, max(day, span.start)))
+                    day = model.time.addDays(day, 1)
+                }
+                continue
+            }
+            let at = t.kind == .check ? t.checkAt : (t.actualStart ?? t.plannedStart ?? t.onDay)
             guard let a = at, a >= first, a < last else { continue }
             byDay[model.time.startOfDay(a), default: []].append(.task(t, a))
         }
