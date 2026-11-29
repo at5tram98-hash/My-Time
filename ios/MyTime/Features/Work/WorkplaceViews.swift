@@ -134,7 +134,8 @@ struct EmployerEditor: View {
                 .padding(.vertical, 2)
                 }
             }
-            if beta {
+            // 勤務先への移動（Apple マップで出発時刻と乗り場を決める）
+            do {
                 Section {
                     NavigationLink { BetaCommuteSettings(profile: $p, name: name) } label: {
                         VStack(alignment: .leading, spacing: 4) {

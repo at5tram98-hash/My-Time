@@ -81,6 +81,10 @@ struct BetaCommuteSettings: View {
             .betaAnimation(value: profile.workplacePlace(name: name) != nil)
             if let current = profile.commute {
                 commuteControls(current).transition(.betaReveal)
+                if let place = profile.workplacePlace(name: name), current.method == .publicTransport {
+                    CommuteRidePlanner(workplace: place, key: name, shiftStart: model.time.ms(shiftStart), commute: commute)
+                        .transition(.opacity)
+                }
                 preview(current).transition(.betaReveal)
             }
         }
@@ -254,5 +258,118 @@ struct CommuteTimePreview: View {
             .font(.headline.monospacedDigit())
             .fixedSize(horizontal: true, vertical: false)
             .contentTransition(reduceMotion ? .identity : .numericText())
+    }
+}
+
+/// 乗る便を決める：自宅のいちばん近い駅（電車優先）かバス停（バス優先）まで歩き、乗って、勤務先へ。
+/// Apple マップの所要時間（勤務開始に着くように）から、出発の時刻と乗る時刻を出す。
+/// 「自動で決める」で移動の分も書き換える。細かい便（何時何分発の何行き）は Apple マップで確かめる
+struct CommuteRidePlanner: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let workplace: PlaceValue
+    /// 勤務先ごとに覚える（名前）
+    let key: String
+    let shiftStart: EpochMs
+    @Binding var commute: WorkplaceCommute
+    @State private var priorityRaw = ""
+    @State private var stop: (name: String, walk: Int, preferred: Bool)?
+    @State private var working = false
+    @State private var failed = false
+    @State private var done = 0
+
+    private var priority: AppleMaps.RidePriority {
+        AppleMaps.RidePriority(rawValue: priorityRaw) ?? AppleMaps.RidePriority(rawValue: UserDefaults.standard.string(forKey: "commute.priority.\(key)") ?? "") ?? .train
+    }
+
+    var body: some View {
+        Section {
+            Picker("乗り物", selection: Binding(get: { priority }, set: { v in
+                priorityRaw = v.rawValue
+                UserDefaults.standard.set(v.rawValue, forKey: "commute.priority.\(key)")
+                stop = nil
+            })) {
+                ForEach(AppleMaps.RidePriority.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if AppleMaps.home == nil {
+                Text("自宅の住所（その他 › アカウント）を入れると、乗り場と出発の時刻を自動で決めます。").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Button { Task { await plan() } } label: {
+                    HStack {
+                        Label(working ? "調べています…" : "出発の時刻と乗る便を自動で決める", systemImage: "wand.and.stars")
+                        Spacer()
+                        if working { ProgressView() }
+                    }
+                    .frame(minHeight: 44)
+                }
+                .disabled(working)
+                if let stop {
+                    route(stop)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                } else if failed {
+                    Label("見つかりませんでした。移動の分は手で入れられます。", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("Apple マップで便を確かめる", systemImage: "map") {
+                    Task { await AppleMaps.openDirections(to: workplace, mode: .transit) }
+                }
+            }
+        } header: { Text("乗る便") } footer: {
+            Text("自宅のいちばん近い\(priority == .train ? "駅" : "バス停")まで歩く時間と、Apple マップの所要時間（勤務開始に着くように）から決めます。")
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85), value: stop?.name)
+        .sensoryFeedback(.success, trigger: done)
+        .task(id: priority) { if stop == nil, let s = UserDefaults.standard.string(forKey: "commute.stop.\(key).\(priority.rawValue)") {
+            stop = (s, UserDefaults.standard.integer(forKey: "commute.walk.\(key).\(priority.rawValue)"), true)
+        } }
+    }
+
+    /// 経路の図：自宅 → 歩く → 乗り場 → 乗る → 勤務先（時刻つき）
+    private func route(_ s: (name: String, walk: Int, preferred: Bool)) -> some View {
+        let leave = commute.depart(for: shiftStart)
+        let board = leave + EpochMs(s.walk) * MINUTE
+        let arrive = commute.arrive(for: shiftStart)
+        return VStack(alignment: .leading, spacing: 0) {
+            node("house.fill", "自宅を出る", model.hm(leave), .blue)
+            leg("figure.walk", "徒歩 \(s.walk)分")
+            node(priority == .train ? "tram.fill" : "bus.fill", s.name + (s.preferred ? "" : "（\(priority == .train ? "駅" : "バス停")が見つからず近い乗り場）"), model.hm(board), .green)
+            leg(priority == .train ? "tram.fill" : "bus.fill", "乗車 約\(max(1, commute.routeMinutes - s.walk))分")
+            node("briefcase.fill", "勤務先に到着", model.hm(arrive), .indigo)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func node(_ symbol: String, _ title: String, _ time: String, _ tint: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.caption.weight(.bold)).foregroundStyle(.white)
+                .frame(width: 26, height: 26).background(Circle().fill(tint.gradient))
+            Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
+            Spacer()
+            Text(time).font(.headline).monospacedDigit().contentTransition(.numericText())
+        }
+    }
+
+    private func leg(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 2, height: 26).padding(.horizontal, 12)
+            Label(text, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func plan() async {
+        guard let home = AppleMaps.home else { return }
+        working = true; failed = false
+        defer { working = false }
+        let arrival = model.time.date(commute.arrive(for: shiftStart))
+        async let s = AppleMaps.boardingStop(near: home, prefer: priority)
+        async let total = AppleMaps.minutes(to: workplace, mode: .transit, arrival: arrival)
+        let (found, minutes) = await (s, total)
+        guard let found else { failed = true; return }
+        if let minutes { commute.minutes = min(360, max(found.walk + 1, minutes)) }
+        else { commute.minutes = max(commute.minutes, found.walk + 5) }
+        stop = found
+        UserDefaults.standard.set(found.name, forKey: "commute.stop.\(key).\(priority.rawValue)")
+        UserDefaults.standard.set(found.walk, forKey: "commute.walk.\(key).\(priority.rawValue)")
+        done += 1
     }
 }

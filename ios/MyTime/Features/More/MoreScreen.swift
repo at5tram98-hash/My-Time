@@ -36,6 +36,12 @@ struct MoreScreen: View {
                     }
                 }
 
+                Section("場所") {
+                    NavigationLink { FavoritePlacesView() } label: {
+                        row("お気に入りの場所", "star.fill", .yellow, FavoritePlaces.all.isEmpty ? "よく行く場所を登録" : "\(FavoritePlaces.all.count)か所")
+                    }
+                }
+
                 Section("勤務先") {
                     NavigationLink(value: MoreRoute.employers) {
                         row("勤務先と給与", "yensign.circle.fill", .green, model.employers.isEmpty ? "時給・交通費・締め日を登録" : "勤務先 \(model.employers.count)・給与の見込み")

@@ -60,6 +60,29 @@ enum AppleMaps {
         return Int((eta.expectedTravelTime / 60).rounded(.up))
     }
 
+    /// 乗り物の優先（電車・バス）
+    enum RidePriority: String, CaseIterable, Identifiable {
+        case train, bus
+        var id: String { rawValue }
+        var label: String { self == .train ? "電車優先" : "バス優先" }
+        var symbol: String { self == .train ? "tram.fill" : "bus.fill" }
+        /// 乗り場の名前で見分ける（駅／バス停）
+        func matches(_ name: String) -> Bool {
+            switch self {
+            case .train: return name.hasSuffix("駅") || name.contains("駅 ") || name.contains("Station")
+            case .bus: return name.contains("バス") || name.contains("停留所") || name.hasSuffix("前") || name.contains("Bus")
+            }
+        }
+    }
+
+    /// 優先する乗り物の、いちばん近い乗り場（なければもう一方の近い乗り場）。徒歩の分は 80m/分 で見積もる
+    static func boardingStop(near p: PlaceValue, prefer: RidePriority) async -> (name: String, walk: Int, preferred: Bool)? {
+        let stops = await nearbyStops(p, radius: 1500)
+        if let s = stops.first(where: { prefer.matches($0.name) }) { return (s.name, max(1, Int((s.meters / 80).rounded(.up))), true) }
+        if let s = stops.first { return (s.name, max(1, Int((s.meters / 80).rounded(.up))), false) }
+        return nil
+    }
+
     /// 場所の近くの乗り場（バス停・駅）。近い順
     static func nearbyStops(_ p: PlaceValue, radius: Double = 700) async -> [(name: String, meters: Double)] {
         guard let item = await mapItem(p) else { return [] }

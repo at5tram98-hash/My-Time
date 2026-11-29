@@ -341,7 +341,9 @@ struct RootView: View {
         // VoiceOver の操作からも元に戻せる（振らなくてよい）
         .accessibilityAction(named: "直前の操作を元に戻す") { if model.toast?.undo != nil { showUndo = true } }
         .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
-            if model.toast?.undo != nil { showUndo = true }
+            // 朝の準備の画面では、振るのは「次の工程へ」に使う（取り消しは出さない）
+            let morningShake = router.tab == .tasks && router.tasksPath.last == .morningRun && model.morning.active != nil && Prefs.bool(Prefs.morningShake, true)
+            if !morningShake && model.toast?.undo != nil { showUndo = true }
         }
         .alert("取り消しますか？", isPresented: $showUndo, presenting: model.toast) { t in
             Button("取り消す") { t.undo?(); model.toast = nil }
@@ -387,6 +389,7 @@ struct RootView: View {
                 Task { await AppleMaps.openDirections(to: p) }
             }
         case "morning": router.openTasks(model.morning.active != nil ? .morningRun : .morning)
+        case "belongings": router.openTasks(.belongings)
         case "cleaning": router.openTasks(model.cleaning.active != nil ? .cleaningRun : .cleaning)
         case "payroll": router.openMore(.payroll)
         case "autodelete": router.openMore(.autoDelete)

@@ -113,6 +113,7 @@ struct PlaceTravelScreen: View {
     @State private var autoValue: Int?
     @State private var failed = false
     @FocusState private var focused: Bool
+    @AppStorage(FavoritePlaces.key) private var favoritesRaw = "[]"
 
     var body: some View {
         List {
@@ -143,6 +144,16 @@ struct PlaceTravelScreen: View {
                     Button { searching = true; focused = true } label: {
                         Label("変更", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
                     }
+                    // お気に入りに入れる・外す（☆）
+                    let fav = FavoritePlaces.decode(favoritesRaw).contains { $0.name == p.name && $0.address == p.address }
+                    Button {
+                        FavoritePlaces.toggle(p)
+                        favoritesRaw = UserDefaults.standard.string(forKey: FavoritePlaces.key) ?? "[]"
+                    } label: {
+                        Label(fav ? "お気に入り" : "☆に追加", systemImage: fav ? "star.fill" : "star").frame(maxWidth: .infinity)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .tint(.yellow)
                     Button(role: .destructive) { place = nil; travel = nil; autoValue = nil; searching = true } label: {
                         Label("外す", systemImage: "xmark").frame(maxWidth: .infinity)
                     }
@@ -170,6 +181,16 @@ struct PlaceTravelScreen: View {
                     Button("やめる") { searching = false; query = "" }.font(.subheadline)
                 }
             } header: { Text("場所") }
+            // お気に入り（☆）：一番上に
+            let favs = FavoritePlaces.decode(favoritesRaw).filter { f in
+                let k = query.trimmingCharacters(in: .whitespaces)
+                return k.isEmpty || f.name.localizedCaseInsensitiveContains(k) || f.address.localizedCaseInsensitiveContains(k)
+            }
+            if !favs.isEmpty {
+                Section("お気に入り") {
+                    ForEach(favs) { f in suggestionRow(f.place, symbol: f.symbol) { choose(f.place) } }
+                }
+            }
             if !quickPlaces.isEmpty {
                 Section("よく使う場所") {
                     ForEach(quickPlaces, id: \.self) { p in

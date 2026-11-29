@@ -112,7 +112,8 @@ enum NotificationScheduler {
         let target = body.split(separator: "@").first.map(String.init) ?? body
         if id.hasPrefix("event:") || id.hasPrefix("leave:") || id.hasPrefix("quiz:") { return "mytime://event/\(body)" }
         if id.hasPrefix("cp:") || id.hasPrefix("cpalarm:") { return "mytime://checkpoint/\(target)" }
-        if id.hasPrefix("morning:") { return "mytime://morning" }
+        if id.hasPrefix("morning:") || id.hasPrefix("mnudge:") { return "mytime://morning" }
+        if id.hasPrefix("bring:") { return "mytime://belongings" }
         return "mytime://task/\(target)"
     }
 
@@ -167,6 +168,32 @@ enum NotificationScheduler {
         // 自動の起床：本物のアラームで予約できなかったときだけ、通知で代わりに知らせる
         for w in model.autoWakeAlarms where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at < now + 7 * DAY {
             all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? "\((BetaSettings.isEnabled ? SmartWakeSettings.read().leadMinutes : nil) ?? max(0, MorningAuto.firstAlarmLead))分後が起きる時刻です" : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
+        }
+        // 今日・明日の朝（計画のある日）について
+        for offset in 0...1 {
+            let day = model.time.addDays(model.time.startOfDay(now), offset)
+            guard let plan = model.morningPlanning(on: day).plan else { continue }
+            // 持ち物確認アラーム：出発の N 分前に、確認がまだの物があれば鳴らす
+            if Prefs.bool(Prefs.bringAlarm, true) {
+                let ctx = model.belongingsContext(for: plan.leaveAt)
+                let left = model.belongingsItems(for: ctx).filter { !$0.done }
+                let at = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10)) * MINUTE
+                if !left.isEmpty && at > now {
+                    all.append(Plan(id: "bring:\(ctx.id)", title: "持ち物の確認", body: "まだ\(left.count)個：" + left.prefix(4).map(\.name).joined(separator: "・"),
+                                    at: at, alarm: true, subtitle: "\(model.hm(plan.leaveAt))に出発"))
+                }
+            }
+            // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
+            if Prefs.bool(Prefs.morningNudge, true) {
+                let startedToday = model.morning.active.map { model.time.isSameDay($0.startedAt, day) } ?? false
+                    || model.morning.history.contains { model.time.isSameDay($0.startedAt, day) }
+                for (i, after) in [10, 20].enumerated() where !startedToday {
+                    let at = plan.start + EpochMs(after) * MINUTE
+                    guard at > now else { continue }
+                    all.append(Plan(id: "mnudge:\(day)-\(i)", title: i == 0 ? "朝の準備がまだです" : "そろそろ急ぎましょう",
+                                    body: "\(model.hm(plan.start))に始める予定でした。\(model.hm(plan.leaveAt))に出発です", at: at, alarm: true, subtitle: "\(after)分過ぎ"))
+                }
+            }
         }
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
         func coveredByAlarm(_ p: Plan) -> Bool {

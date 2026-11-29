@@ -14,6 +14,12 @@ enum Prefs {
     static let otherPeople = "pref.otherPeople"      // ほかの人の予定：faint・normal・hidden
     static let weekFromToday = "pref.weekFromToday"  // 週表示は今日から（オフ：日曜から）
     static let haptics = "pref.haptics"              // 軽い振動
+    static let bringAlarm = "pref.bringAlarm"        // 出発前に、持ち物の確認がまだなら鳴らす
+    static let bringAlarmLead = "pref.bringAlarmLead" // 出発の何分前に（分）
+    static let morningNudge = "pref.morningNudge"    // 朝の準備を始めていなければ、もう一度知らせる
+    static let morningShake = "pref.morningShake"    // 朝の準備：振ると次の工程へ
+    static let morningFlip = "pref.morningFlip"      // 朝の準備：画面を伏せると次の工程へ
+    static let morningSpeak = "pref.morningSpeak"    // 朝の準備：工程の名前を読み上げる
 
     static func int(_ k: String, _ d: Int) -> Int { UserDefaults.standard.object(forKey: k) as? Int ?? d }
     static func bool(_ k: String, _ d: Bool) -> Bool { UserDefaults.standard.object(forKey: k) as? Bool ?? d }
