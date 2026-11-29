@@ -6,6 +6,7 @@ import MyTimeCore
 /// 予定をタップで予定の詳細、日をタップで選ぶ、日をダブルタップでその日の表示へ（その場所から広がる）／
 /// 日を長押しでメニュー（新しい予定・この日の予定を複数の日にコピー）。今日は赤い丸、月の名前は1日の上に。
 struct MonthView: View {
+    @Environment(\.myTimeBeta) private var beta
     @Binding var selected: Date
     /// 「今日」ボタンを押すたびに増える（今日の月へスクロール）
     var todayTick: Int
@@ -157,7 +158,16 @@ struct MonthView: View {
         }
         // タスク（純正のリマインダーと同じく、丸の札で）：時刻のあるもの・日付だけのもの・確認
         for t in model.tasks {
-            let at = t.kind == .check ? t.checkAt : (t.plannedStart ?? t.onDay)
+            if let span = taskTimeSpans(t, now: model.now).last {
+                var day = model.time.startOfDay(max(first, span.start))
+                let end = min(last, max(span.end, span.start + MINUTE))
+                while day < end {
+                    byDay[day, default: []].append(.task(t, max(day, span.start)))
+                    day = model.time.addDays(day, 1)
+                }
+                continue
+            }
+            let at = t.kind == .check ? t.checkAt : (t.actualStart ?? t.plannedStart ?? t.onDay)
             guard let a = at, a >= first, a < last else { continue }
             byDay[model.time.startOfDay(a), default: []].append(.task(t, a))
         }
@@ -382,7 +392,7 @@ struct MonthView: View {
         let tint = t.kind == .check ? Color.checkTask : Color.doTask
         return HStack(spacing: 3) {
             Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle").font(.system(size: 7.5, weight: .bold)).foregroundStyle(tint)
-            Text(t.title).font(.system(size: 9.5, weight: .medium)).tracking(-0.2).lineLimit(1).truncationMode(.tail).strikethrough(t.isDone)
+            Text(t.displayTitle(beta: beta)).font(.system(size: 9.5, weight: .medium)).tracking(-0.2).lineLimit(1).truncationMode(.tail).strikethrough(t.isDone)
         }
         .foregroundStyle(t.isDone ? Color.secondary : Color.primary)
         .padding(.leading, 3).padding(.trailing, 2)

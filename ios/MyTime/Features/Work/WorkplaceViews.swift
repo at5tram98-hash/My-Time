@@ -4,6 +4,7 @@ import MyTimeCore
 // MARK: - 勤務先の一覧
 
 struct EmployersView: View {
+    @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @State private var adding = false
     @State private var newName = ""
@@ -17,7 +18,7 @@ struct EmployersView: View {
                         RowIcon(symbol: "yensign.circle.fill", tint: .green)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("給与の見込み")
-                            Text(nextPaySummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(nextPaySummary).font(.caption).foregroundStyle(.secondary).lineLimit(beta ? 2 : 1)
                         }
                     }
                 }
@@ -25,6 +26,7 @@ struct EmployersView: View {
             Section {
                 ForEach(model.employers, id: \.id) { e in
                     NavigationLink { EmployerEditor(employerId: e.id) } label: { employerRow(e) }
+                        .accessibilityIdentifier("workplace.\(e.id)")
                         .swipeActions { Button("削除", systemImage: "trash", role: .destructive) { confirmDelete = e } }
                         .contextMenu {
                             Button("削除", systemImage: "trash", role: .destructive) { confirmDelete = e }
@@ -63,22 +65,31 @@ struct EmployersView: View {
             Image(systemName: p.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                 .frame(width: 30, height: 30).background(Color(hex: p.color).gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
-                Text(e.name)
+                Text(e.name).lineLimit(beta ? 3 : nil)
                 Text(p.hourlyWage.map { "時給 \(yen(Int($0)))" } ?? "時給 未設定").font(.caption).foregroundStyle(.secondary)
+                if beta, let commute = p.commute {
+                    Label("\(commute.method.title) · \(commute.totalMinutes)分", systemImage: commute.method.mapsMode.symbol)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .transition(.betaReveal)
+                }
             }
         }
         .accessibilityElement(children: .combine)
+        .betaAnimation(value: p.commute)
     }
 }
 
 // MARK: - 勤務先の編集
 
 struct EmployerEditor: View {
+    @Environment(\.myTimeBeta) private var beta
     var employerId: String
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var p = PayProfile()
+    @State private var belongings: [BelongingItem] = []
     @State private var loaded = false
     @State private var saved = 0
 
@@ -97,10 +108,12 @@ struct EmployerEditor: View {
                     HStack(spacing: 10) {
                         ForEach(Self.symbols, id: \.self) { s in
                             Button { p.symbol = s } label: {
-                                Image(systemName: s).frame(width: 36, height: 36)
+                                Image(systemName: s).frame(width: beta ? 44 : 36, height: beta ? 44 : 36)
                                     .background(Circle().fill(p.symbol == s ? Color(hex: p.color).opacity(0.25) : Color(.tertiarySystemFill)))
                             }
                             .buttonStyle(.plain).accessibilityLabel(s)
+                            .accessibilityAddTraits(beta && p.symbol == s ? .isSelected : [])
+                            .betaAnimation(value: p.symbol == s)
                         }
                     }
                 }
@@ -110,11 +123,33 @@ struct EmployerEditor: View {
                         Button { p.color = c } label: {
                             Circle().fill(Color(hex: c)).frame(width: 26, height: 26)
                                 .overlay { if p.color == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
+                                .frame(width: beta ? 44 : nil, height: beta ? 44 : nil)
+                                .contentShape(Rectangle())
+                                .betaAnimation(value: p.color == c)
                         }
                         .buttonStyle(.plain).accessibilityLabel("色 \(c)")
+                        .accessibilityAddTraits(beta && p.color == c ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 2)
+                }
+            }
+            if beta {
+                Section {
+                    NavigationLink { BetaCommuteSettings(profile: $p, name: name) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("勤務先への移動", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                                .font(.body.weight(.medium))
+                            if let commute = p.commute {
+                                Text("\(commute.method.title) · 移動と余裕で\(commute.totalMinutes)分")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .contentTransition(.numericText())
+                            }
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("beta.work.open")
+                    .betaAnimation(value: p.commute)
                 }
             }
             Section {
@@ -195,8 +230,13 @@ struct EmployerEditor: View {
             Section {
                 GlassSlider(value: $p.noticeMinutes, steps: [5, 10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .orange, symbol: "bell.fill", title: "勤務の")
             } header: { Text("案内") } footer: { Text("ロック画面とダイナミックアイランドに、この時刻から勤務の終わりまで出します（iOS の状態によっては出ないこともあります。そのときは通知で知らせます）。") }
+            Section {
+                BelongingsEditor(selection: $belongings, spec: .shift)
+            } header: { Text("勤務時の持ち物") } footer: {
+                Text("この勤務先のシフトで共通して使います。特定のシフトだけに必要な物は、その予定の編集で追加できます。")
+            }
             Section("場所とメモ") {
-                TextField("住所・場所", text: $p.address)
+                if !beta { TextField("住所・場所", text: $p.address) }
                 TextField("メモ", text: $p.memo, axis: .vertical).lineLimit(2...6)
             }
         }
@@ -208,15 +248,15 @@ struct EmployerEditor: View {
         .sensoryFeedback(.success, trigger: saved)
         .onAppear {
             guard !loaded, let e = model.employer(employerId) else { return }
-            name = e.name; p = e.pay; loaded = true
+            name = e.name; p = e.pay; belongings = model.belongingsSelection(source: "workplace:\(employerId)"); loaded = true
         }
     }
 
     private func save() {
         guard let before = model.employer(employerId) else { return }
-        let prevName = before.name, prevPay = before.pay
-        if model.perform("勤務先を保存しました", undo: { try model.repo.updateEmployer(employerId, name: prevName, pay: prevPay) }, {
-            try model.repo.updateEmployer(employerId, name: name, pay: p)
+        let prevName = before.name, prevPay = before.pay, prevBelongings = model.belongingsSelection(source: "workplace:\(employerId)")
+        if model.perform("勤務先を保存しました", undo: { try model.repo.updateEmployer(employerId, name: prevName, pay: prevPay, belongings: prevBelongings) }, {
+            try model.repo.updateEmployer(employerId, name: name, pay: p, belongings: belongings)
         }) {
             saved += 1
             dismiss()

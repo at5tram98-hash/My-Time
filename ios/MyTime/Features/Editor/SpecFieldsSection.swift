@@ -12,7 +12,8 @@ struct SpecFieldsSection: View {
 
     var body: some View {
         let def = SPEC_BY_ID[spec]!
-        let fields = def.fields.filter { $0.key != "dueAt" && !hidden.contains($0.key) } // 締切は上の「締切」で入力する
+        // Every belongings input uses the shared picker in the basic editor.
+        let fields = def.fields.filter { $0.key != "dueAt" && !["bring", "packing"].contains($0.key) && !(spec == .belongings && $0.key == "items") && !hidden.contains($0.key) }
         if !fields.isEmpty {
             Section {
                 ForEach(fields, id: \.key) { f in row(f) }

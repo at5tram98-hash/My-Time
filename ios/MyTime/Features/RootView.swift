@@ -2,7 +2,7 @@ import SwiftUI
 import AudioToolbox
 import MyTimeCore
 
-enum AppTab: Hashable { case today, calendar, tasks, more }
+enum AppTab: String, Hashable { case calendar, tasks, more }
 
 /// その他タブの中で開く画面
 enum MoreRoute: Hashable { case review, settings, dayPlan, employers, payroll, specSettings, live, autoDelete }
@@ -21,6 +21,7 @@ enum SheetRoute: Identifiable, Hashable {
     case planAssist
     /// チェックポイント（nil：新しく作る）
     case checkpoint(Checkpoint?)
+    case morningBelongings(runID: String, finishedAt: EpochMs)
 
     var id: String {
         switch self {
@@ -33,6 +34,7 @@ enum SheetRoute: Identifiable, Hashable {
         case .quickAdd: return "quickAdd"
         case .planAssist: return "planAssist"
         case .checkpoint(let c): return "checkpoint:\(c?.id ?? "new")"
+        case .morningBelongings(let id, _): return "morning-belongings:\(id)"
         }
     }
 }
@@ -79,6 +81,11 @@ struct SheetHost: View {
         case .quickAdd: QuickAddView()
         case .planAssist: PlanAssistView()
         case .checkpoint(let c): CheckpointRouteView(initial: c)
+        case .morningBelongings(let id, let finishedAt):
+            NavigationStack {
+                BelongingsView(checkContext: .morning(runID: id, finishedAt: finishedAt))
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { router.closeAll() } } }
+            }
         }
     }
 }
@@ -119,7 +126,11 @@ struct EditorSeed: Hashable {
 @MainActor
 @Observable
 final class Router {
-    var tab: AppTab = .today
+    var tab: AppTab = AppTab(rawValue: UserDefaults.standard.string(forKey: "navigation.lastTab") ?? "calendar") ?? .calendar
+    /// Explicit requests only. Opening a sheet or switching tabs never resets the browsed date.
+    var calendarDayRequest: EpochMs?
+    var calendarAgendaRequest = 0
+    var showControlCenter = false
     /// 開いているシート（下から順）。詳細の上に編集を重ね、閉じると詳細に戻る（純正のカレンダーと同じ）
     var stack: [SheetRoute] = []
     var sheet: SheetRoute? {
@@ -149,12 +160,7 @@ final class Router {
     /// 朝のタスクを開始・再開したら、そのまま朝の準備（実行中の画面）へ。朝の準備がまだなら始める（工程がない時は何もしない）
     func taskStarted(_ taskId: String, model: AppModel) {
         guard let t = model.tasks.first(where: { $0.id == taskId }), t.specType == .morning, t.status == .running else { return }
-        var m = model.morning
-        if m.active == nil {
-            guard !m.enabledSteps.isEmpty else { return }
-            m.active = MorningRun(startedAt: model.now, steps: m.enabledSteps)
-            model.saveMorning(m)
-        }
+        if model.morning.active == nil && !model.startMorning(taskID: t.id) { return }
         closeAll()
         openTasks(.morningRun)
     }
@@ -166,12 +172,15 @@ final class Router {
     func openMore(_ r: MoreRoute) { morePath = [r]; tab = .more }
 }
 
-/// 4つのタブ（今日・カレンダー・タスク・その他）。追加は各画面の右上（iOS 標準の位置）。振り返りと設定は「その他」の中。
+/// カレンダー・タスク・その他。今日の行動もカレンダーの中で扱う。
 /// iOS 26 以降の SDK でビルドすると、タブバーとツールバーは自動で Liquid Glass になる。
 struct RootView: View {
+    @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var router = Router()
+    @State private var audio = AudioCenter()
+    @AppStorage("navigation.lastTab") private var lastTab = "calendar"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showUndo = false
     /// 鳴っているアラーム（アプリを開いているとき）
@@ -180,22 +189,38 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $router.tab) {
-            TodayView()
-                .tabItem { Label("今日", systemImage: "house.fill") }
-                .tag(AppTab.today)
             CalendarScreen()
+                .modifier(BetaTabViewport(enabled: beta, color: Color(.systemBackground)))
                 .tabItem { Label("カレンダー", systemImage: "calendar") }
                 .tag(AppTab.calendar)
             TasksScreen()
+                .modifier(BetaTabViewport(enabled: beta, color: Color(.systemGroupedBackground)))
                 .tabItem { Label("タスク", systemImage: "checklist") }
                 .tag(AppTab.tasks)
             MoreScreen()
+                .modifier(BetaTabViewport(enabled: beta, color: Color(.systemGroupedBackground)))
                 .tabItem { Label("その他", systemImage: "ellipsis") }
                 .tag(AppTab.more)
         }
         // 下にスクロールしたらタブバーを小さく（画面を広く使う。iOS 26 以降）
         .modifier(MinimizeTabBarOnScroll())
+        .modifier(MyTimeControlAccessory(audio: audio, isPresented: $router.showControlCenter))
         .environment(router)
+        .environment(audio)
+        .task {
+            // Legacy "today" selections migrate without retaining a second Today destination.
+            _ = model.ensureBelongingsCatalog()
+            audio.replaceSchedule(events: audioEvents, tasks: model.tasks)
+        }
+        .onChange(of: router.tab) { _, tab in lastTab = tab.rawValue }
+        .onChange(of: beta) { model.scheduleNotifications() }
+        .onChange(of: model.events) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        .onChange(of: model.tasks) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        .onChange(of: model.calendars) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        .onChange(of: model.specDisplay) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        .onChange(of: model.pendingMorningCompletion?.id) { _, _ in presentPendingMorningBelongings() }
+        .onChange(of: router.stack.isEmpty) { _, empty in if empty { presentPendingMorningBelongings() } }
+        .onChange(of: router.showControlCenter) { _, shown in if !shown { presentPendingMorningBelongings() } }
         // 秒の表示：iOS の時計のすぐ下のすき間（ステータスバーとナビゲーションバーの間）。どこにも重ならない
         .overlay(alignment: .topLeading) { SecondsAccessory() }
         #if DEBUG
@@ -208,7 +233,7 @@ struct RootView: View {
                 case "tasks": router.tab = .tasks
                 case "more": router.tab = .more
                 case "review": router.openMore(.review)
-                default: router.tab = .today
+                default: router.tab = .calendar
                 }
             }
             // 開発用：起動引数 `-importFile <path>` で移行ファイルを読み込む（追加だけ）
@@ -243,11 +268,14 @@ struct RootView: View {
         // 前面にある間は Live Activity を1分ごとに照合する。戻ったときにアラームも照合する
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.chatGPT.scene(active: phase == .active, model: model)
+            if phase == .active { audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+            audio.setForeground(phase == .active)
             if phase == .active {
                 AutoCleanup.run(model: model)
                 model.autoPlaceMornings()
                 LiveActivityCoordinator.shared.startTicking(model: model)
                 Task { await AlarmService.sync(model: model) }
+                presentPendingMorningBelongings()
             } else {
                 LiveActivityCoordinator.shared.stopTicking()
             }
@@ -304,25 +332,25 @@ struct RootView: View {
         let validId = !id.isEmpty && id.count < 200 && id.allSatisfy { $0.isLetter || $0.isNumber || "-_@.".contains($0) }
         router.closeAll()
         func fallback() {
-            router.tab = .today
+            router.tab = .calendar
             Diagnostics.record("link", ok: false, "リンクの対象が見つかりませんでした")
         }
         switch url.host() ?? "" {
         case "event":
             let master = parseOccurrenceId(id)?.masterId ?? id
             guard validId, model.events.contains(where: { $0.id == master }) else { return fallback() }
-            router.tab = .today; router.open(.event(id))
+            router.tab = .calendar; router.open(.event(id))
         case "task":
             guard validId, model.tasks.contains(where: { $0.id == id }) else { return fallback() }
-            router.tab = .today; router.open(.task(id))
+            router.tab = .calendar; router.open(.task(id))
         case "checkpoint":
             guard validId, let c = model.checkpoints.first(where: { $0.id == id }) else { return fallback() }
-            router.tab = .today; router.open(.checkpoint(c))
+            router.tab = .calendar; router.open(.checkpoint(c))
         case "route":
             // ロック画面の「経路」：予定の場所への経路を Apple マップで開く（アプリでは予定の詳細を出しておく）
             let master = parseOccurrenceId(id)?.masterId ?? id
             guard validId, let e = model.events.first(where: { $0.id == master }) else { return fallback() }
-            router.tab = .today; router.open(.event(id))
+            router.tab = .calendar; router.open(.event(id))
             if let p = PlaceValue(e.extra?["place"]) ?? e.placeName.map({ PlaceValue(name: $0) }) {
                 Task { await AppleMaps.openDirections(to: p) }
             }
@@ -330,11 +358,24 @@ struct RootView: View {
         case "cleaning": router.openTasks(model.cleaning.active != nil ? .cleaningRun : .cleaning)
         case "payroll": router.openMore(.payroll)
         case "autodelete": router.openMore(.autoDelete)
+        case "today", "calendar":
+            router.tab = .calendar
+            router.calendarDayRequest = model.now
+        case "audio": router.showControlCenter = true
         default: fallback()
         }
     }
 
+    private var audioEvents: [EventOccurrence] {
+        model.myEvents(from: model.time.startOfDay(model.now), to: model.time.addDays(model.now, 2))
+    }
 
+    private func presentPendingMorningBelongings() {
+        guard scenePhase == .active, router.stack.isEmpty, !router.showControlCenter, ringing == nil,
+              let pending = model.pendingMorningCompletion,
+              let run = model.consumeMorningBelongings(runID: pending.id), let end = run.finishedAt else { return }
+        router.open(.morningBelongings(runID: run.id, finishedAt: end))
+    }
 }
 
 /// embedded のときは外側のナビゲーションを使い、そうでなければ自分で NavigationStack を持つ
@@ -393,6 +434,7 @@ extension UIWindow {
 
 /// アラームの画面（時計アプリのアラームにならう）。止めるまで鳴らし、振動させる
 struct AlarmView: View {
+    @Environment(\.myTimeBeta) private var beta
     var task: MTTask
     /// 開始したとき（朝のタスクなら朝の準備の画面へ進む）
     var onStarted: (String) -> Void = { _ in }
@@ -414,7 +456,7 @@ struct AlarmView: View {
                     .animation(.easeInOut(duration: 0.25).repeatForever(autoreverses: true), value: pulse)
                 Text(Date(), format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                     .font(.system(size: 64, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
-                Text(task.title).font(.title2.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal)
+                Text(task.displayTitle(beta: beta)).font(.title2.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal)
                 Spacer()
                 if task.kind == .do && task.status == .notStarted {
                     Button {
@@ -453,12 +495,34 @@ struct AlarmView: View {
 }
 
 
-/// 下にスクロールするとタブバーを小さくまとめる（iOS 26 以降。それより前は何もしない）
+private struct BetaTabViewport: ViewModifier {
+    let enabled: Bool
+    let color: Color
+
+    func body(content: Content) -> some View {
+        if enabled {
+            // The native tab bar floats over scroll views. Respect its safe-area boundary
+            // at every scroll position, including while a list row is moving.
+            VStack(spacing: 0) {
+                content
+                color.frame(height: 1)
+                    .background(color, ignoresSafeAreaEdges: .bottom)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// 下にスクロールするとタブバーを小さくまとめる（iOS 26 以降）。
 struct MinimizeTabBarOnScroll: ViewModifier {
+    @Environment(\.myTimeBeta) private var beta
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             // 「表示と動き」でオフにできる（いつも大きいまま）
-            content.tabBarMinimizeBehavior(Prefs.bool(Prefs.tabMinimize, true) ? .onScrollDown : .never)
+            content.tabBarMinimizeBehavior(Prefs.bool(Prefs.tabMinimize, !beta) ? .onScrollDown : .never)
         } else {
             content
         }

@@ -19,6 +19,7 @@ struct PressDragRecognizer: UIViewRepresentable {
     /// 横になぞっている間の移動量（指に合わせて動かすとき）。終わりに予測の移動量も渡す
     var onHorizontalPan: ((CGFloat) -> Void)? = nil
     var onHorizontalPanEnded: ((CGFloat, CGFloat) -> Void)? = nil
+    var windowTranslation = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -71,9 +72,10 @@ struct PressDragRecognizer: UIViewRepresentable {
 
         @objc func press(_ g: UILongPressGestureRecognizer) {
             let p = g.location(in: g.view)
-            let t = CGSize(width: p.x - start.x, height: p.y - start.y)
+            let origin = parent.windowTranslation ? g.location(in: g.view?.window) : p
+            let t = CGSize(width: origin.x - start.x, height: origin.y - start.y)
             switch g.state {
-            case .began: start = p; parent.onBegan?(p)
+            case .began: start = origin; parent.onBegan?(p)
             case .changed: parent.onChanged?(p, t)
             case .ended: parent.onEnded?(p, t)
             case .cancelled, .failed: parent.onCancelled?()

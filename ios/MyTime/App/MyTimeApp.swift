@@ -6,12 +6,18 @@ import UserNotifications
 struct MyTimeApp: App {
     private let container: ModelContainer
     @State private var model: AppModel
+    @State private var betaSettings: BetaSettings
 
     init() {
         // 画面の一番上（時計のあたり）を押しても、一番上まで戻さない（時間軸の位置が急に飛ばないように）
         UIScrollView.appearance().scrollsToTop = false
         // UI テスト・スクリーンショット用：起動引数 -inMemory で端末のデータに触れずに起動する
         let inMemory = ProcessInfo.processInfo.arguments.contains("-inMemory")
+        #if DEBUG
+        if inMemory, ProcessInfo.processInfo.arguments.contains("-resetTestPreferences"), let bundleID = Bundle.main.bundleIdentifier {
+            UserDefaults.standard.removePersistentDomain(forName: bundleID)
+        }
+        #endif
         var failure: String?
         do {
             container = try MyTimeSchema.container(inMemory: inMemory)
@@ -21,9 +27,21 @@ struct MyTimeApp: App {
             container = try! MyTimeSchema.container(inMemory: true)
         }
         let model = AppModel.live(container: container)
-        model.errorMessage = failure
+        #if DEBUG
+        if inMemory && (ProcessInfo.processInfo.arguments.contains("-v4Fixture") || ProcessInfo.processInfo.arguments.contains("-betaFixture")) {
+            do {
+                try V4PreviewData.install(in: model)
+                if ProcessInfo.processInfo.arguments.contains("-betaFixture") {
+                    try V4PreviewData.installBeta(in: model)
+                }
+            }
+            catch { model.errorMessage = "テストデータの準備に失敗しました：\(error.localizedDescription)" }
+        }
+        #endif
+        model.errorMessage = failure ?? model.errorMessage
         model.storeFailure = failure
         _model = State(initialValue: model)
+        _betaSettings = State(initialValue: BetaSettings())
         // 通知を押したときの受け口（起動の最初に設定しないと、閉じていたときの通知を受け取れない）
         UNUserNotificationCenter.current().delegate = NotificationTapHandler.shared
         // ロック画面のボタンから裏で起動されたときも動くように、画面より先に受け口を用意する
@@ -36,6 +54,8 @@ struct MyTimeApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .environment(betaSettings)
+                .environment(\.myTimeBeta, betaSettings.enabled)
                 .modelContainer(container)
         }
     }

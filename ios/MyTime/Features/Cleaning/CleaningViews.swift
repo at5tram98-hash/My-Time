@@ -5,8 +5,12 @@ import MyTimeCore
 
 struct CleaningHomeView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.myTimeBeta) private var beta
     @State private var choosing = false
     @State private var running = false
+    @State private var displayMap = true
+    @State private var selectedArea: CleaningArea?
 
     var body: some View {
         let book = model.cleaning
@@ -14,33 +18,22 @@ struct CleaningHomeView: View {
         let neglected = book.neglected(now: now, time: model.time)
         List {
             Section {
-                if let s = book.active {
-                    let c = CleaningSession.completion(s.statuses(in: book.areas).map(\.status))
-                    Button { running = true } label: {
-                        HStack(spacing: 12) {
-                            ProgressRing(value: c.ratio ?? 0, ideal: nil, symbol: "bubbles.and.sparkles.fill", tint: .teal, size: 44, done: c.ratio == 1)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("清掃の途中です").font(.headline).foregroundStyle(.primary)
-                                Text("\(c.done)/\(c.total)箇所・\(model.hm(s.startedAt))から").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("続ける").font(.subheadline.weight(.semibold))
-                        }
-                    }
+                Picker("表示", selection: $displayMap) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
+            }.listRowBackground(Color.clear)
+            if beta { primaryAction(book) }
+            if displayMap && !dynamicTypeSize.isAccessibilitySize {
+                if beta {
+                    BetaCleaningMapSection { id in selectedArea = book.areas.first { $0.id == id } }
                 } else {
-                    Button { choosing = true } label: {
-                        Label("清掃を始める", systemImage: "play.fill").font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .foregroundStyle(.white)
-                            .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    CleaningMapSection { id in selectedArea = book.areas.first { $0.id == id } }
                 }
             }
+            if beta && dynamicTypeSize.isAccessibilitySize {
+                NavigationLink { BetaCleaningLayoutEditor() } label: { Label("間取りを編集", systemImage: "square.and.pencil") }
+            }
+            if !beta { primaryAction(book) }
 
-            if !neglected.isEmpty {
+            if !neglected.isEmpty && (!displayMap || dynamicTypeSize.isAccessibilitySize) {
                 Section {
                     ForEach(Array(neglected.prefix(5).enumerated()), id: \.offset) { _, x in
                         HStack {
@@ -53,9 +46,12 @@ struct CleaningHomeView: View {
                 } header: { Text("長く清掃していない場所") }
             }
 
+            if !displayMap || dynamicTypeSize.isAccessibilitySize {
             ForEach(book.areas) { a in
                 Section {
-                    ForEach(a.items) { i in itemRow(i) }
+                    ForEach(a.items) { i in
+                        Button { selectedArea = a } label: { itemRow(i).foregroundStyle(.primary) }.buttonStyle(.plain)
+                    }
                 } header: {
                     HStack {
                         Label(a.name, systemImage: a.symbol).foregroundStyle(.teal)
@@ -67,15 +63,55 @@ struct CleaningHomeView: View {
                     .textCase(nil)
                 }
             }
+            }
 
             Section {
                 NavigationLink { CleaningHistoryView() } label: { Label("清掃の履歴", systemImage: "clock.arrow.circlepath") }
                 NavigationLink { CleaningAreasEditor() } label: { Label("場所と箇所を編集", systemImage: "square.and.pencil") }
             }
         }
-        .navigationTitle("清掃")
+        .listSectionSpacing(beta ? .compact : .default)
+        .contentMargins(.bottom, beta ? 16 : 0, for: .scrollContent)
+        .navigationTitle(displayMap && (!beta || !dynamicTypeSize.isAccessibilitySize) ? "清掃マップ" : "清掃")
+        .betaAnimation(value: displayMap)
+        .betaAnimation(value: book.active?.id)
         .sheet(isPresented: $choosing) { CleaningStartSheet { running = true }.environment(model) }
+        .sheet(item: $selectedArea) { CleaningAreaSheet(areaID: $0.id).environment(model) }
         .navigationDestination(isPresented: $running) { CleaningSessionView() }
+    }
+
+    private func primaryAction(_ book: CleaningBook) -> some View {
+        Section {
+            if let s = book.active {
+                let c = CleaningSession.completion(s.statuses(in: book.areas).map(\.status))
+                Button { running = true } label: {
+                    HStack(spacing: 12) {
+                        ProgressRing(value: c.ratio ?? 0, ideal: nil, symbol: "bubbles.and.sparkles.fill", tint: .teal, size: 44, done: c.ratio == 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("清掃の途中です").font(.headline).foregroundStyle(.primary)
+                            Text("\(c.done)/\(c.total)箇所・\(model.hm(s.startedAt))から").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: beta ? 4 : nil)
+                        if beta {
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        } else {
+                            Text("続ける").font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+            } else {
+                Button { choosing = true } label: {
+                    Label("清掃を始める", systemImage: "play.fill").font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .foregroundStyle(.white)
+                        .background((beta ? Color(hex: "#08786E") : .teal).gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .accessibilityIdentifier(beta ? "beta.cleaning.start" : "cleaning.start")
+                .buttonStyle(PressableStyle())
+                .listRowInsets(beta ? EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0) : EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
+        }
     }
 
     private func itemRow(_ i: CleaningItem) -> some View {
@@ -158,9 +194,7 @@ struct CleaningStartSheet: View {
                     Button("開始") {
                         var b = model.cleaning
                         b.active = CleaningSession(startedAt: model.now, areaIds: book.areas.map(\.id).filter { selected.contains($0) })
-                        model.saveCleaning(b)
-                        dismiss()
-                        onStart()
+                        if model.saveCleaning(b) { dismiss(); onStart() }
                     }
                     .fontWeight(.semibold)
                     .disabled(selected.isEmpty)
@@ -291,15 +325,13 @@ struct CleaningSessionView: View {
     private func set(_ id: String, _ x: CleaningStatus) {
         var b = model.cleaning
         b.active?.results[id] = x
-        model.saveCleaning(b)
-        tap += 1
+        if model.saveCleaning(b) { tap += 1 }
     }
 
     private func finish() {
         var b = model.cleaning
         let s = b.finish(at: model.now)
-        model.saveCleaning(b, message: "清掃を記録しました")
-        withAnimation(.snappy) { summary = s }
+        if model.saveCleaning(b, message: "清掃を記録しました") { withAnimation(.snappy) { summary = s } }
     }
 
     private func summaryView(_ s: CleaningSession) -> some View {
@@ -352,7 +384,9 @@ struct CleaningHistoryView: View {
 
 struct CleaningAreasEditor: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     @State private var book = CleaningBook(areas: [])
+    @State private var originalAreas: [CleaningArea] = []
     @State private var loaded = false
     @State private var addingArea = false
     @State private var newName = ""
@@ -388,19 +422,27 @@ struct CleaningAreasEditor: View {
             .onMove { book.areas.move(fromOffsets: $0, toOffset: $1) }
             Section {
                 Button("場所を追加", systemImage: "plus.circle.fill") { newName = ""; addingArea = true }
-            } footer: { Text("「編集」で並べ替え、左へなぞって削除できます。間違えたときは iPhone を振ると戻せます。") }
+            } footer: { Text("「編集」で並べ替え、左へなぞって削除できます。変更は保存すると反映され、過去の清掃履歴は残ります。") }
         }
         .navigationTitle("場所と箇所")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    do {
+                        var current = model.cleaning
+                        try current.updateAreas(book.areas, basedOn: originalAreas)
+                        if model.saveCleaning(current, message: "清掃の場所を変更しました") { dismiss() }
+                    } catch { model.errorMessage = String(describing: error) }
+                }
+            }
         }
         .alert("場所を追加", isPresented: $addingArea) {
             TextField("例：洗面所", text: $newName)
             Button("追加") { book.areas.append(CleaningArea(name: newName.isEmpty ? "新しい場所" : newName, symbol: "house.fill", items: [])) }
             Button("キャンセル", role: .cancel) {}
         }
-        .onAppear { if !loaded { book = model.cleaning; loaded = true } }
-        .onChange(of: book) { _, b in model.saveCleaning(b, message: "清掃の場所を変更しました") }
+        .onAppear { if !loaded { book = model.cleaning; originalAreas = book.areas; loaded = true } }
     }
 }
 

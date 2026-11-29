@@ -5,9 +5,11 @@ import MyTimeCore
 /// その他タブ。「今日」でできることは置かない。
 /// ここだけにあるもの：記録（連続日数・今週の作業・振り返り・操作履歴）、使い方、通知と外観、設定、このアプリについて
 struct MoreScreen: View {
+    @Environment(\.myTimeBeta) private var beta
     @AppStorage("clock.showSeconds") private var showSeconds = true
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(AudioCenter.self) private var audio
     @AppStorage(AccountKeys.name) private var accountName = ""
     @AppStorage(AccountKeys.school) private var accountSchool = ""
 
@@ -47,6 +49,11 @@ struct MoreScreen: View {
                 }
 
                 Section("表示と種類") {
+                    if beta {
+                        NavigationLink { BetaCalendarSettings() } label: {
+                            row("カレンダー設定", "calendar", .red, "表示する予定・一覧・時間軸")
+                        }
+                    }
                     NavigationLink(value: MoreRoute.specSettings) {
                         row("種類ごとの設定", "square.stack.3d.up.fill", .blue, "授業・バイト・試験など種類ごとの見た目と既定")
                     }
@@ -77,6 +84,14 @@ struct MoreScreen: View {
                 }
 
                 Section("通知・アラーム・表示") {
+                    NavigationLink { AudioCenterSettingsView(audio: audio) } label: {
+                        row("Audio Center", "headphones", .green, audio.statusText)
+                    }
+                    if audio.isEnabled {
+                        Button { router.showControlCenter = true } label: {
+                            row("MyTimeコントロールセンター", "slider.horizontal.3", .blue, "音声案内とカスタマイズ")
+                        }.tint(.primary)
+                    }
                     NavigationLink { DisplayPrefsView() } label: {
                         row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ・朝のゆとり")
                     }

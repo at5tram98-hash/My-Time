@@ -12,6 +12,7 @@ struct WeekTimeline: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.myTimeBeta) private var beta
     @AppStorage("calendar.weekVisible") private var visible = 3
     /// 一番左に見えている日（はじめは今日。週の区切りに関係なく、日をまたいで続けて流れる）
     @State private var leftDay: EpochMs?
@@ -114,7 +115,7 @@ struct WeekTimeline: View {
 
     private func header(colW: CGFloat, width: CGFloat, x: CGFloat) -> some View {
         HStack(spacing: 0) {
-            Button { withAnimation(.snappy) { visible = visible == 3 ? 7 : 3 } } label: {
+            Button { withAnimation(beta && reduceMotion ? nil : beta ? .smooth(duration: 0.3) : .snappy) { visible = visible == 3 ? 7 : 3 } } label: {
                 Text(visible == 3 ? "3日" : "7日").font(.caption2.weight(.bold)).foregroundStyle(Color.accentColor)
                     .frame(width: Self.gutter - 6, height: 26)
                     .glass(Capsule(), interactive: true)
@@ -149,6 +150,7 @@ struct WeekTimeline: View {
                         }
                         .padding(.horizontal, 2).padding(.vertical, 4)
                         .frame(width: colW, alignment: .top)
+                        .frame(minHeight: beta ? 44 : nil, alignment: .top)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -216,6 +218,7 @@ struct WeekTimeline: View {
         var travel: Int? = nil
         /// ほかの人（みお）の予定：塗らずに目立たせない
         var other = false
+        var actual = false
     }
 
     private func items(_ d: EpochMs) -> [Item] {
@@ -228,8 +231,18 @@ struct WeekTimeline: View {
                  other: model.dimOther(o.event.calendarId))
         }
         for t in model.tasks {
-            if t.kind == .do, let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d {
-                out.append(Item(id: "t:\(t.id)", title: t.title, start: max(s, d), end: min(e, d1), color: t.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .accentColor, isEvent: false, done: t.isDone, pending: false, open: .task(t.id), symbol: IconMap.symbol(t.icon), sub: PlaceValue(t.extra?["place"])?.name))
+            if beta && t.specType == .morning && t.isArchived { continue }
+            if t.kind == .do {
+                for span in beta ? betaCalendarSpans(t, day: d, now: now, time: model.time) : taskTimeSpans(t, now: now)
+                    where span.start < d1 && max(span.end, span.start + MINUTE) > d {
+                    let actual = span.source == .actual
+                    let morning = beta && t.specType == .morning
+                    out.append(Item(id: "t:\(span.id)", title: morning ? "朝" : (actual ? "実績 " : "予定 ") + t.title,
+                                    start: max(span.start, d), end: min(span.end, d1),
+                                    color: t.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .accentColor,
+                                    isEvent: false, done: actual && t.isDone, pending: false, open: .task(t.id),
+                                    symbol: morning ? "sunrise.fill" : actual ? "clock.fill" : "calendar", sub: PlaceValue(t.extra?["place"])?.name, actual: actual))
+                }
             } else if t.kind == .check, let c = t.checkAt, c >= d, c < d1 {
                 out.append(Item(id: "c:\(t.id)", title: t.title, start: c, end: c + 15 * MINUTE, color: .checkTask, isEvent: false, done: t.checked, pending: false, open: .task(t.id), symbol: "checkmark.circle"))
             }
@@ -239,7 +252,7 @@ struct WeekTimeline: View {
 
     private func dayColumn(_ d: EpochMs, width: CGFloat) -> some View {
         let list = items(d)
-        let placed = Dictionary(layoutDay(list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }, day: d, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let placed = Dictionary(layoutDay(list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }, day: d, minMinutes: 1, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let today = model.time.isSameDay(d, now)
         return ZStack(alignment: .topLeading) {
             // 空いている所：長押しでその時刻に新しい予定
@@ -267,7 +280,7 @@ struct WeekTimeline: View {
             ForEach(list) { it in
                 if let p = placed[it.id] {
                     let cw = (width - 4) / CGFloat(p.columns)
-                    block(it, height: max(20, CGFloat(p.height) / 60 * hourHeight - 2), width: cw - 2)
+                    block(it, height: max(2, CGFloat(p.height) / 60 * hourHeight - 2), width: cw - 2)
                         .offset(x: 2 + cw * CGFloat(p.column), y: CGFloat(p.top) / 60 * hourHeight + 1)
                 }
             }
@@ -303,7 +316,7 @@ struct WeekTimeline: View {
                 HStack(spacing: 2) {
                     if it.pending { Image(systemName: "hourglass").font(.system(size: 8, weight: .bold)) }
                     Image(systemName: !it.isEvent && it.done ? "checkmark.circle.fill" : it.symbol).font(.system(size: visible == 7 ? 6.5 : 8, weight: .bold))
-                    Text(it.title).tracking(-0.2).lineLimit(height > 44 ? 2 : 1).truncationMode(.tail).strikethrough(it.done)
+                    Text(it.title).tracking(-0.2).lineLimit(height > 44 ? 2 : 1).truncationMode(.tail).strikethrough(it.done && it.isEvent)
                 }
                 .font(.system(size: visible == 7 ? 8.5 : 10.5, weight: .semibold))
                 if height > 30 {
@@ -320,14 +333,29 @@ struct WeekTimeline: View {
             .padding(.leading, 4).padding(.trailing, 2).padding(.vertical, 3)
             .frame(width: max(8, width), height: height, alignment: .topLeading)
                         // 純正カレンダーと同じ：淡い色の札に、左の色の帯と同じ色の文字。ほかの人の予定は枠だけでうすく
-            .foregroundStyle(it.other || it.done ? Color.secondary : it.isEvent ? it.color.deepened : it.color)
+            .foregroundStyle(it.actual ? Color.white : it.other || it.done ? Color.secondary : it.isEvent ? it.color.deepened : it.color)
             .background(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(it.other ? AnyShapeStyle(Color.clear) : AnyShapeStyle(it.color.opacity(it.isEvent ? 0.22 : 0.12)))
+                    .fill(it.other ? AnyShapeStyle(Color.clear) : AnyShapeStyle(it.color.opacity(it.actual ? 0.8 : it.isEvent ? 0.22 : 0.06)))
             }
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(it.other ? Color(.separator) : it.isEvent ? .clear : it.color.opacity(0.45), style: StrokeStyle(lineWidth: 0.8, dash: it.other ? [3, 2] : [])))
-            .opacity(it.done ? 0.55 : it.other ? 0.7 : 1)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(it.other ? Color(.separator) : it.isEvent || it.actual ? .clear : it.color.opacity(0.6), style: StrokeStyle(lineWidth: 0.8, dash: it.other || (!it.isEvent && !it.actual) ? [3, 2] : [])))
+            .opacity(it.done ? 0.75 : it.other ? 0.7 : 1)
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if height < 22 && !beta {
+                    Text(it.title).font(.caption2.weight(.medium)).lineLimit(1)
+                        .strikethrough(it.done && it.isEvent)
+                        .foregroundStyle(it.other ? Color.secondary : it.color)
+                        .offset(y: height + 1).allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if height < 44 {
+                    Button { router.open(it.open) } label: { Color.clear.frame(height: 44).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).accessibilityHidden(true)
+                }
+            }
         .contentShape(Rectangle())
         .deliberateTap { if Date().timeIntervalSince(lastSwipe) > 0.4 { router.open(it.open) } }
         .accessibilityAddTraits(.isButton)

@@ -353,7 +353,7 @@ public extension MTEvent {
             case "employerId": event.employerId = value.stringValue
             case "hideAfterEnd": if let hidden = value.boolValue { event.hideAfterEnd = hidden }
             case "subjectName", "room": classInfo[key] = value.isNull ? nil : value
-            case "color", "place", "travelMinutes", "meetingUrl", "notifies", "urls", "spec", "studio", "bring", "allDay", "shiftPending":
+            case "color", "place", "travelMinutes", "meetingUrl", "notifies", "urls", "spec", "studio", "bring", "belongingIDs", "includeWorkplaceBelongings", "allDay", "shiftPending":
                 extra[key] = value.isNull ? nil : value
             default: break
             }

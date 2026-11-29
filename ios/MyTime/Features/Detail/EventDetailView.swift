@@ -76,7 +76,7 @@ struct EventDetailView: View {
                         // 場所・持ち物・メモが2つ以上あれば、横にめくるカード1枚の段にまとめる（縦に長くしない）
                         let occHere = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first(where: { $0.masterId == ev.id && $0.start == start })
                         let placeHere = AppleMaps.place(of: displayed)
-                        let bringHere = BelongingsList.eventItems(displayed)
+                        let bringHere = BelongingsList.eventItems(displayed, model: model, key: occHere.map(BelongingsList.key))
                         let cardCount = [placeHere != nil, !bringHere.isEmpty, !displayed.notes.isEmpty].filter { $0 }.count
                         if !struckNow && cardCount >= 2 {
                             Section {
@@ -93,10 +93,10 @@ struct EventDetailView: View {
                         details(displayed, start: start, end: end)
                         // 持ち物：1行（押すと確認の画面）
                         if !struckNow, let occ = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first(where: { $0.masterId == ev.id && $0.start == start }) {
-                            let names = BelongingsList.eventItems(displayed)
+                            let names = BelongingsList.eventItems(displayed, model: model, key: BelongingsList.key(occ))
                             if !names.isEmpty {
                                 let k = BelongingsList.key(occ)
-                                let checked = BelongingsList.checked(ev, key: k).intersection(names)
+                                let checked = BelongingsList.checkedCount(displayed, key: k, model: model)
                                 Section {
                                     NavigationLink { EventBelongingsScreen(occurrenceId: occ.id, masterId: ev.id, key: k, start: start) } label: {
                                         HStack(spacing: 12) {
@@ -106,8 +106,8 @@ struct EventDetailView: View {
                                                 Text(names.prefix(4).joined(separator: "・") + (names.count > 4 ? "…" : "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                             }
                                             Spacer()
-                                            Text("\(checked.count)/\(names.count)").font(.subheadline.weight(.semibold)).monospacedDigit()
-                                                .foregroundStyle(checked.count == names.count ? .green : .secondary)
+                                            Text("\(checked)/\(names.count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                                                .foregroundStyle(checked == names.count ? .green : .secondary)
                                         }
                                     }
                                 }
@@ -283,7 +283,7 @@ struct EventDetailView: View {
     private func infoCarousel(_ ev: MTEvent, start: EpochMs, place: PlaceValue?, bring: [String], occ: EventOccurrence?) -> some View {
         var kinds: [String] = []
         let _ = { if place != nil { kinds.append("place") }; if !bring.isEmpty { kinds.append("bring") }; if !ev.notes.isEmpty { kinds.append("notes") } }()
-        let checked = occ.map { BelongingsList.checked(ev, key: BelongingsList.key($0)).intersection(bring) } ?? []
+        let checked = occ.map { BelongingsList.checkedCount(ev, key: BelongingsList.key($0), model: model) } ?? 0
         CardCarousel(count: kinds.count, height: 150) { i in
             switch kinds[i] {
             case "place":
@@ -300,11 +300,11 @@ struct EventDetailView: View {
             case "bring":
                 CarouselCard(title: "持ち物", symbol: "bag.fill", tint: .brown, action: { openBelongings = true }) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(checked.count)").font(.title.weight(.bold)).monospacedDigit().contentTransition(.numericText())
+                        Text("\(checked)").font(.title.weight(.bold)).monospacedDigit().contentTransition(.numericText())
                         Text("/ \(bring.count) 確認済み").font(.subheadline).foregroundStyle(.secondary)
                     }
                     Text(bring.prefix(5).joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    ProgressView(value: Double(checked.count), total: Double(max(1, bring.count))).tint(checked.count == bring.count ? .green : .brown)
+                    ProgressView(value: Double(checked), total: Double(max(1, bring.count))).tint(checked == bring.count ? .green : .brown)
                 }
             default:
                 CarouselCard(title: "メモ", symbol: "note.text", tint: .yellow) {

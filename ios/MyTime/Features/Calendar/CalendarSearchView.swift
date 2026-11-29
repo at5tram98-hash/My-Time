@@ -4,6 +4,7 @@ import MyTimeCore
 /// カレンダーの検索（純正と同じく右上の虫めがねから）。前1年・先1年の予定とタスクを、名前・場所・メモで探す。
 /// 結果は日付ごとにまとめ、近い日から。押すとその予定・タスクを開く
 struct CalendarSearchView: View {
+    @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
@@ -122,7 +123,7 @@ struct CalendarSearchView: View {
         }
         for task in model.tasks where match(task.title + " " + task.notes) {
             let at = taskAnchor(task) ?? task.onDay ?? task.deadline ?? task.createdAt
-            out.append(Hit(id: "t" + task.id, title: task.title, at: at, sub: task.isDone ? "済み" : taskAnchor(task).map { t.hm($0) } ?? "タスク",
+            out.append(Hit(id: "t" + task.id, title: task.displayTitle(beta: beta), at: at, sub: task.isDone ? "済み" : taskAnchor(task).map { t.hm($0) } ?? "タスク",
                            color: task.kind == .check ? .checkTask : .doTask, route: .task(task.id), other: false, task: true))
         }
         return out

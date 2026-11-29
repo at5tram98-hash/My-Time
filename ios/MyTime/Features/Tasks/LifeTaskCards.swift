@@ -80,5 +80,6 @@ struct LifeTaskRows: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityHint("開きます")
+        .accessibilityIdentifier("tasks.life.\(symbol)")
     }
 }

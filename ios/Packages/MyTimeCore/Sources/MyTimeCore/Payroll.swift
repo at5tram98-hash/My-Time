@@ -67,6 +67,34 @@ public struct PremiumRule: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+public struct WorkplaceCommute: Codable, Hashable, Sendable {
+    public enum Method: String, Codable, CaseIterable, Sendable {
+        case publicTransport, walking, driving
+    }
+
+    public var method: Method
+    public var minutes: Int
+    public var buffer: Int
+
+    public init(method: Method = .publicTransport, minutes: Int = 30, buffer: Int = 10) {
+        self.method = method
+        self.minutes = minutes
+        self.buffer = buffer
+    }
+
+    public var routeMinutes: Int { min(360, max(1, minutes)) }
+    public var bufferMinutes: Int { min(120, max(0, buffer)) }
+    public var totalMinutes: Int { routeMinutes + bufferMinutes }
+
+    public func depart(for shiftStart: EpochMs) -> EpochMs {
+        shiftStart - EpochMs(totalMinutes) * MINUTE
+    }
+
+    public func arrive(for shiftStart: EpochMs) -> EpochMs {
+        shiftStart - EpochMs(bufferMinutes) * MINUTE
+    }
+}
+
 public struct PayProfile: Codable, Hashable, Sendable {
     public var hourlyWage: Double?
     public var transportMode: TransportMode = .none
@@ -90,13 +118,14 @@ public struct PayProfile: Codable, Hashable, Sendable {
     public var latitude: Double?
     public var longitude: Double?
     public var memo: String = ""
+    public var commute: WorkplaceCommute?
     /// 勤務の何分前から Live Activity・通知で案内するか
     public var noticeMinutes: Int = 15
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case hourlyWage, transportMode, transportAmount, breakRules, closingDay, paydayDay, paydayMonthOffset, unitMinutes, unitRounding, yenRounding, premiums, color, symbol, address, latitude, longitude, memo, noticeMinutes
+        case hourlyWage, transportMode, transportAmount, breakRules, closingDay, paydayDay, paydayMonthOffset, unitMinutes, unitRounding, yenRounding, premiums, color, symbol, address, latitude, longitude, memo, noticeMinutes, commute
     }
 
     /// 保存済みのデータに無い項目は既定値にする（古いデータ・Web 版のデータも読める）
@@ -118,6 +147,7 @@ public struct PayProfile: Codable, Hashable, Sendable {
         address = (try? c.decodeIfPresent(String.self, forKey: .address)) ?? ""
         latitude = try? c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try? c.decodeIfPresent(Double.self, forKey: .longitude)
+        commute = try? c.decodeIfPresent(WorkplaceCommute.self, forKey: .commute)
         memo = (try? c.decodeIfPresent(String.self, forKey: .memo)) ?? ""
         noticeMinutes = (try? c.decodeIfPresent(Int.self, forKey: .noticeMinutes)) ?? 15
     }

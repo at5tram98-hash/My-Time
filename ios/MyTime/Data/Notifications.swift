@@ -22,7 +22,7 @@ enum NotificationScheduler {
 
     /// アラームを付けたタスクの鳴らす時刻（実行は開始、確認は確認の時刻）
     static func alarmTime(_ t: MTTask) -> EpochMs? {
-        guard !t.isDone, t.extra?["alarm"]?.boolValue == true else { return nil }
+        guard !t.isDone, t.status == .notStarted, t.extra?["alarm"]?.boolValue == true else { return nil }
         return t.kind == .check ? t.checkAt : t.plannedStart
     }
 
@@ -83,12 +83,15 @@ enum NotificationScheduler {
                                 at: at + EpochMs(i) * MINUTE, alarm: true, subtitle: time.hm(at)))
             }
         }
+        let byID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for reminder in taskStartReminders(tasks, now: now, leadMinutes: minutesBefore) {
+            guard let task = byID[reminder.taskID] else { continue }
+            let missing = reminder.kind == .missingStart
+            out.append(Plan(id: reminder.id, title: task.title,
+                            body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。" : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
+                            at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです"))
+        }
         for t in tasks where !t.isDone {
-            if t.kind == .do, let s = t.plannedStart {
-                var parts = [t.plannedEnd.map { range(s, $0) } ?? time.hm(s)]
-                if let m = t.estimateMinutes { parts.append("見積\(m)分") }
-                out.append(Plan(id: "task:\(t.id)", title: t.title, body: parts.joined(separator: "・"), at: s, subtitle: "開始の時刻です"))
-            }
             if t.kind == .check, let c = t.checkAt {
                 out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes, at: c, subtitle: "確認の時刻です"))
             }
@@ -163,7 +166,7 @@ enum NotificationScheduler {
         }
         // 自動の起床：本物のアラームで予約できなかったときだけ、通知で代わりに知らせる
         for w in model.autoWakeAlarms where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at < now + 7 * DAY {
-            all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? "15分後が起きる時刻です" : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
+            all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? "\((BetaSettings.isEnabled ? SmartWakeSettings.read().leadMinutes : nil) ?? max(0, MorningAuto.firstAlarmLead))分後が起きる時刻です" : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
         }
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
         func coveredByAlarm(_ p: Plan) -> Bool {

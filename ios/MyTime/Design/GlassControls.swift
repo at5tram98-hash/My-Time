@@ -99,9 +99,12 @@ struct GlassPill: View {
 
 /// 週の帯（7日。選んだ日はガラスの円、今日は赤。左右になぞって前後の週へ）
 struct WeekStrip: View {
+    @Environment(\.myTimeBeta) private var beta
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selected: Date
     /// 週表示で見えている日（薄く帯で示す）
     var highlighted: ClosedRange<EpochMs>? = nil
+    var compact = false
     @Environment(AppModel.self) private var model
     @State private var dx: CGFloat = 0
 
@@ -115,33 +118,37 @@ struct WeekStrip: View {
                 let today = model.time.isSameDay(d, model.now)
                 let inRange = highlighted.map { $0.contains(d) } ?? false
                 let dots = dotCount(d)
-                Button { withAnimation(.snappy) { selected = model.time.date(d) } } label: {
-                    VStack(spacing: 3) {
+                Button { withAnimation(beta && reduceMotion ? nil : .snappy) { selected = model.time.date(d) } } label: {
+                    VStack(spacing: compact ? 1 : 3) {
                         Text(DomainTime.weekdayJa[i]).font(.caption2.weight(.semibold))
                             .foregroundStyle(i == 0 ? Color.red.opacity(0.8) : i == 6 ? Color.blue.opacity(0.8) : .secondary)
                         Text("\(model.time.calendar.component(.day, from: model.time.date(d)))")
                             .font(.callout.weight(on || today ? .bold : .regular)).monospacedDigit()
                             .foregroundStyle(on ? Color.white : today ? Color.red : Color.primary)
-                            .frame(width: 34, height: 34)
+                            .lineLimit(1)
+                            .minimumScaleFactor(beta ? 0.7 : 1)
+                            .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
                             .background {
                                 if on { Circle().fill(today ? Color.red.gradient : Color.accentColor.gradient).shadow(color: .black.opacity(0.15), radius: 4, y: 2) }
                             }
                         HStack(spacing: 2) {
-                            ForEach(0..<dots, id: \.self) { _ in Circle().fill(Color.secondary.opacity(0.6)).frame(width: 4, height: 4) }
+                            ForEach(0..<dots, id: \.self) { _ in Circle().fill(Color.secondary.opacity(0.6)).frame(width: compact ? 3 : 4, height: compact ? 3 : 4) }
                         }
                         .frame(height: 4)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, compact ? 2 : 4)
                     .background { if inRange && !on { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.accentColor.opacity(0.08)) } }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .betaAnimation(value: compact && on)
                 .accessibilityLabel(model.time.dayLabel(d))
+                .accessibilityValue(beta && dots > 0 ? "\(dots)件以上の予定" : "")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, 4)
+        .padding(.horizontal, 6).padding(.vertical, compact ? 2 : 4)
         .glass(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .offset(x: dx)
         .gesture(DragGesture(minimumDistance: 20)
@@ -149,10 +156,18 @@ struct WeekStrip: View {
             .onEnded { v in
                 if abs(v.translation.width) > 60 {
                     let n = v.translation.width < 0 ? 7 : -7
-                    withAnimation(.snappy) { selected = model.time.date(model.time.addDays(day, n)); dx = 0 }
-                } else { withAnimation(.snappy) { dx = 0 } }
+                    withAnimation(beta && reduceMotion ? nil : beta ? .smooth(duration: 0.24) : .snappy) { selected = model.time.date(model.time.addDays(day, n)); dx = 0 }
+                } else { withAnimation(beta && reduceMotion ? nil : beta ? .snappy(duration: 0.23) : .snappy) { dx = 0 } }
             })
+        .accessibilityAction(named: "前の週") { moveWeek(-7, from: day) }
+        .accessibilityAction(named: "次の週") { moveWeek(7, from: day) }
         .sensoryFeedback(.selection, trigger: day)
+    }
+
+    private func moveWeek(_ offset: Int, from day: EpochMs) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+            selected = model.time.date(model.time.addDays(day, offset))
+        }
     }
 
     private func dotCount(_ d: EpochMs) -> Int {

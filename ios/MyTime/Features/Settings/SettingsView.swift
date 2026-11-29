@@ -6,6 +6,7 @@ import MyTimeCore
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(BetaSettings.self) private var betaSettings
     @State private var importing = false
     @State private var pending: DeviceTransfer.File?
     @State private var exportDoc: TransferDocument?
@@ -28,8 +29,24 @@ struct SettingsView: View {
     var embedded = false
 
     var body: some View {
+        @Bindable var betaSettings = betaSettings
         OptionalNavigationStack(embedded: embedded) {
             Form {
+                if embedded {
+                    Section {
+                        Toggle("ベータ", systemImage: "flask", isOn: $betaSettings.enabled)
+                            .accessibilityIdentifier("settings.beta")
+                        if betaSettings.enabled {
+                            Text("清掃マップ・朝のカレンダー・勤務先の移動設定が利用できます。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .transition(.betaReveal)
+                        }
+                    } footer: {
+                        Text("このiPhoneだけで切り替わります。")
+                    }
+                    .betaAnimation(value: betaSettings.enabled)
+                }
                 if !embedded { Section("表示") {
                     Picker("外観", selection: Binding(get: { model.settings.theme }, set: { v in model.updateSettings { $0.theme = v } })) {
                         Text("システムに合わせる").tag("system")

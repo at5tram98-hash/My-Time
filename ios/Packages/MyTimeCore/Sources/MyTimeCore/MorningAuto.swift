@@ -1,160 +1,234 @@
 import Foundation
 
-// MARK: - 朝の自動配置
-//
-// その日の最初の（時刻のある・取り消していない）予定の2時間前に「朝の準備」のタスクを置く。
-// - 自動で置いたタスクは `extra.autoMorning = { day, placedAt }`。予定が動けば朝もついていく
-// - 自分で動かした・始めた・終えた朝は、それ以上動かさない（placedAt と今の開始が違えば手で動かしたと見なす）
-// - 自分で朝のタスクを入れている日、朝を削除した日（設定の `autoMorningSkip`）は置かない
-// - 予定がなくなった日は、まだ始めていない自動の朝を外す
+/// 朝・持ち物・移動・アラームが参照する同じ基準。
+public struct MorningAnchor: Equatable, Sendable {
+    public enum Kind: String, Sendable { case event, task }
+    public var id: String
+    public var kind: Kind
+    public var title: String
+    public var start: EpochMs
+    public var travelMinutes: Int?
+    public init(id: String, kind: Kind, title: String, start: EpochMs, travelMinutes: Int?) {
+        self.id = id; self.kind = kind; self.title = title; self.start = start; self.travelMinutes = travelMinutes
+    }
+}
+
+public struct MorningPlan: Equatable, Sendable {
+    public var anchor: MorningAnchor
+    public var start: EpochMs
+    public var end: EpochMs
+    public var leaveAt: EpochMs
+    public var prepMinutes: Int
+    public var belongingsMinutes: Int
+    public var bufferMinutes: Int
+    public init(anchor: MorningAnchor, start: EpochMs, end: EpochMs, leaveAt: EpochMs, prepMinutes: Int, belongingsMinutes: Int, bufferMinutes: Int) {
+        self.anchor = anchor; self.start = start; self.end = end; self.leaveAt = leaveAt
+        self.prepMinutes = prepMinutes; self.belongingsMinutes = belongingsMinutes; self.bufferMinutes = bufferMinutes
+    }
+}
+
+public enum MorningPlanningIssue: String, Equatable, Sendable {
+    case noAnchor, unknownPreparation, unknownTravel, tooEarly, conflict, noSteps
+    public var message: String {
+        switch self {
+        case .noAnchor: return "時刻のある予定・タスクがありません"
+        case .unknownPreparation: return "時間が未入力の工程に目安を設定してください"
+        case .unknownTravel: return "基準の予定・タスクに移動時間を設定してください"
+        case .tooEarly: return "朝の準備に必要な時間を確保できません（4時より前になります）"
+        case .conflict: return "準備・持ち物・移動の時間が他の予定と重なっています"
+        case .noSteps: return "朝の工程を追加すると自動配置できます"
+        }
+    }
+}
+
+public struct MorningPlanningResult: Equatable, Sendable {
+    public var plan: MorningPlan?
+    public var issue: MorningPlanningIssue?
+}
 
 public enum MorningAuto {
-    /// 最初の予定の何分前に始めるか
-    /// 最初の予定の何分前に朝を置くか（アプリの「表示と動き」で変えられる）
+    // 旧設定の読み込み互換用。新しい配置では固定の「2時間前」を使わない。
     nonisolated(unsafe) public static var leadMinutes = 120
-    /// これより早い時刻には置かない（最初の予定が深夜・早朝のとき）
+    nonisolated(unsafe) public static var wakeMargin = 30
+    nonisolated(unsafe) public static var firstAlarmLead = 15
     public static let earliestHour = 4
+    public static let belongingsMinutes = 2
+    public static let autoLabelPrefix = "自動"
 
-    /// その日の最初の時刻のある予定の開始（終日・取り消しを除く。その日に始まるものだけ）
+    public static func candidates(day: EpochMs, events: [EventOccurrence], tasks: [MTTask], time: DomainTime = .current) -> [MorningAnchor] {
+        let day = time.startOfDay(day), end = time.addDays(day, 1)
+        func travel(_ minutes: Int?, place: String?) -> Int? {
+            if let minutes { return max(0, minutes) }
+            // 在宅・場所なしに不要な移動を追加しない。場所だけ判明している時は推測しない。
+            return (place ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : nil
+        }
+        var anchors = events.filter {
+            !$0.event.allDay && !$0.isStruck && !$0.event.isArchived && $0.event.calendarId != MTCalendar.mioId &&
+            $0.event.specType != .morning && $0.event.extra?["excludeMorning"]?.boolValue != true &&
+            $0.start >= day && $0.start < end
+        }.map {
+            MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
+                          travelMinutes: travel($0.event.travelMinutes, place: $0.event.placeName))
+        }
+        anchors += tasks.filter {
+            $0.kind == .do && !$0.isDone && !$0.isArchived && $0.specType != .morning && !$0.isAutoMorning &&
+            $0.calendarId != MTCalendar.mioId && $0.extra?["allDay"]?.boolValue != true &&
+            $0.extra?["cancelled"]?.boolValue != true && $0.extra?["excludeMorning"]?.boolValue != true &&
+            ($0.plannedStart.map { $0 >= day && $0 < end } ?? false)
+        }.map {
+            MorningAnchor(id: "task:\($0.id)", kind: .task, title: $0.title, start: $0.plannedStart!,
+                          travelMinutes: travel($0.travelMinutes, place: $0.extra?["place"]?["name"]?.stringValue ?? $0.location))
+        }
+        return anchors.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    /// 旧呼び出し元との互換。新しい画面・予約は candidates/planning を共用する。
     public static func anchor(day: EpochMs, events: [EventOccurrence], time: DomainTime = .current) -> EpochMs? {
-        let d0 = time.startOfDay(day), d1 = time.addDays(d0, 1)
-        return events.filter { !$0.event.allDay && !$0.isStruck && $0.start >= d0 && $0.start < d1 }.map(\.start).min()
+        candidates(day: day, events: events, tasks: [], time: time).first?.start
     }
 
-    /// 朝の時間（開始＝最初の予定の2時間前。長さは工程の見込み、15〜120分）。早すぎる時は nil
+    /// 終了 = 基準 − 移動 − 持ち物2分 − 余裕。開始 = 終了 − 準備見込み。
+    public static func planning(day: EpochMs, events: [EventOccurrence], tasks: [MTTask], prepMinutes: Int,
+                                unknownSteps: Int = 0, bufferMinutes: Int = 0, preferredAnchorID: String? = nil,
+                                time: DomainTime = .current) -> MorningPlanningResult {
+        let candidates = candidates(day: day, events: events, tasks: tasks, time: time)
+        guard let anchor = candidates.first(where: { $0.id == preferredAnchorID }) ?? candidates.first else {
+            return MorningPlanningResult(plan: nil, issue: .noAnchor)
+        }
+        guard unknownSteps == 0 else { return MorningPlanningResult(plan: nil, issue: .unknownPreparation) }
+        guard prepMinutes > 0 else { return MorningPlanningResult(plan: nil, issue: .noSteps) }
+        guard let travel = anchor.travelMinutes else { return MorningPlanningResult(plan: nil, issue: .unknownTravel) }
+        let buffer = max(0, bufferMinutes)
+        let leave = anchor.start - EpochMs(travel) * MINUTE
+        let end = leave - EpochMs(belongingsMinutes + buffer) * MINUTE
+        let start = end - EpochMs(prepMinutes) * MINUTE
+        guard start >= time.at(day: day, hour: earliestHour), time.isSameDay(start, day) else {
+            return MorningPlanningResult(plan: nil, issue: .tooEarly)
+        }
+        func overlaps(_ a: EpochMs, _ b: EpochMs) -> Bool { a < anchor.start && b > start }
+        let eventConflict = events.contains {
+            "event:\($0.id)" != anchor.id && !$0.event.allDay && !$0.isStruck && !$0.event.isArchived &&
+            $0.event.calendarId != MTCalendar.mioId && overlaps($0.start, $0.end)
+        }
+        let taskConflict = tasks.contains {
+            guard "task:\($0.id)" != anchor.id, $0.specType != .morning, !$0.isDone, !$0.isArchived,
+                  $0.calendarId != MTCalendar.mioId, let s = $0.plannedStart, let e = $0.plannedEnd else { return false }
+            return overlaps(s, e)
+        }
+        guard !eventConflict && !taskConflict else { return MorningPlanningResult(plan: nil, issue: .conflict) }
+        return MorningPlanningResult(plan: MorningPlan(anchor: anchor, start: start, end: end, leaveAt: leave,
+                                                       prepMinutes: prepMinutes, belongingsMinutes: belongingsMinutes, bufferMinutes: buffer), issue: nil)
+    }
+
     public static func slot(anchor: EpochMs, minutes: Int, day: EpochMs, time: DomainTime = .current) -> (start: EpochMs, end: EpochMs)? {
-        let s = anchor - EpochMs(leadMinutes) * MINUTE
-        guard s >= time.startOfDay(day) + EpochMs(earliestHour) * HOUR else { return nil }
-        let len = EpochMs(max(15, min(120, minutes))) * MINUTE
-        return (s, min(s + len, anchor))
+        let end = anchor - EpochMs(belongingsMinutes) * MINUTE
+        let start = end - EpochMs(max(0, minutes)) * MINUTE
+        guard minutes > 0, start >= time.at(day: day, hour: earliestHour) else { return nil }
+        return (start, end)
     }
 
-    static func dayKey(_ t: MTTask) -> EpochMs? { t.extra?["autoMorning"]?["day"]?.intValue }
-    static func placedAt(_ t: MTTask) -> EpochMs? { t.extra?["autoMorning"]?["placedAt"]?.intValue }
+    static func dayKey(_ task: MTTask) -> EpochMs? { task.extra?["autoMorning"]?["day"]?.intValue }
+    static func placedAt(_ task: MTTask) -> EpochMs? { task.extra?["autoMorning"]?["placedAt"]?.intValue }
+    public static func canReposition(_ task: MTTask) -> Bool {
+        task.isAutoMorning && task.status == .notStarted && task.actualStart == nil &&
+        task.extra?["autoMorning"]?["fixed"]?.boolValue != true && task.extra?["fixed"]?.boolValue != true &&
+        task.plannedStart == placedAt(task) &&
+        (task.extra?["autoMorning"]?["placedEnd"]?.intValue.map { $0 == task.plannedEnd } ?? true)
+    }
 }
 
 public extension MTTask {
-    /// 自動で置いた朝か
     var isAutoMorning: Bool { extra?["autoMorning"] != nil }
 }
 
 public extension Repository {
-    /// 朝を削除した日は、その日はもう自動で置かない
+    /// 旧版は自動配置の元時刻を保存していなかったため、手動編集か判断できない。
+    /// 勝手に削除・移動せず固定として引き継ぐ。
+    @discardableResult
+    func preserveLegacyAutoMornings(time: DomainTime = .current) throws -> Bool {
+        let legacy = tasks().filter { $0.extra?["autoMorning"]?.stringValue != nil && $0.plannedStart != nil }
+        guard !legacy.isEmpty else { return false }
+        try store.transaction {
+            for var task in legacy {
+                guard let start = task.plannedStart else { continue }
+                task.extra = (task.extra ?? .object([:])).merging(.object(["autoMorning": .object([
+                    "day": time.startOfDay(start).json, "placedAt": start.json,
+                    "placedEnd": task.plannedEnd.json, "fixed": .bool(true), "version": .number(1),
+                ])]))
+                store.put(.task, id: task.id, json: task.json)
+                record(.task, task.id, op: "put", action: "preserveLegacyMorning")
+            }
+        }
+        return true
+    }
+
     func skipAutoMorning(day: EpochMs, time: DomainTime = .current) {
-        let d0 = time.startOfDay(day)
-        updateSettings { s in
-            var xs = (s.raw["autoMorningSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= d0 - 30 * DAY }
-            if !xs.contains(d0) { xs.append(d0) }
-            s.raw = s.raw.merging(.object(["autoMorningSkip": .array(xs.map { .number(Double($0)) })]))
+        let day = time.startOfDay(day)
+        updateSettings { settings in
+            var days = (settings.raw["autoMorningSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= day - 30 * DAY }
+            if !days.contains(day) { days.append(day) }
+            settings.raw = settings.raw.merging(.object(["autoMorningSkip": .array(days.map(\.json))]))
         }
     }
 
     func isAutoMorningSkipped(day: EpochMs, time: DomainTime = .current) -> Bool {
-        let d0 = time.startOfDay(day)
-        return (settings().raw["autoMorningSkip"]?.arrayValue ?? []).contains { $0.intValue == d0 }
+        let day = time.startOfDay(day)
+        return (settings().raw["autoMorningSkip"]?.arrayValue ?? []).contains { $0.intValue == day }
     }
 
-    /// その日の朝を置き直す。置いた・動かした・外したタスクを返す（何もしなければ nil）
+    /// 生成分だけを再配置し、同日に重複した未編集の生成分も1件へまとめる。
+    /// 手動固定・開始済み・完了済みは保つ。入力が無効になった生成分だけを除く。
     @discardableResult
-    func autoPlaceMorning(day: EpochMs, events: [EventOccurrence], minutes: Int, time: DomainTime = .current) throws -> MTTask? {
-        let d0 = time.startOfDay(day), d1 = time.addDays(d0, 1)
+    func autoPlaceMorning(day: EpochMs, events: [EventOccurrence], minutes: Int, unknownSteps: Int = 0,
+                          bufferMinutes: Int = 0, time: DomainTime = .current) throws -> MTTask? {
+        let day = time.startOfDay(day), dayEnd = time.addDays(day, 1)
         let all = tasks()
-        let autos = all.filter { $0.isAutoMorning && MorningAuto.dayKey($0) == d0 }
-        // 自分で入れた朝がその日にあれば、自動では置かない
-        let manual = all.contains { t in
-            t.specType == .morning && !t.isAutoMorning && (t.plannedStart.map { $0 >= d0 && $0 < d1 } ?? false)
+        let generated = all.filter {
+            $0.isAutoMorning && (MorningAuto.dayKey($0) == day ||
+                $0.extra?["autoMorning"]?["anchorStart"]?.intValue.map { time.isSameDay($0, day) } == true)
+        }.sorted { $0.id < $1.id }
+        let protected = generated.contains { !MorningAuto.canReposition($0) }
+        let manual = all.contains {
+            $0.specType == .morning && !$0.isAutoMorning && !$0.isArchived &&
+            ($0.plannedStart.map { $0 >= day && $0 < dayEnd } ?? $0.actualStart.map { $0 >= day && $0 < dayEnd } ?? false)
         }
-        let target = manual || isAutoMorningSkipped(day: d0, time: time) ? nil
-            : MorningAuto.anchor(day: d0, events: events, time: time).flatMap { MorningAuto.slot(anchor: $0, minutes: minutes, day: d0, time: time) }
-
-        if let auto = autos.first {
-            // 始めた・終えた・手で動かした朝はそのまま
-            guard auto.status == .notStarted, auto.plannedStart == MorningAuto.placedAt(auto) else { return nil }
-            guard let target else {
-                try deleteTask(auto.id, byUser: false)
-                return auto
+        let plan = manual || protected || isAutoMorningSkipped(day: day, time: time) ? nil :
+            MorningAuto.planning(day: day, events: events, tasks: all, prepMinutes: minutes,
+                                 unknownSteps: unknownSteps, bufferMinutes: bufferMinutes, time: time).plan
+        let editable = generated.filter(MorningAuto.canReposition)
+        var result: MTTask?
+        try store.transaction {
+            let keep = plan != nil ? editable.first : nil
+            for duplicate in editable where duplicate.id != keep?.id {
+                store.delete(.task, id: duplicate.id)
+                record(.task, duplicate.id, op: "delete", action: "reconcileMorning", detail: ["snapshot": duplicate.json])
+                result = duplicate
             }
-            guard auto.plannedStart != target.start || auto.plannedEnd != target.end else { return nil }
-            var t = auto
-            t.plannedStart = target.start
-            t.plannedEnd = target.end
-            t.extra = (t.extra ?? .object([:])).merging(.object(["autoMorning": .object(["day": .number(Double(d0)), "placedAt": .number(Double(target.start))])]))
-            try saveTask(t, isNew: false)
-            return t
+            guard let plan else { return }
+            var task = keep ?? MTTask.make(title: "朝の準備", now: clock(), id: "auto-morning-\(day)", timeZone: time.calendar.timeZone.identifier)
+            // 万一同名IDが手動データに使われていたら、そのデータを上書きしない。
+            if keep == nil, self.task(task.id) != nil { task.id = newId() }
+            let metadata: JSONValue = .object(["day": day.json, "placedAt": plan.start.json, "placedEnd": plan.end.json,
+                                               "anchorID": plan.anchor.id.json, "anchorStart": plan.anchor.start.json,
+                                               "version": .number(2)])
+            if task.plannedStart == plan.start, task.plannedEnd == plan.end, task.extra?["autoMorning"] == metadata { return }
+            task.icon = "sun"
+            task.plannedStart = plan.start; task.plannedEnd = plan.end
+            task.estimateMinutes = minutes
+            var extra = task.extra?.objectValue ?? [:]
+            if extra["spec"] == nil { extra["spec"] = .object(["type": "morning".json, "details": .object([:])]) }
+            extra["autoMorning"] = metadata
+            task.extra = .object(extra)
+            task.updatedAt = clock()
+            store.put(.task, id: task.id, json: task.json)
+            record(.task, task.id, op: "put", action: keep == nil ? "create" : "reconcileMorning")
+            result = task
         }
-        guard let target else { return nil }
-        var t = MTTask.make(title: "朝の準備", now: clock(), id: newId(), timeZone: time.calendar.timeZone.identifier)
-        t.icon = "sun"
-        t.plannedStart = target.start
-        t.plannedEnd = target.end
-        t.extra = .object([
-            "spec": .object(["type": .string(SpecTypeId.morning.rawValue), "details": .object([:])]),
-            "autoMorning": .object(["day": .number(Double(d0)), "placedAt": .number(Double(target.start))]),
-        ])
-        try saveTask(t, isNew: true)
-        return t
+        return result
     }
 }
-
-// MARK: - 起床アラームの自動設定（2つまで）
-//
-// 家を出る時刻（最初の予定 − 移動時間。移動が無ければ予定の開始）から、朝の準備の見込みを引いた時刻を「起きる時刻」にする。
-// 1つ目はその10分前、2つ目は起きる時刻ちょうど。自動のアラームは名前を「自動」で始め、次の朝の曜日だけで鳴らす。
-
-public extension MorningAuto {
-    static let autoLabelPrefix = "自動"
-        /// 起きてから準備を始めるまでの余裕（分）。ゆとりを持って30分
-    nonisolated(unsafe) static var wakeMargin = 30
-    /// 1つ目のアラームは起きる時刻の何分前か
-    nonisolated(unsafe) static var firstAlarmLead = 15
-
-    /// 起きる時刻（その日の0時からの分）。早すぎる・遅すぎる（4時より前・12時より後）は nil
-    static func wakeMinute(firstStart: EpochMs, travelMinutes: Int?, prepMinutes: Int, day: EpochMs, time: DomainTime = .current) -> Int? {
-        let leave = firstStart - EpochMs(max(0, travelMinutes ?? 0)) * MINUTE
-        let wake = leave - EpochMs(max(15, prepMinutes) + wakeMargin) * MINUTE
-        guard time.isSameDay(wake, day) else { return nil }
-        let m = time.minutesOfDay(wake) / 5 * 5
-        return (4 * 60...12 * 60).contains(m) ? m : nil
-    }
-
-    /// 自動のアラームを入れ替えた並び（自分で作ったアラームはそのまま。合わせて最大3つ）
-    static func applyWakeAlarms(_ routine: MorningRoutine, wakeMinute: Int?, weekday: Int) -> MorningRoutine {
-        var r = routine
-        let manual = r.alarms.filter { !$0.label.hasPrefix(autoLabelPrefix) }
-        var autos: [MorningAlarm] = []
-        if let w = wakeMinute {
-            let first = max(0, w - 10)
-            autos = [
-                MorningAlarm(id: "auto-wake-1", hour: first / 60, minute: first % 60, weekdays: [weekday], snoozeMinutes: 5, label: "\(autoLabelPrefix)・1つ目"),
-                MorningAlarm(id: "auto-wake-2", hour: w / 60, minute: w % 60, weekdays: [weekday], snoozeMinutes: 5, label: "\(autoLabelPrefix)・起きる時刻"),
-            ]
-            // 前のアラームの音・オンオフの選び方は引き継ぐ
-            for i in autos.indices {
-                if let old = r.alarms.first(where: { $0.id == autos[i].id }) { autos[i].sound = old.sound; autos[i].enabled = old.enabled }
-            }
-        }
-        // 自動のアラームを先に（2つは必ず入るように、自分のアラームは後ろ。合わせて3つまで）
-        r.alarms = autos + manual.prefix(max(0, MorningRoutine.maxAlarms - autos.count))
-        return r
-    }
-
-    /// 自動に切り替えたとき：自分で作ったアラームはオフにして残す（消さない。あとでオンにもできる）
-    static func turnOffManualAlarms(_ routine: MorningRoutine) -> MorningRoutine {
-        var r = routine
-        for i in r.alarms.indices where !r.alarms[i].label.hasPrefix(autoLabelPrefix) { r.alarms[i].enabled = false }
-        return r
-    }
-}
-
-
-// MARK: - 起床アラームの自動（これから7日分。1回ずつのアラーム）
-//
-// 起きる時刻 = 最初の予定 − 移動時間 − 準備の見込み − 余裕30分。
-// 1つ目は起きる時刻の15分前、2つ目は起きる時刻ちょうど。予定が変わるたびに計算し直して、予約を入れ替える。
-// 曜日ごとのくり返しにしないので、アプリを開かなくても毎朝その日の予定に合った時刻で鳴る。
 
 public struct WakeAlarm: Equatable, Hashable, Sendable {
-    /// 予約の鍵（その日・何番目か・時刻。時刻が変われば別の鍵になり、古い予約は取り消される）
     public var key: String
     public var at: EpochMs
     public var label: String
@@ -163,26 +237,70 @@ public struct WakeAlarm: Equatable, Hashable, Sendable {
 }
 
 public extension MorningAuto {
-    /// 7日分の自動の起床アラーム。firstOf は、その日の最初の予定（開始と移動時間の分）を返す
-    static func wakeAlarms(days: Int = 7, now: EpochMs, prepMinutes: Int, time: DomainTime = .current,
-                           firstOf: (EpochMs) -> (start: EpochMs, travel: Int?)?) -> [WakeAlarm] {
-        var out: [WakeAlarm] = []
-        let today = time.startOfDay(now)
-        for i in 0..<days {
-            let d = time.addDays(today, i)
-            guard let f = firstOf(d), let m = wakeMinute(firstStart: f.start, travelMinutes: f.travel, prepMinutes: prepMinutes, day: d, time: time) else { continue }
-            let wake = d + EpochMs(m) * MINUTE
-            let early = wake - EpochMs(firstAlarmLead) * MINUTE
-            if early > now { out.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: d, first: true)) }
-            if wake > now { out.append(WakeAlarm(key: "wake2@\(wake)", at: wake, label: "起床", day: d, first: false)) }
-        }
-        return out
+    /// 起床は準備の開始と同じ式。5分単位の切り捨てや別の余裕の二重加算はしない。
+    static func wakeMinute(firstStart: EpochMs, travelMinutes: Int?, prepMinutes: Int, day: EpochMs,
+                           bufferMinutes: Int = 0, time: DomainTime = .current) -> Int? {
+        let wake = firstStart - EpochMs(max(0, travelMinutes ?? 0) + max(0, prepMinutes) + belongingsMinutes + max(0, bufferMinutes)) * MINUTE
+        guard prepMinutes > 0, time.isSameDay(wake, day), wake >= time.at(day: day, hour: earliestHour) else { return nil }
+        return time.minutesOfDay(wake)
     }
 
-    /// 自動で置いていた古い形（曜日くり返しの「自動」アラーム）を外す
+    /// 全日分を確定した同じ plan からアラームを作る。キーに時刻を含め、移動時に旧予約を除ける。
+    static func wakeAlarms(plans: [MorningPlan], now: EpochMs, time: DomainTime = .current,
+                           leadMinutes: Int? = nil) -> [WakeAlarm] {
+        let lead = leadMinutes.map { min(120, max(0, $0)) } ?? max(0, firstAlarmLead)
+        return plans.sorted { ($0.start, $0.anchor.id) < ($1.start, $1.anchor.id) }.flatMap { plan -> [WakeAlarm] in
+            let day = time.startOfDay(plan.anchor.start)
+            let early = plan.start - EpochMs(lead) * MINUTE
+            var result: [WakeAlarm] = []
+            if early > now, early < plan.start { result.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: day, first: true)) }
+            if plan.start > now { result.append(WakeAlarm(key: "wake2@\(plan.start)", at: plan.start, label: "起床", day: day, first: false)) }
+            return result
+        }
+    }
+
+    static func wakeAlarms(days: Int = 7, now: EpochMs, prepMinutes: Int, bufferMinutes: Int = 0, time: DomainTime = .current,
+                           firstOf: (EpochMs) -> (start: EpochMs, travel: Int?)?) -> [WakeAlarm] {
+        (0..<max(0, days)).flatMap { offset -> [WakeAlarm] in
+            let day = time.addDays(time.startOfDay(now), offset)
+            guard let first = firstOf(day), let minute = wakeMinute(firstStart: first.start, travelMinutes: first.travel, prepMinutes: prepMinutes,
+                                                                   day: day, bufferMinutes: bufferMinutes, time: time) else { return [] }
+            let start = time.at(day: day, hour: minute / 60, minute: minute % 60)
+            let anchor = MorningAnchor(id: "legacy:\(day)", kind: .event, title: "", start: first.start, travelMinutes: first.travel)
+            return wakeAlarms(plans: [MorningPlan(anchor: anchor, start: start, end: start + EpochMs(prepMinutes) * MINUTE,
+                                                  leaveAt: first.start - EpochMs(first.travel ?? 0) * MINUTE, prepMinutes: prepMinutes,
+                                                  belongingsMinutes: belongingsMinutes, bufferMinutes: bufferMinutes)], now: now, time: time)
+        }
+    }
+
+    /// 旧曜日アラームの互換。自分で設定したアラームを自動配置が削除しない。
+    static func applyWakeAlarms(_ routine: MorningRoutine, wakeMinute: Int?, weekday: Int) -> MorningRoutine {
+        var routine = routine
+        let manual = routine.alarms.filter { !$0.id.hasPrefix("auto-wake-") }
+        var autos: [MorningAlarm] = []
+        if let minute = wakeMinute {
+            let early = max(0, minute - max(0, firstAlarmLead))
+            autos = [MorningAlarm(id: "auto-wake-1", hour: early / 60, minute: early % 60, weekdays: [weekday], label: "自動・1つ目"),
+                     MorningAlarm(id: "auto-wake-2", hour: minute / 60, minute: minute % 60, weekdays: [weekday], label: "自動・起きる時刻")]
+            for index in autos.indices {
+                if let old = routine.alarms.first(where: { $0.id == autos[index].id }) {
+                    autos[index].sound = old.sound; autos[index].enabled = old.enabled
+                }
+            }
+        }
+        routine.alarms = manual + autos.prefix(max(0, MorningRoutine.maxAlarms - manual.count))
+        return routine
+    }
+
+    static func turnOffManualAlarms(_ routine: MorningRoutine) -> MorningRoutine {
+        var routine = routine
+        for index in routine.alarms.indices where !routine.alarms[index].id.hasPrefix("auto-wake-") { routine.alarms[index].enabled = false }
+        return routine
+    }
+
     static func removeLegacyAutoAlarms(_ routine: MorningRoutine) -> MorningRoutine {
-        var r = routine
-        r.alarms.removeAll { $0.label.hasPrefix(autoLabelPrefix) }
-        return r
+        var routine = routine
+        routine.alarms.removeAll { $0.id.hasPrefix("auto-wake-") }
+        return routine
     }
 }

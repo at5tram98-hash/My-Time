@@ -230,7 +230,7 @@ final class MorningTests: XCTestCase {
         XCTAssertNil(unknown.leaveAt)
         let p = DeparturePlan.make(eventStart: start, travelMinutes: 75, routine: r)
         XCTAssertEqual(p.leaveAt, 9 * HOUR + 30 * MINUTE)
-        XCTAssertEqual(p.prepStartAt, 8 * HOUR + 57 * MINUTE)
+        XCTAssertEqual(p.prepStartAt, 8 * HOUR + 55 * MINUTE) // 持ち物確認2分を共通で確保
     }
 }
 

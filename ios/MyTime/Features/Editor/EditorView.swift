@@ -11,6 +11,8 @@ struct EditorView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.myTimeBeta) private var beta
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Page: String, CaseIterable { case basic = "基本", option = "オプション", special = "専用" }
     /// その場で開いている行（1つだけ開く）
@@ -61,11 +63,14 @@ struct EditorView: View {
     /// シフトの勤務先と調整中（新しいシフトは最初から調整中）
     @State private var employerId: String?
     @State private var shiftPending = true
+    @State private var workplaceRestore: CommuteRestore?
+    @State private var confirmCommuteReplace = false
     @State private var newEmployerPrompt = false
     /// Create Studio の種類と値（extra.studio = { typeId, version, values }）
     @State private var studioId: String?
     @State private var studioValues: [String: JSONValue] = [:]
-    @State private var bring: [String] = []
+    @State private var bring: [BelongingItem] = []
+    @State private var includeWorkplaceBring = true
     /// 種類を自分で選んだか（選んでいなければ、タイトルから自動で決める）
     @State private var specPicked = false
     /// タイトルから自動で決めた種類（自分で選んだら使わない）
@@ -75,6 +80,18 @@ struct EditorView: View {
     /// 開いたときの入力の内容（変更があるか比べる）
     @State private var initialSignature = ""
     @State private var confirmDiscard = false
+
+    private struct CommuteRestore {
+        let place: PlaceValue?
+        let minutes: Int?
+        let appliedPlace: PlaceValue?
+        let appliedMinutes: Int
+    }
+
+    private var showsAppliedCommute: Bool {
+        guard let restore = workplaceRestore else { return false }
+        return place == restore.appliedPlace && travel == restore.appliedMinutes
+    }
 
     struct LinkItem: Identifiable, Equatable { var id = UUID().uuidString; var title = ""; var url = "" }
 
@@ -117,6 +134,17 @@ struct EditorView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in withAnimation(.snappy) { keyboardUp = false } }
             .onAppear(perform: load)
             .onChange(of: title) { _, t in autoDetect(t) }
+            .onChange(of: employerId) { _, _ in
+                guard beta, let original = workplaceRestore else { return }
+                if showsAppliedCommute {
+                    place = original.place
+                    travel = original.minutes
+                }
+                workplaceRestore = nil
+            }
+            .confirmationDialog("このシフトの移動設定を置き換えますか？", isPresented: $confirmCommuteReplace) {
+                Button("勤務先の設定を適用", action: applyWorkplaceCommute)
+            }
             // 授業は学校の場所を最初から入れる（アカウントに学校の住所があるとき）
             .onChange(of: spec) { _, sp in
                 if sp == .class, place == nil, let sc = AppleMaps.school { place = sc }
@@ -343,10 +371,14 @@ struct EditorView: View {
                     }
                 }
                 .tint(.orange)
+                if beta && !allDay, let workplace = model.employer(employerId), let commute = workplace.pay.commute {
+                    workplaceCommuteRow(commute)
+                }
             }
             // 場所と移動は別の画面で（検索・地図・移動時間。編集の画面をすっきりさせる）
             NavigationLink { PlaceTravelScreen(place: $place, travel: $travel, start: start, history: placeHistory) } label: {
                 row("場所と移動", "mappin.and.ellipse", .red, value: [place?.name, travel.map { "移動\($0)分" }].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
+                    .betaAnimation(value: travel)
             }
             NavigationLink { NotifyPicker(selection: $notifies, base: kind == .event ? "予定の開始" : isCheck ? "確認の時刻" : "開始の時刻") } label: {
                 row("通知", "bell.fill", .pink, value: notifySummary)
@@ -363,12 +395,17 @@ struct EditorView: View {
                 }
             }
         }
-        // 持ち物（予定はここ1か所で入れる。種類に合わせた候補を出す。持ち物チェックのタスクは「専用」のリスト）
-        if kind == .event {
-            Section {
-                BelongingsEditor(items: $bring, spec: spec)
-            } header: { Text("持ち物") }
-        }
+        Section {
+            if kind == .event, let employerId, let employer = model.employer(employerId) {
+                Toggle("\(employer.name)の持ち物を含める", isOn: $includeWorkplaceBring)
+                if includeWorkplaceBring {
+                    ForEach(model.belongingsSelection(source: "workplace:\(employerId)")) { item in
+                        Label(item.name, systemImage: "briefcase").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            BelongingsEditor(selection: $bring, spec: spec)
+        } header: { Text(kind == .event && employerId != nil ? "この予定で追加する持ち物" : "持ち物") }
     }
 
     /// バイトのシフトか（種類が勤務シフト、またはアルバイトのカレンダー）
@@ -460,6 +497,51 @@ struct EditorView: View {
     }
 
     private func toggle(_ o: Open) { withAnimation(.snappy) { open = open == o ? .none : o }; titleFocused = false }
+
+    private func workplaceCommuteRow(_ commute: WorkplaceCommute) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !TravelPlan.legs(event.extra).isEmpty {
+                Label("このシフトには移動の段取りがあります", systemImage: "arrow.triangle.branch")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Button {
+                    if showsAppliedCommute, let original = workplaceRestore {
+                        place = original.place
+                        travel = original.minutes
+                        workplaceRestore = nil
+                    } else if place != nil || travel != nil {
+                        confirmCommuteReplace = true
+                    } else {
+                        applyWorkplaceCommute()
+                    }
+                } label: {
+                    Label(showsAppliedCommute ? "適用を取り消す" : "勤務先の移動設定を適用",
+                          systemImage: showsAppliedCommute ? "arrow.uturn.backward" : "location.circle")
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                }
+                .buttonStyle(BetaPressStyle())
+                .accessibilityIdentifier("beta.work.apply")
+                if showsAppliedCommute {
+                    CommuteTimePreview(commute: commute, start: model.time.ms(start))
+                        .transition(.betaReveal)
+                }
+            }
+        }
+        .betaAnimation(value: showsAppliedCommute)
+        .betaAnimation(value: employerId)
+        .sensoryFeedback(.selection, trigger: workplaceRestore != nil)
+    }
+
+    private func applyWorkplaceCommute() {
+        guard beta, isShiftKind, !allDay, TravelPlan.legs(event.extra).isEmpty,
+              let workplace = model.employer(employerId), let commute = workplace.pay.commute
+        else { return }
+        let target = workplace.pay.workplacePlace(name: workplace.name) ?? place
+        workplaceRestore = CommuteRestore(place: place, minutes: travel, appliedPlace: target, appliedMinutes: commute.totalMinutes)
+        place = target
+        travel = commute.totalMinutes
+    }
 
     // MARK: オプション
 
@@ -789,12 +871,9 @@ struct EditorView: View {
         alarm = extra?["alarm"]?.boolValue ?? false
         details = extra?["spec"]?["details"]?.objectValue ?? [:]
         // 持ち物は1か所に：以前の種類の項目（授業・通院の「持ち物」、旅行の「持ち物」）もここへまとめる
-        var names = (extra?["bring"]?.arrayValue ?? []).compactMap(\.stringValue)
-        for k in ["bring", "packing"] {
-            names += (details[k]?.arrayValue ?? []).compactMap { $0.stringValue ?? $0["name"]?.stringValue ?? $0["title"]?.stringValue }
-            details[k] = nil
-        }
-        bring = BelongingSuggest.split(names.joined(separator: "、"))
+        bring = model.belongingsSelection(source: kind == .event ? "event:\(event.id)" : "task:\(task.id)")
+        includeWorkplaceBring = extra?["includeWorkplaceBelongings"]?.boolValue != false
+        for k in ["bring", "packing"] { details[k] = nil }
         studioId = extra?["studio"]?["typeId"]?.stringValue
         studioValues = extra?["studio"]?["values"]?.objectValue ?? [:]
     }
@@ -804,7 +883,7 @@ struct EditorView: View {
         [title, notes, spec?.rawValue ?? "", "\(details.count)", "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
          "\(hasDeadline)", "\(deadline.timeIntervalSince1970)", "\(estimate)", "\(hasEstimate)", calendarId, "\(String(describing: rule))", place?.name ?? "", "\(travel ?? -1)",
          "\(notifies)", meetingUrl, "\(links.map { $0.title + $0.url })", color ?? "", category, hideAfterEnd ? "1" : "0", subjectName, room, flagged ? "1" : "0", icon,
-         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", "\(studioValues.count)", bring.joined(separator: "、"), "\(kind)"].joined(separator: "|")
+         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", "\(studioValues.count)", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
     }
     private var hasChanges: Bool { loaded && !initialSignature.isEmpty && signature != initialSignature }
 
@@ -875,8 +954,9 @@ struct EditorView: View {
         }
         if kind == .event { extra["shiftPending"] = isShiftKind && shiftPending ? .bool(true) : nil }
         extra["alarm"] = kind == .task && alarm && (isCheck || hasTime) ? .bool(true) : nil
-        let items = BelongingSuggest.split(bring.joined(separator: "、"))
-        extra["bring"] = items.isEmpty ? nil : .array(items.map { .string($0) })
+        extra["bring"] = .array(bring.map { .string($0.name) })
+        extra["belongingIDs"] = .array(bring.map { .string($0.id) })
+        extra["includeWorkplaceBelongings"] = .bool(includeWorkplaceBring)
         return extra.isEmpty ? (old == nil ? nil : .object([:])) : .object(extra)
     }
 
@@ -914,7 +994,7 @@ struct EditorView: View {
                 e.classInfo = .object(ci)
             }
             e.extra = mergeExtra(e.extra, dueAt: nil)
-            ok = model.perform { try model.repo.saveEvent(e, isNew: isNew) }
+            ok = model.perform { try model.repo.saveEvent(e, isNew: isNew, belongings: bring) }
             // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる
             if ok, place != nil, travel == nil { model.fillTravel(eventId: e.id) }
         } else {
@@ -947,7 +1027,7 @@ struct EditorView: View {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
             }
             if !hasDeadline, t.assignment != nil, var a = t.assignment?.objectValue { a["deadline"] = .null; t.assignment = .object(a) }
-            ok = model.perform { try model.repo.saveTask(t, isNew: isNew) }
+            ok = model.perform { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
         }
         if ok {
             rememberPlace()

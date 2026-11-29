@@ -9,12 +9,12 @@ extension AppModel {
     func startTask(_ t: MTTask, router: Router?) {
         switch t.specType {
         case .morning:
-            var r = morning
-            if r.active == nil || r.active?.finishedAt != nil {
-                r.active = MorningRun(startedAt: now, steps: r.enabledSteps)
-                saveMorning(r)
+            if t.status == .paused {
+                let resumed = perform { try repo.taskAction(t.id, .resume) }
+                guard resumed else { return }
+            } else {
+                guard startMorning(taskID: t.id) else { return }
             }
-            if t.status == .notStarted { perform(nil) { try repo.taskAction(t.id, .start) } }
             router?.closeAll()
             router?.openTasks(.morningRun)
         case .cleaning:
@@ -27,12 +27,4 @@ extension AppModel {
         }
     }
 
-    /// 朝の準備が終わったら、実行中の「朝」のタスクも完了にする
-    @MainActor
-    func finishMorningTasksIfDone() {
-        guard morning.active?.finishedAt != nil else { return }
-        for t in tasks where t.specType == .morning && (t.status == .running || t.status == .paused) {
-            perform(nil) { try repo.taskAction(t.id, .finish) }
-        }
-    }
 }

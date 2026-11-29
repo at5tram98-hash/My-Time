@@ -52,6 +52,10 @@ public enum ChatGPTTransfer {
         public let relatedTasks: Int
         public var occurrenceStart: EpochMs? = nil
         public var subtaskUpdates: [JSONValue]? = nil
+        /// 朝の状態変更は、確認用の予測値と実際の操作を分けて保持する。
+        public var morningTaskAction: TaskAction? = nil
+        public var taskBeforeMorningAction: JSONValue? = nil
+        public var morningRevision: String? = nil
         public var skipped: Bool { action == .copy && after == nil }
 
         public func value(_ key: String, afterChange: Bool) -> JSONValue? {
@@ -140,8 +144,9 @@ public enum ChatGPTTransfer {
         try repo.store.transaction {
             let changes = try plan(preview.input, repo, preview.preparedAt)
             guard changes == preview.changes else { throw RepositoryError("確認後にデータが変わりました。ファイルを読み込み直してください") }
+            let appliedAt = repo.clock()
             for change in changes where !change.skipped {
-                try write(change, repo)
+                try write(change, repo, at: appliedAt)
                 applied += 1
             }
             if applied > 0, preview.input["format"]?.stringValue == "my-time-changes-v1" {
@@ -277,6 +282,9 @@ public enum ChatGPTTransfer {
                     var next = try updated(kind, id, current, patch, now, calendars)
                     var before = current
                     var childUpdates: [JSONValue]?
+                    var morningAction: TaskAction?
+                    var beforeMorningAction: JSONValue?
+                    var morningRevision: String?
                     if kind == .task {
                         childUpdates = try patch["subtasks"].map { try plannedSubtasks($0, children: children, task: MTTask(json: next), at: now, repo: repo) }
                         if let childUpdates {
@@ -286,10 +294,18 @@ public enum ChatGPTTransfer {
                         let childrenAfter = childUpdates?.map(MTSubtask.init) ?? children
                         let task = MTTask(json: next)
                         if !childrenAfter.isEmpty, !canAddSubtask(task) { throw RepositoryError("このタスクにはサブタスクを付けられません") }
+                        if task.specType == .morning, let name = patch["taskAction"]?.stringValue,
+                           let operation = TaskAction(rawValue: name) {
+                            morningAction = operation
+                            beforeMorningAction = try taskOperations(task, patch: patch.filter { $0.key != "taskAction" }, subtasks: childrenAfter, at: now)
+                            morningRevision = revision(repo.settings().raw["iosMorning"] ?? .null)
+                        }
                         next = try taskOperations(task, patch: patch, subtasks: childrenAfter, at: now)
                     }
                     let fields = patch.keys.map { $0 == "taskAction" ? "status" : $0 }.sorted()
-                    return Change(kind: kind, action: action, id: id, before: before, after: next, changedFields: fields, affectsSeries: affectsSeries, relatedTasks: related, subtaskUpdates: childUpdates)
+                    return Change(kind: kind, action: action, id: id, before: before, after: next, changedFields: fields,
+                                  affectsSeries: affectsSeries, relatedTasks: related, subtaskUpdates: childUpdates,
+                                  morningTaskAction: morningAction, taskBeforeMorningAction: beforeMorningAction, morningRevision: morningRevision)
                 }
             }
         default:
@@ -707,7 +723,7 @@ public enum ChatGPTTransfer {
         settings.raw = settings.raw.merging(.object([checkpointsKey: .array(points)]))
     }
 
-    private static func write(_ change: Change, _ repo: Repository) throws {
+    private static func write(_ change: Change, _ repo: Repository, at appliedAt: EpochMs) throws {
         if let original = change.occurrenceStart {
             if change.kind == .checkpoint {
                 repo.updateSettings { settings in
@@ -733,20 +749,34 @@ public enum ChatGPTTransfer {
                     else if ["subjectName", "room"].contains(key) { overrides[key] = value["classInfo"]?[key] ?? .null }
                     else { overrides[key] = value[key] ?? .null }
                 }
-                try repo.editOccurrence(masterId: change.id, originalStart: original, start: event.start, end: event.end,
-                                        title: change.changedFields.contains("title") ? event.title : nil,
-                                        notes: change.changedFields.contains("notes") ? event.notes : nil,
-                                        overrides: overrides)
+                let source = BelongingsBook.occurrenceSource(masterID: change.id, key: String(original))
+                if let items = try repo.legacyBelongingsSelection(changedFields: change.changedFields,
+                    previousExtra: change.before?["extra"], nextExtra: event.extra, source: source, inheriting: "event:\(change.id)") {
+                    try repo.editOccurrence(masterId: change.id, originalStart: original, start: event.start, end: event.end,
+                                            title: change.changedFields.contains("title") ? event.title : nil,
+                                            notes: change.changedFields.contains("notes") ? event.notes : nil,
+                                            overrides: overrides, belongings: items)
+                } else {
+                    try repo.editOccurrence(masterId: change.id, originalStart: original, start: event.start, end: event.end,
+                                            title: change.changedFields.contains("title") ? event.title : nil,
+                                            notes: change.changedFields.contains("notes") ? event.notes : nil,
+                                            overrides: overrides)
+                }
             } else {
                 try repo.cancelOccurrence(masterId: change.id, originalStart: original)
             }
             return
         }
         switch (change.kind, change.after) {
-        case (.event, .some(let value)): try repo.saveEvent(MTEvent(json: value), isNew: change.before == nil)
+        case (.event, .some(let value)):
+            let event = MTEvent(json: value)
+            if let items = try repo.legacyBelongingsSelection(changedFields: change.changedFields,
+                previousExtra: change.before?["extra"], nextExtra: event.extra, source: "event:\(event.id)") {
+                try repo.saveEvent(event, isNew: change.before == nil, belongings: items)
+            } else { try repo.saveEvent(event, isNew: change.before == nil) }
         case (.event, .none): try repo.deleteEvent(change.id)
         case (.task, .some(let value)):
-            var record = value.objectValue ?? [:]
+            var record = (change.taskBeforeMorningAction ?? value).objectValue ?? [:]
             record.removeValue(forKey: "subtasks")
             record.removeValue(forKey: "progress")
             // 親を予定内包・確認タスクに切り替えるときは、取り除く子を先に消す。
@@ -757,9 +787,21 @@ public enum ChatGPTTransfer {
                     try repo.deleteSubtask(child.id)
                 }
             }
-            try repo.saveTask(MTTask(json: .object(record)), isNew: change.before == nil)
+            let task = MTTask(json: .object(record))
+            if let items = try repo.legacyBelongingsSelection(changedFields: change.changedFields,
+                previousExtra: change.before?["extra"], nextExtra: task.extra, source: "task:\(task.id)") {
+                try repo.saveTask(task, isNew: change.before == nil, belongings: items)
+            } else { try repo.saveTask(task, isNew: change.before == nil) }
+            if change.changedFields.contains("spec"), task.specType == .belongings,
+               let values = task.extra?["spec"]?["details"]?["items"]?.arrayValue {
+                try repo.importLegacyBelongingsChecks(values, previous: change.before?["extra"]?["spec"]?["details"]?["items"]?.arrayValue ?? [], taskID: task.id)
+            }
             if let children {
                 for child in children { try repo.saveSubtask(child) }
+            }
+            if let action = change.morningTaskAction, let task = repo.task(change.id) {
+                // 承認時刻を一度だけ取得し、朝とタスクを同じトランザクションで更新する。
+                _ = try repo.handleMorningTaskAction(task, action, at: appliedAt)
             }
         case (.task, .none): try repo.deleteTask(change.id)
         case (.checkpoint, let value):

@@ -82,11 +82,11 @@ enum AlarmService {
         let woke = UserDefaults.standard.double(forKey: "morning.wokeDay")
         let wokeToday = woke > 0 && time.isSameDay(EpochMs(woke), now)
         // 自動の起床（その日の予定に合わせた1回ずつのアラーム）
-        for w in wakes where w.at > now && !(wokeToday && time.isSameDay(w.at, now)) {
+        for w in wakes where w.at > now && !(wokeToday && !BetaSettings.isEnabled && time.isSameDay(w.at, now)) {
             wanted[TaskAlarms.alarmID(taskId: "wake-" + w.key, at: w.at)] = .wake(w)
         }
         for a in morning.alarms.prefix(MorningRoutine.maxAlarms) where a.enabled {
-            if wokeToday, let next = a.next(after: now, time: time), time.isSameDay(next, now) { continue }
+            if !BetaSettings.isEnabled && wokeToday, let next = a.next(after: now, time: time), time.isSameDay(next, now) { continue }
             wanted[TaskAlarms.morningAlarmID(a)] = .morning(a)
         }
         var keyOf: [UUID: String] = [:]

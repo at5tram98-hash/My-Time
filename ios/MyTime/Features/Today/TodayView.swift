@@ -292,12 +292,15 @@ struct TodayView: View {
 /// 実行中：経過と進み具合／予定の最中：残り時間と進み具合・教室や場所／次の予定・授業：あと何分・教室や場所／
 /// 出発：出発までの時間／何もない：大きな時計と、明日の最初の予定
 struct NowCard: View {
+    @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var next: NextAction
     var now: EpochMs
     var occurrences: [EventOccurrence] = []
     @State private var feedback = 0
+    @State private var editActualStart = false
     /// 右へなぞったときのずれ（タップ以外で開始・完了できる）
     @State private var swipe: CGFloat = 0
 
@@ -315,7 +318,7 @@ struct NowCard: View {
                 .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5).offset(y: -5) }
         }
         .padding(12)
-        .glass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .card(radius: 20)
         .background(alignment: .leading) {
             // なぞっている間、下から出てくる操作の名前
             if let p = swipePrimary(task) {
@@ -335,7 +338,7 @@ struct NowCard: View {
                 }
                 .onEnded { _ in
                     if swipe > 80, let p = swipePrimary(task) { p.run() }
-                    withAnimation(.snappy) { swipe = 0 }
+                    withAnimation(reduceMotion ? nil : .snappy) { swipe = 0 }
                 }
         )
         .accessibilityActions {
@@ -345,7 +348,10 @@ struct NowCard: View {
             if next.kind == .continue { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 1) }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: feedback)
-        .animation(.snappy, value: next)
+        .animation(reduceMotion ? nil : .snappy, value: next)
+        .sheet(isPresented: $editActualStart) {
+            if let task { ActualStartEditor(task: task).environment(model) }
+        }
     }
 
     // MARK: 予定・タスクがあるとき
@@ -365,7 +371,7 @@ struct NowCard: View {
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(label).font(.caption.weight(.bold)).foregroundStyle(tint)
-                            Text(next.title).font(.headline).lineLimit(1)
+                            Text(task?.displayTitle(beta: beta) ?? next.title).font(.headline).lineLimit(1)
                             if let sub = subline(task) {
                                 Label(sub.text, systemImage: sub.symbol).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                     .labelStyle(CompactLabel())
@@ -383,7 +389,7 @@ struct NowCard: View {
                     circle("pause.fill", "停止", .secondary) { act(task.id, .pause, "停止しました") }
                     circle("checkmark", "完了", .green) { act(task.id, .finish, "完了しました", undo: .undoFinish) }
                 } else if let task, next.kind == .start {
-                    circle("play.fill", "開始", .accentColor) { feedback += 1; model.startTask(task, router: router) }
+                    circle("play.fill", task.status == .paused ? "再開" : "開始", .accentColor) { model.startTask(task, router: router) }
                 } else if next.kind == .plan {
                     circle("tray", "未割当を開く", .indigo) { router.open(.inbox) }
                 } else if let c = countdown {
@@ -397,6 +403,17 @@ struct NowCard: View {
                     }
                     .fixedSize()
                     .accessibilityHidden(true)
+                }
+            }
+            if let task, task.status == .notStarted,
+               let start = task.plannedStart, start <= now,
+               task.specType != .morning && task.specType != .cleaning {
+                HStack(alignment: .center) {
+                    Label("開始がまだ記録されていません", systemImage: "clock.badge.exclamationmark")
+                        .font(.caption).foregroundStyle(.orange)
+                    Spacer(minLength: 8)
+                    Button("すでに開始") { editActualStart = true }
+                        .font(.caption.weight(.semibold)).frame(minHeight: 44)
                 }
             }
             if let p = progress(task) {
@@ -566,14 +583,14 @@ struct NowCard: View {
             return Primary(label: "完了", symbol: "checkmark.circle.fill", tint: .green) { act(task.id, .finish, "完了しました", undo: .undoFinish) }
         }
         if next.kind == .start {
-            return Primary(label: "開始", symbol: "play.circle.fill", tint: .accentColor) { act(task.id, .start, "開始しました", undo: .undoStart) }
+            return Primary(label: task.status == .paused ? "再開" : "開始", symbol: "play.circle.fill", tint: .accentColor) { model.startTask(task, router: router) }
         }
         return nil
     }
 
     private func act(_ id: String, _ a: TaskAction, _ msg: String, undo: TaskAction? = nil) {
-        feedback += 1
         let ok = model.perform(msg, undo: undo.map { u in { try model.repo.taskAction(id, u) } }) { try model.repo.taskAction(id, a) }
+        if ok { feedback += 1 }
         if ok && (a == .start || a == .resume) { router.taskStarted(id, model: model) }
     }
 }

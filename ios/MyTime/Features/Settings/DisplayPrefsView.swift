@@ -7,9 +7,7 @@ struct DisplayPrefsView: View {
     @AppStorage(Prefs.tapSpeed) private var tapSpeed = 1
     @AppStorage(Prefs.tabMinimize) private var tabMinimize = true
     @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
-    @AppStorage(Prefs.wakeMargin) private var wakeMargin = 30
     @AppStorage(Prefs.wakeLead) private var wakeLead = 15
-    @AppStorage(Prefs.morningLead) private var morningLead = 120
     @AppStorage(Prefs.tickerOn) private var tickerOn = true
     @AppStorage(Prefs.tickerSeconds) private var tickerSeconds = 5
     @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
@@ -47,15 +45,14 @@ struct DisplayPrefsView: View {
                         Text("5秒").tag(5); Text("8秒").tag(8); Text("15秒").tag(15)
                     } label: { Text("切り替わる間隔") }
                 }
-            } header: { Text("今日") } footer: { Text("今日の上のカードの下に、出発・遅れ・このあとの予定などを順に出します。") }
+            } header: { Text("カレンダーの今日") } footer: { Text("今日の行動カードに、出発・遅れ・このあとの予定などを順に出します。") }
 
             Section {
-                Picker(selection: $morningLead) {
-                    Text("1時間前").tag(60); Text("1時間半前").tag(90); Text("2時間前").tag(120); Text("2時間半前").tag(150)
-                } label: { row("朝を置く時刻", "sunrise.fill", .orange) }
-                Picker(selection: $wakeMargin) {
-                    Text("15分").tag(15); Text("30分").tag(30); Text("45分").tag(45); Text("1時間").tag(60)
-                } label: { row("起きてからのゆとり", "bed.double.fill", .indigo) }
+                LabeledContent("朝の配置", value: "最初の予定・タスクから逆算")
+                Stepper("準備後のゆとり \(model.morning.bufferMinutes)分", value: Binding(
+                    get: { model.morning.bufferMinutes },
+                    set: { value in var routine = model.morning; routine.bufferMinutes = value; model.saveMorning(routine) }
+                ), in: 0...60, step: 1)
                 Picker(selection: $wakeLead) {
                     Text("10分前").tag(10); Text("15分前").tag(15); Text("20分前").tag(20); Text("30分前").tag(30)
                 } label: { row("1つ目の起床アラーム", "alarm.fill", .orange) }
@@ -63,12 +60,12 @@ struct DisplayPrefsView: View {
                     Text("なし").tag(0); Text("10分").tag(10); Text("20分").tag(20); Text("30分").tag(30)
                 } label: { row("移動時間の余裕", "tram.fill", .green) }
             } header: { Text("朝とアラーム") } footer: {
-                Text("起きる時刻＝最初の予定 − 移動時間 − 準備の見込み − ゆとり。移動時間は Apple マップの所要時間に余裕を足して入れます。")
+                Text("準備の開始＝最初の予定・タスク − 移動時間 − 持ち物チェック2分 − 準備後のゆとり − 準備の見込み。工程の目安は「タスク」の朝で設定できます。")
             }
         }
         .navigationTitle("表示と動き")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: [wakeMargin, wakeLead, morningLead]) { _, _ in
+        .onChange(of: wakeLead) { _, _ in
             Prefs.apply()
             model.autoPlaceMornings()
             model.scheduleNotifications()

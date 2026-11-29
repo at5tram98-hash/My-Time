@@ -108,7 +108,8 @@ public struct CleaningBook: Codable, Hashable, Sendable {
     public var areas: [CleaningArea]
     public var history: [CleaningSession]
     public var active: CleaningSession?
-    public init(areas: [CleaningArea], history: [CleaningSession] = [], active: CleaningSession? = nil) { self.areas = areas; self.history = history; self.active = active }
+    public var layout: CleaningLayout?
+    public init(areas: [CleaningArea], history: [CleaningSession] = [], active: CleaningSession? = nil, layout: CleaningLayout? = nil) { self.areas = areas; self.history = history; self.active = active; self.layout = layout }
 
     /// 初期テンプレート（あとで自由に追加・削除・並べ替え・改名できる）
     public static func template() -> CleaningBook {
@@ -126,13 +127,14 @@ public struct CleaningBook: Codable, Hashable, Sendable {
     /// 清掃を終える：Yes の箇所は前回清掃日を更新し、履歴に保存する（同じセッションを二度終えても重複しない）
     public mutating func finish(at now: EpochMs) -> CleaningSession? {
         guard var s = active else { return nil }
-        s.endedAt = now
+        let endedAt = max(s.startedAt, now)
+        s.endedAt = endedAt
         for ai in areas.indices where s.areaIds.contains(areas[ai].id) {
             for ii in areas[ai].items.indices {
                 let item = areas[ai].items[ii]
                 s.names[item.id] = "\(areas[ai].name)・\(item.name)"
                 if s.results[item.id] == nil { s.results[item.id] = .no }
-                if s.results[item.id] == .yes { areas[ai].items[ii].lastDone = now }
+                if s.results[item.id] == .yes { areas[ai].items[ii].lastDone = endedAt }
             }
         }
         history.removeAll { $0.id == s.id }
@@ -228,6 +230,13 @@ public struct MorningStepRecord: Codable, Hashable, Sendable {
 public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var startedAt: EpochMs
+    /// この準備と同じ実績を持つタスク。古い保存データには無いので optional で読む。
+    public var taskID: String?
+    /// 完了後の案内は新しい完了だけで1回行う。古い履歴を開いても自動遷移しない。
+    public var belongingsPending: Bool?
+    public var belongingsPresentedAt: EpochMs?
+    /// タスク削除等による中断。準備の完了とは区別する。
+    public var cancelledAt: EpochMs?
     /// この朝の工程（開始したときの並び。途中で設定を変えても崩れない）
     public var steps: [MorningStep]
     public var index: Int
@@ -239,8 +248,9 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     public var records: [MorningStepRecord]
     public var finishedAt: EpochMs?
 
-    public init(id: String = UUID().uuidString, startedAt: EpochMs, steps: [MorningStep]) {
+    public init(id: String = UUID().uuidString, startedAt: EpochMs, steps: [MorningStep], taskID: String? = nil) {
         self.id = id; self.startedAt = startedAt; self.steps = steps; index = 0; stepStartedAt = startedAt
+        self.taskID = taskID; belongingsPending = nil; belongingsPresentedAt = nil; cancelledAt = nil
         pausedAt = nil; pausedTotal = 0; stepPaused = 0; records = []; finishedAt = nil
     }
 
@@ -248,10 +258,14 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     public var next: MorningStep? { steps.indices.contains(index + 1) ? steps[index + 1] : nil }
     public var doneCount: Int { min(index, steps.count) }
     public var isPaused: Bool { pausedAt != nil }
+    /// 放置された実績を勝手に完了させない。再開・終了は本人が確定する。
+    public func needsReview(now: EpochMs, after hours: Int = 6) -> Bool {
+        finishedAt == nil && now - startedAt > EpochMs(hours) * HOUR
+    }
 
     /// 準備の経過（一時停止を除く）
-    public func elapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? pausedAt ?? now) - startedAt - pausedTotal) }
-    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (pausedAt ?? now) - stepStartedAt - stepPaused) }
+    public func elapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? cancelledAt ?? pausedAt ?? now) - startedAt - pausedTotal) }
+    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? pausedAt ?? now) - stepStartedAt - stepPaused) }
 
     public mutating func complete(now: EpochMs, skipped: Bool = false) {
         guard let s = current, finishedAt == nil else { return }
@@ -278,8 +292,8 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     public mutating func pause(now: EpochMs) { if pausedAt == nil && finishedAt == nil { pausedAt = now } }
     public mutating func resume(now: EpochMs) {
         guard let p = pausedAt else { return }
-        pausedTotal += now - p
-        stepPaused += now - p
+        pausedTotal += max(0, now - p)
+        stepPaused += max(0, now - p)
         pausedAt = nil
     }
 }
@@ -340,16 +354,11 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
         return (Int((total + MINUTE / 2) / MINUTE), measured, planned, unknown)
     }
 
-    /// 放っておかれた朝（始めてから6時間を過ぎても終わっていない）を、最後に動かした工程の所で終わりにする。
-    /// 翌日まで「経過25時間」と出続けないように。終えたら true
+    /// 互換用。経過時間から完了時刻は推定できないため、未完了の記録を変更しない。
+    /// UI と Live Activity は needsReview で長時間の実行を区別する。
     @discardableResult
     public mutating func closeStale(now: EpochMs, after hours: Int = 6) -> Bool {
-        guard var r = active, r.finishedAt == nil, now - r.startedAt > EpochMs(hours) * HOUR else { return false }
-        r.pausedAt = nil
-        r.finishedAt = max(r.stepStartedAt, r.startedAt)
-        active = r
-        finishActive()
-        return true
+        false
     }
 
     public mutating func finishActive() {
@@ -374,11 +383,11 @@ public struct DeparturePlan: Equatable, Sendable {
 
     public static func make(eventStart: EpochMs, travelMinutes: Int?, routine: MorningRoutine) -> DeparturePlan {
         let est = routine.estimate()
-        guard let travel = travelMinutes, travel > 0 else {
+        guard let travel = travelMinutes, travel >= 0 else {
             return DeparturePlan(eventStart: eventStart, leaveAt: nil, prepStartAt: nil, prepMinutes: est.minutes, travelUnknown: true, unknownSteps: est.unknown)
         }
         let leave = eventStart - EpochMs(travel) * MINUTE
-        let prep = leave - EpochMs(est.minutes + routine.bufferMinutes) * MINUTE
+        let prep = leave - EpochMs(est.minutes + max(0, routine.bufferMinutes) + MorningAuto.belongingsMinutes) * MINUTE
         return DeparturePlan(eventStart: eventStart, leaveAt: leave, prepStartAt: prep, prepMinutes: est.minutes, travelUnknown: false, unknownSteps: est.unknown)
     }
 }

@@ -23,7 +23,7 @@ struct SpecPanel: View {
     var body: some View {
         Section {
             hero
-            ForEach(def.fields.filter { !heroKeys.contains($0.key) }, id: \.key) { f in fieldRow(f) }
+            ForEach(def.fields.filter { !heroKeys.contains($0.key) && !["bring", "packing"].contains($0.key) && !(spec == .belongings && $0.key == "items") }, id: \.key) { f in fieldRow(f) }
         } header: {
             Label(def.name, systemImage: def.symbol).foregroundStyle(tint).textCase(nil)
         }

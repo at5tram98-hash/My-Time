@@ -3,6 +3,7 @@ import MyTimeCore
 
 /// タスク一覧。スマートリスト（今日・予定あり・未割当・確認・フラグ・完了）と検索
 struct TasksScreen: View {
+    @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     /// 選んだ絞り込みは次に開いたときも同じ
@@ -147,7 +148,7 @@ struct TasksScreen: View {
             VStack(alignment: .leading, spacing: 2) {
                 if let t = next {
                     Text(t.status == .running ? "実行中" : "次にやること").font(.caption.weight(.semibold)).foregroundStyle(t.status == .running ? .green : .secondary)
-                    Text(t.title).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(t.displayTitle(beta: beta)).font(.body.weight(.semibold)).lineLimit(1)
                     if let s = t.plannedStart {
                         Text((model.time.isSameDay(s, model.now) ? "" : model.time.dayLabel(s) + " ") + "\(model.hm(s))〜\(t.plannedEnd.map(model.hm) ?? "")")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -306,7 +307,7 @@ struct TasksScreen: View {
 
     private func delete(_ t: MTTask) {
         let snap = t
-        model.perform("削除しました", undo: { try model.repo.saveTask(snap, isNew: true) }) { try model.repo.deleteTask(t.id) }
+        model.perform("削除しました", undo: { try model.repo.restoreDeletedTask(snap) }) { try model.repo.deleteTask(t.id) }
     }
 
     private func toggleFlag(_ t: MTTask) {
