@@ -187,7 +187,8 @@ struct RootView: View {
     @State private var ringing: MTTask?
     @State private var fired = Set<String>()
 
-    var body: some View {
+    // 長い修飾の列を2つに分ける（CI の遅い機械で型の確認が時間切れにならないように）
+    private var tabsCore: some View {
         TabView(selection: $router.tab) {
             CalendarScreen()
                 .modifier(BetaTabViewport(enabled: beta, color: Color(.systemBackground)))
@@ -223,6 +224,10 @@ struct RootView: View {
         .onChange(of: router.showControlCenter) { _, shown in if !shown { presentPendingMorningBelongings() } }
         // 秒の表示：iOS の時計のすぐ下のすき間（ステータスバーとナビゲーションバーの間）。どこにも重ならない
         .overlay(alignment: .topLeading) { SecondsAccessory() }
+    }
+
+    var body: some View {
+        tabsCore
         #if DEBUG
         // 開発用：起動引数 `-route quickAdd|planAssist|settings` `-tab calendar|tasks|review` で画面を直接開く（UI テスト・スクリーンショット用）
         .task {
