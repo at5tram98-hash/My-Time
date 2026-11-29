@@ -9,6 +9,8 @@ struct DisplayPrefsView: View {
     @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
     @AppStorage(Prefs.wakeLead) private var wakeLead = 15
     @AppStorage(Prefs.tickerOn) private var tickerOn = true
+    @AppStorage("calendar.showTodayFocus") private var showTodayCard = true
+    @AppStorage("today.showTomorrow") private var showPlanLane = false
     @AppStorage(Prefs.tickerSeconds) private var tickerSeconds = 5
     @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
     @AppStorage(Prefs.weekFromToday) private var weekFromToday = true
@@ -36,6 +38,12 @@ struct DisplayPrefsView: View {
                     Text("コンパクト").tag(56.0); Text("スタック").tag(96.0); Text("詳細").tag(128.0)
                 } label: { row("月の表示", "calendar", .red) }
                 Toggle(isOn: $weekFromToday) { row("週の表示は今日から", "calendar.badge.clock", .orange) }
+                // 日の表示（カレンダーの「…」から移した）
+                Toggle(isOn: $showTodayCard) { row("今日のカード", "rectangle.on.rectangle", .blue) }
+                Toggle(isOn: $showPlanLane) { row("計画のレーン", "list.clipboard", .indigo) }
+                Picker(selection: Binding(get: { model.settings.laneFocus }, set: { v in model.updateSettings { $0.laneFocus = v } })) {
+                    Text("予定を広く").tag("main"); Text("同じ幅").tag("both"); Text("タスクを広く").tag("detail")
+                } label: { row("日の表示のレーン", "rectangle.split.2x1", .teal) }
             } header: { Text("カレンダー") } footer: { Text(weekFromToday ? "週の表示を開くと、今日が一番左に来ます。" : "週の表示を開くと、その週の日曜が一番左に来ます。") }
 
             Section {

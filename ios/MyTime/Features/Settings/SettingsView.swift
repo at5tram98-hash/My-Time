@@ -32,7 +32,7 @@ struct SettingsView: View {
         @Bindable var betaSettings = betaSettings
         OptionalNavigationStack(embedded: embedded) {
             Form {
-                if embedded {
+                if embedded && BetaSettings.available {
                     Section {
                         Toggle("ベータ", systemImage: "flask", isOn: $betaSettings.enabled)
                             .accessibilityIdentifier("settings.beta")

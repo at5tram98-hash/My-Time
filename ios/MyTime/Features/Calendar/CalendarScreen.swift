@@ -41,12 +41,13 @@ struct CalendarScreen: View {
                 VStack(spacing: 6) {
                     // 日・週・月・一覧の切り替えは右上のボタンへ（純正と同じく、画面の上を空ける）
                     // 見出しの行：左に月（日の表示は日付）、右に日・週・月の切り替え（純正と同じく1回で切り替える）
-                    if !beta && !showYear && mode != "list" {
-                        headerRow(day: day)
+                    // 月の表示だけ、純正と同じ大きな月の名前（日・週は、日付をナビゲーションバーの真ん中に出す）
+                    if !beta && !showYear && mode == "month" {
+                        monthTitle
                             .transition(.opacity)
                     }
                     if !beta && (mode == "day" || mode == "list") {
-                        WeekStrip(selected: $selected)
+                        WeekStrip(selected: $selected, compact: true)
                             .padding(.horizontal)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -59,9 +60,11 @@ struct CalendarScreen: View {
                                 jump = CalendarTimeJump(minute: (components.hour ?? 0) * 60 + (components.minute ?? 0))
                             }
                             .transition(.betaReveal)
-                        } else if model.time.isSameDay(day, now) {
-                            CalendarTodayFocus(now: now, expanded: $showTodayFocus)
+                        } else if model.time.isSameDay(day, now) && showTodayFocus {
+                            // 今日を見ているときだけ、今日のカード（次にやること・お知らせ）を1枚
+                            todayCard(now: now)
                                 .padding(.horizontal)
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
                     Group {
@@ -95,7 +98,7 @@ struct CalendarScreen: View {
                 .padding(.top, 2)
             }
             .background(Color(.systemBackground))
-            .navigationTitle(!beta && mode == "list" ? title(day) : "")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showCalendars) { CalendarsSheet().environment(model) }
             .animation(reduceMotion ? nil : .snappy, value: isShowingToday(day))
@@ -105,6 +108,8 @@ struct CalendarScreen: View {
                     ToolbarItem(placement: .principal) { betaDateControl(day) }
                 } else {
                     ToolbarItem(placement: .topBarLeading) { backButton }
+                    // 真ん中：日付。押すたびに 日 → 週 → 月
+                    ToolbarItem(placement: .principal) { titleControl(day) }
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     if !isShowingToday(day) {
@@ -213,6 +218,78 @@ struct CalendarScreen: View {
         .betaAnimation(value: label)
     }
 
+    /// 今日のカード（今日の画面のカードと同じ。上下に重ねず1枚だけ）
+    private func todayCard(now: EpochMs) -> some View {
+        let d0 = model.time.startOfDay(now)
+        let events = model.myEvents(from: d0, to: model.time.addDays(d0, 2))
+        let next = nextAction(events: events, tasks: model.tasks, now: now, time: model.time)
+        return NowCard(next: next, now: now, occurrences: events)
+    }
+
+    /// 月の表示の上の大きな月の名前（今月は赤。押すと今月へ）
+    private var monthTitle: some View {
+        let isNow = model.time.calendar.isDate(visibleMonth, equalTo: Date(), toGranularity: .month)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(visibleMonth.formatted(.dateTime.month(.wide)))
+                .font(.system(size: 28, weight: .bold))
+                .foregroundStyle(isNow ? Color.red : Color.primary)
+                .contentTransition(.numericText())
+                .onTapGesture { if !isNow { goToday() } }
+            if !model.time.calendar.isDate(visibleMonth, equalTo: Date(), toGranularity: .year) {
+                Text(visibleMonth.formatted(.dateTime.year())).font(.headline).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 38)
+        .animation(reduceMotion ? nil : .snappy, value: visibleMonth)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// ナビゲーションバーの真ん中の日付。押すたびに 日 → 週 → 月 と切り替わる（長押しで今日・年・リスト）
+    @ViewBuilder
+    private func titleControl(_ day: EpochMs) -> some View {
+        if mode != "month" && !showYear {
+            let date = model.time.date(day)
+            let isToday = model.time.isSameDay(day, model.now)
+            // 左上の戻るボタンに月が出るので、ここは短く（「29日（日）」）
+            let label: String = mode == "week" ? date.formatted(.dateTime.month(.wide)) + "の週"
+                : mode == "list" ? "一覧"
+                : date.formatted(.dateTime.day()) + "（" + date.formatted(.dateTime.weekday(.abbreviated)) + "）"
+            Button {
+                withAnimation(reduceMotion ? nil : Motion.sheet) {
+                    switch mode {
+                    case "day": mode = "week"
+                    case "week": visibleMonth = selected; mode = "month"
+                    default: mode = "day"
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(label).font(.headline).monospacedDigit()
+                        .foregroundStyle(mode == "day" && isToday ? Color.red : Color.primary)
+                        .contentTransition(.numericText())
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8).frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .animation(reduceMotion ? nil : .snappy, value: day)
+            .accessibilityLabel(mode == "day" ? date.formatted(.dateTime.month().day().weekday(.wide)) : label)
+            .accessibilityValue(mode == "week" ? "週の表示" : mode == "list" ? "一覧" : "日の表示")
+            .accessibilityHint("押すたびに日、週、月の表示が切り替わります")
+            .contextMenu {
+                Button("今日", systemImage: "calendar.badge.clock") { goToday() }
+                Button("日", systemImage: "calendar.day.timeline.left") { withAnimation(Motion.sheet) { mode = "day" } }
+                Button("週", systemImage: "calendar.badge.clock") { withAnimation(Motion.sheet) { mode = "week" } }
+                Button("月", systemImage: "calendar") { visibleMonth = selected; withAnimation(Motion.sheet) { mode = "month" } }
+                Button("リスト", systemImage: "list.bullet") { withAnimation(Motion.sheet) { mode = "list" } }
+            }
+        }
+    }
+
     /// 見出しの行。月：大きな月の名前（今月は赤）／週：月の名前／日：2026年11月21日・土曜日。右に日・週・月の切り替え
     private func headerRow(day: EpochMs) -> some View {
         let isNow = model.time.calendar.isDate(visibleMonth, equalTo: Date(), toGranularity: .month)
@@ -294,48 +371,30 @@ struct CalendarScreen: View {
         }
     }
 
-    /// 表示の切り替え（純正と同じ）：月の密度「コンパクト・スタック・詳細」、日・週、「リスト」
+    /// 「…」のメニュー：表示（日・週・月・リスト）、月の密度（月のときだけ）、カレンダーと未割当。
+    /// 細かい表示の設定は「その他 › 表示と動き」へ（メニューを短く）
     private var modeMenu: some View {
         Menu {
             Section {
-                densityButton("コンパクト", "rectangle.compress.vertical", 56)
-                densityButton("スタック", "rectangle.split.1x2", 96)
-                densityButton("詳細", "rectangle.grid.1x2", 128)
-            }
-            Section {
                 modeButton("日", "calendar.day.timeline.left", "day")
                 modeButton("週", "calendar.badge.clock", "week")
+                modeButton("月", "calendar", "month")
                 modeButton("リスト", "list.bullet", "list")
             }
-            Section("日の表示") {
-                Toggle("今日の行動を表示", isOn: $showTodayFocus)
-                Toggle("計画のレーンを表示", isOn: $showPlan)
-                Picker("レーンの幅", selection: Binding(get: { model.settings.laneFocus }, set: { v in model.updateSettings { $0.laneFocus = v } })) {
-                    Text("予定を広く").tag("main")
-                    Text("同じ幅").tag("both")
-                    Text("タスクを広く").tag("detail")
+            if mode == "month" {
+                Section("月の表示") {
+                    densityButton("コンパクト", "rectangle.compress.vertical", 56)
+                    densityButton("スタック", "rectangle.split.1x2", 96)
+                    densityButton("詳細", "rectangle.grid.1x2", 128)
                 }
             }
-            // 表示する人（自分・みお）。右上のボタンを減らすため、ここにまとめる
-            if model.calendars.count > 1 {
-                Section("表示する人") {
-                    ForEach(model.calendars, id: \.id) { c in
-                        Toggle(isOn: Binding(get: { c.visible }, set: { v in
-                            if !v && model.calendars.filter(\.visible).count <= 1 { return }
-                            model.setCalendarVisible(c.id, v)
-                        })) { Label(c.name, systemImage: c.visible ? "person.crop.circle.fill" : "person.crop.circle") }
-                    }
-                }
-            }
-            // カレンダーの一覧と未割当（下に浮かべていたボタンをここへ）
             Section {
-                Button { showCalendars = true } label: { Label("カレンダー", systemImage: "calendar") }
+                Button { showCalendars = true } label: { Label("カレンダーと人", systemImage: "person.2") }
                 Button { router.open(.inbox) } label: {
                     Label(model.inbox.isEmpty ? "未割当" : "未割当（\(model.inbox.count)）", systemImage: "tray")
                 }
             }
         } label: {
-            // 日・週・月は見出しの行で切り替えるので、ここは「その他の表示」のボタン
             Image(systemName: "ellipsis")
         }
         .accessibilityLabel("表示とカレンダー")
@@ -355,6 +414,7 @@ struct CalendarScreen: View {
     private func modeButton(_ title: String, _ symbol: String, _ m: String) -> some View {
         Button {
             showYear = false
+            if m == "month" { visibleMonth = selected }
             withAnimation(reduceMotion ? nil : Motion.sheet) { mode = m }
         } label: {
             Label(title, systemImage: mode == m ? "checkmark" : symbol)

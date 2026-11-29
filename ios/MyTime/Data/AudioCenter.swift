@@ -38,6 +38,8 @@ final class AudioCenter: NSObject {
     @ObservationIgnored private var ownsSession = false
 
     var isEnabled: Bool { settings.enabled }
+    /// タブバーの上の小さな表示を出すか：音声案内をオンにしていて、イヤホンなどがつながっているときだけ（いつも出さない）
+    var showsAccessory: Bool { isEnabled && routeAssessment != .unavailable }
     var canPlay: Bool {
         AudioRoutePolicy.permitsGuidance(enabled: isEnabled, foreground: isForeground, route: routeAssessment,
                                         interrupted: isInterrupted, callActive: isCallActive,

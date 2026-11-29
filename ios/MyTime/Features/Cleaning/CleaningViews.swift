@@ -17,8 +17,10 @@ struct CleaningHomeView: View {
         let now = model.now
         let neglected = book.neglected(now: now, time: model.time)
         List {
+            // 前と同じく、一番上に「清掃を始める」
+            if !beta { primaryAction(book) }
             Section {
-                Picker("表示", selection: $displayMap) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
+                Picker("表示", selection: $displayMap.animation(.snappy)) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
             }.listRowBackground(Color.clear)
             if beta { primaryAction(book) }
             if displayMap && !dynamicTypeSize.isAccessibilitySize {
@@ -31,9 +33,8 @@ struct CleaningHomeView: View {
             if beta && dynamicTypeSize.isAccessibilitySize {
                 NavigationLink { BetaCleaningLayoutEditor() } label: { Label("間取りを編集", systemImage: "square.and.pencil") }
             }
-            if !beta { primaryAction(book) }
 
-            if !neglected.isEmpty && (!displayMap || dynamicTypeSize.isAccessibilitySize) {
+            if !neglected.isEmpty && (!beta || !displayMap || dynamicTypeSize.isAccessibilitySize) {
                 Section {
                     ForEach(Array(neglected.prefix(5).enumerated()), id: \.offset) { _, x in
                         HStack {
@@ -72,7 +73,7 @@ struct CleaningHomeView: View {
         }
         .listSectionSpacing(beta ? .compact : .default)
         .contentMargins(.bottom, beta ? 16 : 0, for: .scrollContent)
-        .navigationTitle(displayMap && (!beta || !dynamicTypeSize.isAccessibilitySize) ? "清掃マップ" : "清掃")
+        .navigationTitle(beta && displayMap && !dynamicTypeSize.isAccessibilitySize ? "清掃マップ" : "清掃")
         .betaAnimation(value: displayMap)
         .betaAnimation(value: book.active?.id)
         .sheet(isPresented: $choosing) { CleaningStartSheet { running = true }.environment(model) }

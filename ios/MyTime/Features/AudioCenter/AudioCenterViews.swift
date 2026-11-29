@@ -7,14 +7,28 @@ struct AudioControlCenterView: View {
 
     var body: some View {
         Form {
+            // 見出し：状態の丸と、いまの状態（ChatGPT・朝の画面と同じ形）
+            Section {
+                VStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(LinearGradient(colors: [.green, Color(hex: "#1F9D55")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Image(systemName: audio.currentAnnouncement != nil ? "waveform" : "headphones")
+                            .font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
+                            .symbolEffect(.variableColor.iterative, isActive: audio.currentAnnouncement != nil)
+                    }
+                    .frame(width: 64, height: 64)
+                    .opacity(audio.isEnabled ? 1 : 0.45)
+                    Text("音声案内").font(.title3.weight(.bold))
+                    Text(audio.statusText).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("audio.status")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .listRowBackground(Color.clear)
+            }
             Section {
                 AudioEnabledToggle(audio: audio)
-                Label(audio.statusText, systemImage: audio.canPlay ? "waveform" : "pause.circle")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("audio.status")
-            } header: {
-                Text("Audio Center")
             }
 
             AudioRouteSection(audio: audio)
@@ -42,7 +56,7 @@ struct AudioControlCenterView: View {
                 Text("MyTime を開いている間に、イヤホンへ案内します。ロック中やほかのアプリの使用中は停止し、戻った後の新しい案内から再開します。")
             }
         }
-        .navigationTitle("コントロールセンター")
+        .navigationTitle("音声案内")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("audio.controlCenter")
     }

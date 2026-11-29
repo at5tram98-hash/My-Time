@@ -17,49 +17,47 @@ struct MorningTaskDetail: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-
         let routine = model.morning
+        let est = routine.estimate()
         let result = model.morningPlanning(on: task.plannedStart ?? task.actualStart ?? model.now)
         let run = routine.active.flatMap { $0.taskID == task.id ? $0 : nil }
+        let wakes = model.autoWakeAlarms.filter { model.time.isSameDay($0.day, task.plannedStart ?? model.now) }
         return List {
+            // 見出し：朝日の丸・名前・時刻（前と同じ形）
             Section {
-                Label(beta ? "朝" : task.title, systemImage: "sun.max.fill").font(.title2.weight(.semibold)).foregroundStyle(.orange)
-                if let start = task.plannedStart {
-                    LabeledContent("予定", value: "\(model.hm(start))〜\(task.plannedEnd.map(model.hm) ?? "—")").monospacedDigit()
-                }
-                if let start = task.actualStart { LabeledContent("実際の開始", value: model.hm(start)).monospacedDigit() }
-                if let end = task.actualEnd { LabeledContent("準備・タスク終了", value: model.hm(end)).monospacedDigit() }
-                if task.isAutoMorning, !task.isDone {
-                    Label(MorningAuto.canReposition(task) ? "予定・タスクと準備の見込みから自動配置" : "開始済み・手動調整した時刻を保持しています", systemImage: "wand.and.stars")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            if !task.isDone {
-                Section {
-                    if beta {
-                        Button {
-                            if let active = routine.active, active.taskID != task.id {
-                                router.closeAll()
-                                router.openTasks(.morningRun)
-                            } else { model.startTask(task, router: router) }
-                        } label: {
-                            Label(run == nil ? "朝を始める" : "朝を続ける", systemImage: run == nil ? "play.fill" : "arrow.forward.circle.fill")
-                                .font(.headline).foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                                .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(PressableStyle())
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    } else {
-                        Button {
-                            model.startTask(task, router: router)
-                        } label: {
-                            Label(run != nil ? "準備を続ける" : "準備を始める", systemImage: run != nil ? "arrow.forward.circle" : "play.fill")
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                        }
-                        .buttonStyle(.borderedProminent).controlSize(.large).tint(.orange)
+                VStack(spacing: 10) {
+                    Image(systemName: "sunrise.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 72, height: 72)
+                        .background(Circle().fill(Color.orange.gradient))
+                        .popIn()
+                    Text(task.title).font(.title2.weight(.bold))
+                    if let s = task.plannedStart {
+                        Text("\(model.time.dayLabel(s)) \(model.hm(s))〜\(task.plannedEnd.map(model.hm) ?? "")").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    if let a = task.actualStart {
+                        Text("実際は \(model.hm(a))〜\(task.actualEnd.map(model.hm) ?? "")").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    if task.isAutoMorning, !task.isDone, let plan = result.plan {
+                        Label("\(model.hm(plan.anchor.start))の「\(plan.anchor.title)」に合わせて自動で置きました", systemImage: "wand.and.stars")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .listRowBackground(Color.clear)
+
+            if !task.isDone {
+                Section {
+                    BigActionButton(title: run != nil ? "朝の準備を続ける" : "朝の準備を始める",
+                                    symbol: run != nil ? "arrow.forward.circle.fill" : "play.fill", tint: .orange, prominent: true) {
+                        if let active = routine.active, active.taskID != task.id { router.closeAll(); router.openTasks(.morningRun) }
+                        else { model.startTask(task, router: router) }
+                    }
+                    .disabled(run == nil && routine.enabledSteps.isEmpty)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
             } else if let completed = routine.history.first(where: { $0.taskID == task.id }), let end = completed.finishedAt {
                 Section {
                     NavigationLink { BelongingsView(checkContext: .morning(runID: completed.id, finishedAt: end)) } label: {
@@ -67,50 +65,90 @@ struct MorningTaskDetail: View {
                     }
                 }
             }
-            if let run {
-                Section("進行中") {
-                    if let current = run.current { LabeledContent("いまの準備", value: current.name) }
-                    LabeledContent("完了した工程", value: "\(run.doneCount) / \(run.steps.count)")
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
+
+            // 実行中：いまの工程と、何工程目か・終わりの見込み
+            if let run, let c = run.current {
+                Section("いま") {
+                    HStack {
+                        Text(c.name).font(.headline)
+                        Spacer()
+                        Text("\(run.index + 1) / \(run.steps.count)").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(.orange)
+                    }
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
                         let forecast = routine.forecast(run: run, now: model.time.ms(context.date))
-                        LabeledContent("終了予測", value: forecast.estimatedFinishAt.map(model.hm) ?? (run.isPaused ? "一時停止中" : "未確定"))
-                            .monospacedDigit()
+                        LabeledContent("終わる見込み", value: forecast.estimatedFinishAt.map(model.hm) ?? (run.isPaused ? "一時停止中" : "未確定")).monospacedDigit()
                     }
                 }
             }
+
+            // 朝のまとめ（出発・起床・準備の見込み）を横にめくるカードに
             if !task.isDone {
-                Section("準備の計画") {
-                    if let plan = result.plan {
-                        LabeledContent(plan.anchor.kind == .task ? "基準のタスク" : "基準の予定", value: plan.anchor.title)
-                        LabeledContent("基準の開始", value: model.hm(plan.anchor.start))
-                        LabeledContent("移動開始", value: model.hm(plan.leaveAt))
-                        Text("持ち物2分・余裕\(plan.bufferMinutes)分を確保します").font(.footnote).foregroundStyle(.secondary)
-                    } else if let issue = result.issue {
-                        Text(issue.message).font(.subheadline).foregroundStyle(.secondary)
+                Section {
+                    CardCarousel(count: 3, height: 128) { i in
+                        switch i {
+                        case 0:
+                            CarouselCard(title: "出発の目安", symbol: "figure.walk.departure", tint: .orange) {
+                                if let plan = result.plan {
+                                    Text("\(model.hm(plan.leaveAt))に出発").font(.title2.weight(.bold)).monospacedDigit()
+                                    Text("\(model.hm(plan.anchor.start)) \(plan.anchor.title)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                } else {
+                                    Text(result.issue?.message ?? "この日は予定がありません").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        case 1:
+                            CarouselCard(title: "起床アラーム", symbol: "alarm.fill", tint: .orange) {
+                                if wakes.isEmpty {
+                                    Text(routine.alarms.contains(where: \.enabled) ? "自分で決めたアラームで鳴らします" : "鳴らすアラームはありません")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                } else {
+                                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                        ForEach(wakes, id: \.key) { w in
+                                            VStack(alignment: .leading, spacing: 0) {
+                                                Text(model.hm(w.at)).font(.title2.weight(.bold)).monospacedDigit()
+                                                Text(w.first ? "1つ目" : "起きる時刻").font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                    Text("予定に合わせて自動").font(.caption2).foregroundStyle(.tertiary)
+                                }
+                            }
+                        default:
+                            CarouselCard(title: "準備にかかる見込み", symbol: "timer", tint: .blue) {
+                                Text(est.minutes > 0 && est.unknown == 0 ? "約\(est.minutes)分" : "—").font(.title2.weight(.bold)).monospacedDigit()
+                                Text(est.unknown > 0 ? "時間の分からない工程が\(est.unknown)つ" : "工程 \(routine.enabledSteps.count)つ")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                if let plan = result.plan { Text("\(model.hm(plan.start))〜\(model.hm(plan.end))に準備").font(.caption2).foregroundStyle(.tertiary) }
+                            }
+                        }
                     }
-                    let alarms = model.autoWakeAlarms.filter { model.time.isSameDay($0.day, task.plannedStart ?? model.now) }
-                    ForEach(alarms, id: \.key) { alarm in
-                        LabeledContent(alarm.first ? "1つ目のアラーム" : "起床アラーム", value: model.hm(alarm.at)).monospacedDigit()
-                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
                 }
             }
-            Section("準備の工程") {
+
+            // 工程（見込みの時間つき）
+            Section {
                 ForEach(run?.steps ?? routine.enabledSteps) { step in
-                    LabeledContent(step.name) {
-                        if let duration = routine.estimatedDuration(of: step) {
-                            Text("約\(max(1, Int((duration + MINUTE - 1) / MINUTE)))分").monospacedDigit()
-                        } else { Text("時間を設定").foregroundStyle(.secondary) }
+                    HStack {
+                        Text(step.name)
+                        Spacer()
+                        if let d = routine.estimatedDuration(of: step) {
+                            Text("約\(max(1, Int((d + MINUTE - 1) / MINUTE)))分").foregroundStyle(.secondary).monospacedDigit()
+                        }
                     }
+                    .font(.subheadline)
                 }
                 Button("工程とアラームを編集", systemImage: "slider.horizontal.3") { router.closeAll(); router.openTasks(.morning) }
+            } header: {
+                Text("工程（\(routine.enabledSteps.count)）")
             }
+
             Section {
-                Button("この朝を外す", role: .destructive, action: onDelete)
+                Button(role: .destructive, action: onDelete) { Text("この朝を外す").frame(maxWidth: .infinity) }
             } footer: {
                 if task.isAutoMorning { Text("外した日は、自動で置き直しません。") }
             }
         }
-        .listStyle(.insetGrouped)
     }
 }
 

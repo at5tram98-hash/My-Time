@@ -84,13 +84,9 @@ struct MoreScreen: View {
                 }
 
                 Section("通知・アラーム・表示") {
-                    NavigationLink { AudioCenterSettingsView(audio: audio) } label: {
-                        row("Audio Center", "headphones", .green, audio.statusText)
-                    }
-                    if audio.isEnabled {
-                        Button { router.showControlCenter = true } label: {
-                            row("MyTimeコントロールセンター", "slider.horizontal.3", .blue, "音声案内とカスタマイズ")
-                        }.tint(.primary)
+                    // 音声案内（イヤホンで次の予定・タスクを知らせる）：1行にまとめる
+                    NavigationLink { AudioControlCenterView(audio: audio) } label: {
+                        row("音声案内", "headphones", .green, audio.statusText)
                     }
                     NavigationLink { DisplayPrefsView() } label: {
                         row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ・朝のゆとり")

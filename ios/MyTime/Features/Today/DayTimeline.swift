@@ -137,7 +137,7 @@ struct DayTimeline: View {
                                     onMenu: { open(b) },
                                     onDragging: { dragging = $0 }
                                 )
-                                .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(2, CGFloat(b.placed.height) / 60 * hourHeight - 2))
+                                .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
                                 // 日を開いたとき、朝から順に札がふわっと出る
                                 .appearIn(delay: min(0.25, Double(b.placed.top) / 1440 * 0.35), rise: 6)
@@ -398,7 +398,16 @@ struct DayTimeline: View {
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for t in tasks {
             if beta && t.specType == .morning && t.isArchived { continue }
-            if t.kind == .do {
+            if t.kind == .do && !beta {
+                // 前の札（予定の時間に1枚。遅れていれば今まで伸ばす）
+                if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
+                    let end = delayInfo(t, now: now).delayed ? max(e, now) : e
+                    let id = "task:\(t.id)"
+                    add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
+                        Block(id: id, kind: .task, refId: t.id, title: t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: taskMeta(t), late: delayInfo(t, now: now).delayed)
+                    })
+                }
+            } else if t.kind == .do {
                 for span in beta ? betaCalendarSpans(t, day: d0, now: now, time: model.time) : taskTimeSpans(t, now: now)
                     where span.start < d1 && max(span.end, span.start + MINUTE) > d0 {
                     let actual = span.source == .actual
@@ -432,16 +441,19 @@ struct DayTimeline: View {
         var runs = mr.history.filter { $0.finishedAt != nil }
         if let a = mr.active { runs.append(a) }
         for r in runs {
-            let st = r.startedAt, en = r.finishedAt ?? r.pausedAt ?? now
+            let st = r.startedAt, en = beta ? (r.finishedAt ?? r.pausedAt ?? now) : (r.finishedAt ?? max(now, r.startedAt + 5 * MINUTE))
             guard st < d1, en > d0 else { continue }
             let id = "morning:\(r.id)"
             let running = r.finishedAt == nil && (!beta || r.pausedAt == nil)
             // 朝のタスクを実行中なら、そのタスクの札で見せる（同じものを2つ並べない）
-            if let taskID = r.taskID, model.tasks.contains(where: { $0.id == taskID && $0.actualStart != nil }) { continue }
-            add(taskLane, Draft(item: TimedItem(id: id, start: st, end: en)) { p in
+            if beta, let taskID = r.taskID, model.tasks.contains(where: { $0.id == taskID && $0.actualStart != nil }) { continue }
+            // 朝のタスクを実行中なら、そのタスクの札で見せる（同じものを2つ並べない）
+            if !beta && running && model.tasks.contains(where: { $0.specType == .morning && $0.status == .running }) { continue }
+            let shown = beta ? en : max(en, st + 15 * MINUTE)
+            add(taskLane, Draft(item: TimedItem(id: id, start: st, end: shown)) { p in
                 Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 \(Int((en - st) / MINUTE))分",
-                      start: st, end: en, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
-                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [], actual: true)
+                      start: st, end: shown, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
+                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [], actual: beta)
             })
         }
         // 計画：前の日に立てたこの日の計画（承認済みなら承認した時点のまま）を灰色で並べる
@@ -456,7 +468,7 @@ struct DayTimeline: View {
             }
         }
         func place(_ list: [Draft]) -> [Block] {
-            let placed = Dictionary(layoutDay(list.map(\.item), day: d0, minMinutes: 1, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let placed = Dictionary(layoutDay(list.map(\.item), day: d0, minMinutes: beta ? 1 : 15, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return list.compactMap { d in placed[d.item.id].map(d.make) }
         }
         return place(mains) + place(details) + place(tomorrowDrafts)
@@ -657,7 +669,7 @@ struct TimelineBlock: View {
 
     var body: some View {
         Group {
-            if CGFloat(block.placed.height) / 60 * hourHeight < 22 { shortMarker }
+            if beta && CGFloat(block.placed.height) / 60 * hourHeight < 22 { shortMarker }
             else { blockCard }
         }
             .accessibilityElement(children: .combine)

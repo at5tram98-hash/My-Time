@@ -318,7 +318,7 @@ struct NowCard: View {
                 .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5).offset(y: -5) }
         }
         .padding(12)
-        .card(radius: 20)
+        .modifier(NowCardSurface(beta: beta))
         .background(alignment: .leading) {
             // なぞっている間、下から出てくる操作の名前
             if let p = swipePrimary(task) {
@@ -620,5 +620,14 @@ struct DateClockTitle: View {
         .buttonStyle(.plain)
         .accessibilityLabel(title + (isToday ? "、今日" : ""))
         .accessibilityHint("日付を選びます")
+    }
+}
+
+
+/// 今日のカードの面：前と同じガラス（ベータのときだけ平らなカード）
+private struct NowCardSurface: ViewModifier {
+    var beta: Bool
+    func body(content: Content) -> some View {
+        if beta { content.card(radius: 20) } else { content.glass(RoundedRectangle(cornerRadius: 22, style: .continuous)) }
     }
 }

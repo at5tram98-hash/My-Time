@@ -86,86 +86,60 @@ struct BelongingsView: View {
         }
     }
 
+    /// 前と同じ持ち物の画面（輪の見出し・右へなぞって確認・左へなぞってまだ・スライドしてまとめて確認）。
+    /// 中身は新しい持ち物の仕組み（今日・明日・出発ごとの確認）から
     private var original: some View {
-        List {
+        let left = items.count - checkedCount
+        return List {
             Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label(completed ? "出発の準備ができました" : "忘れ物なく、出発。", systemImage: completed ? "checkmark.circle.fill" : "bag")
-                        .font(.title2.weight(.bold)).foregroundStyle(completed ? Color.green : Color.primary)
-                    Text(context.title).font(.subheadline).foregroundStyle(.secondary)
-                    ProgressView(value: Double(checkedCount), total: Double(max(1, items.count))).tint(completed ? .green : .blue)
-                    HStack { Text("持ち物を確認"); Spacer(); Text("\(checkedCount) / \(items.count)").monospacedDigit() }
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 8)
-            }
-            .listRowBackground(Color.clear)
-            if items.isEmpty {
-                ContentUnavailableView("持ち物はありません", systemImage: "bag", description: Text("予定・タスクや勤務先で選んだ持ち物をここで確認できます。"))
-                if !completed {
-                    Button("確認を完了", systemImage: "checkmark") {
-                        if model.completeBelongings(context) { feedback += 1 }
-                    }
-                }
-            } else {
-                Section {
-                    ForEach(items.filter { !onlyLeft || !$0.done }) { item in
-                        Button {
-                            if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
-                        } label: {
-                            HStack(spacing: 13) {
-                                Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
-                                    .font(.title2).foregroundStyle(item.done ? Color.green : Color.secondary)
-                                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.name).foregroundStyle(item.done ? Color.secondary : Color.primary)
-                                    Text(item.sources.joined(separator: "・")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.name)
-                        .accessibilityValue(item.done ? "確認済み" : "未確認")
-                        .swipeActions(edge: item.done ? .trailing : .leading) {
-                            Button(item.done ? "未確認に戻す" : "確認", systemImage: item.done ? "arrow.uturn.backward" : "checkmark") {
-                                if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
-                            }.tint(item.done ? .orange : .green)
+                ForEach(items.filter { !onlyLeft || !$0.done }) { item in itemRow(item) }
+                if items.isEmpty {
+                    Label("この出発の持ち物はありません", systemImage: "bag").foregroundStyle(.secondary)
+                } else if left > 0 && items.count > 1 {
+                    SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
+                        if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
+                            _ = model.completeBelongings(context)
+                            feedback += 1
                         }
                     }
-                } footer: { Text("同じ持ち物は一度の確認でまとめます。出発や日付が変わると、確認は別に記録します。") }
-                Section {
-                    Button(completed ? "確認済み" : "確認を完了", systemImage: "checkmark") {
-                        if model.completeBelongings(context) { feedback += 1 }
-                    }.disabled(checkedCount != items.count || completed)
-                    if checkedCount > 0 {
-                        Button("この出発の確認をやり直す", role: .destructive) {
-                            _ = model.checkBelongings(items.map(\.id), on: false, context: context)
-                        }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                } else if left == 0 {
+                    HStack {
+                        Label("すべてそろいました", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                        Spacer()
+                        Button("やり直す") { _ = model.checkBelongings(items.map(\.id), on: false, context: context) }
+                            .font(.subheadline)
                     }
+                    .onAppear { if !completed { _ = model.completeBelongings(context) } }
                 }
-            }
-            Section("持ち物の設定") {
-                Button("持ち物センター", systemImage: "bag.badge.plus") { catalog = true }
-                Button("いつもの持ち物", systemImage: "house") { everyday = true }
-                Button("新しい持ち物チェックのタスク", systemImage: "plus.circle") { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) }
+            } header: { header(left: left) }
+
+            Section {
+                Button("持ち物の一覧（センター）", systemImage: "bag.badge.plus") { catalog = true }
+                Button("いつもの持ち物を編集", systemImage: "house") { everyday = true }
+                Button("新しい持ち物リスト", systemImage: "plus.circle.fill") { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) }
+            } footer: {
+                Text("右へなぞると確認、左へなぞると戻ります。")
             }
         }
-        .listStyle(.insetGrouped)
         .accessibilityIdentifier("belongings.center")
-        .navigationTitle(checkContext == nil ? "持ち物センター" : "持ち物チェック")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("持ち物")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Toggle("未確認だけ表示", isOn: $onlyLeft)
-                    Button("今日の持ち物") { selectedContext = model.belongingsContext(for: model.now) }
-                    Button("明日の持ち物") { selectedContext = model.belongingsContext(for: model.time.addDays(model.now, 1)) }
-                    Button("新しい出発として確認", systemImage: "figure.walk") {
-                        selectedContext = .init(id: "outing:\(UUID().uuidString)", at: model.now, title: "\(model.hm(model.now))からの出発")
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: $onlyLeft.animation(Motion.pop)) {
+                    Label("まだの物だけ", systemImage: onlyLeft ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
+                .toggleStyle(.button)
+                if checkContext == nil {
+                    Menu {
+                        Button("今日の持ち物", systemImage: "sun.max") { selectedContext = model.belongingsContext(for: model.now) }
+                        Button("明日の持ち物", systemImage: "sunrise") { selectedContext = model.belongingsContext(for: model.time.addDays(model.now, 1)) }
+                        Button("いまから出かける分", systemImage: "figure.walk") {
+                            selectedContext = .init(id: "outing:\(UUID().uuidString)", at: model.now, title: "\(model.hm(model.now))からの出発")
+                        }
+                    } label: { Image(systemName: "calendar") }
+                    .accessibilityLabel("いつの持ち物か")
+                }
             }
         }
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
@@ -173,6 +147,60 @@ struct BelongingsView: View {
         .onAppear { _ = model.ensureBelongingsCatalog() }
         .sensoryFeedback(.selection, trigger: feedback)
         .animation(reduceMotion ? nil : Motion.pop, value: checkedCount)
+    }
+
+    private func itemRow(_ item: BelongingDisplayItem) -> some View {
+        Button {
+            if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
+                    .font(.title2).foregroundStyle(item.done ? Color.green : Color.secondary)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name).strikethrough(item.done).foregroundStyle(item.done ? .secondary : .primary)
+                    if !item.sources.isEmpty {
+                        Text(item.sources.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+            }
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if !item.done {
+                Button("確認", systemImage: "checkmark") { if model.checkBelongings([item.id], on: true, context: context) { feedback += 1 } }.tint(.green)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if item.done {
+                Button("まだ", systemImage: "arrow.uturn.backward") { if model.checkBelongings([item.id], on: false, context: context) { feedback += 1 } }.tint(.orange)
+            }
+        }
+        .accessibilityLabel(item.name)
+        .accessibilityValue(item.done ? "確認済み" : "まだ")
+    }
+
+    /// 見出し：進み具合の輪・いつの持ち物か・数
+    private func header(left: Int) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Color.brown.opacity(0.2), lineWidth: 3)
+                Circle().trim(from: 0, to: items.isEmpty ? 0 : Double(checkedCount) / Double(items.count))
+                    .stroke(left == 0 && !items.isEmpty ? Color.green : Color.brown, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
+                Image(systemName: "bag.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+            }
+            .frame(width: 26, height: 26)
+            .animation(reduceMotion ? nil : Motion.value, value: checkedCount)
+            Text(context.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+            Spacer()
+            Text("\(checkedCount)/\(items.count)").font(.caption.weight(.bold)).monospacedDigit()
+                .foregroundStyle(left == 0 && !items.isEmpty ? .green : .secondary)
+                .contentTransition(.numericText())
+        }
+        .textCase(nil)
     }
 }
 

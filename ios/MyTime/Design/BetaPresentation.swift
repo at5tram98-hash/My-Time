@@ -3,9 +3,14 @@ import SwiftUI
 @Observable
 final class BetaSettings {
     private static let key = "mytime.experimentalUI.v1"
-    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: key) }
+    /// いまはベータモードを使えないようにしている（いつもオフ）。使えるようにするときは available を true に
+    static let available = false
+    static var isEnabled: Bool { available && UserDefaults.standard.bool(forKey: key) }
     var enabled = BetaSettings.isEnabled {
-        didSet { UserDefaults.standard.set(enabled, forKey: Self.key) }
+        didSet {
+            if !Self.available { if enabled { enabled = false }; return }
+            UserDefaults.standard.set(enabled, forKey: Self.key)
+        }
     }
 }
 
