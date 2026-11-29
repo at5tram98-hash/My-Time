@@ -34,6 +34,10 @@ struct MorningHandsFree: ViewModifier {
             .onChange(of: stepIndex) { _, _ in
                 if enabled && speak, let stepName { Speaker.shared.say(stepName) }
             }
+            // 終わったら、ひとこと
+            .onChange(of: enabled) { was, now in
+                if was && !now && speak { Speaker.shared.say("朝の準備が終わりました。いってらっしゃい") }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if enabled && hint && (shake || flip) {
                     Label(shake && flip ? "振る・伏せると次の工程へ" : shake ? "振ると次の工程へ" : "伏せると次の工程へ",
@@ -58,7 +62,8 @@ struct MorningHandsFree: ViewModifier {
 final class FaceDownWatcher {
     private let manager = CMMotionManager()
     private var since: Date?
-    private var armed = true
+    /// はじめは一度表を上にしてから（伏せたまま開いたときに、いきなり進まないように）
+    private var armed = false
 
     func start(_ action: @escaping () -> Void) {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
@@ -79,7 +84,7 @@ final class FaceDownWatcher {
         }
     }
 
-    func stop() { manager.stopDeviceMotionUpdates() }
+    func stop() { manager.stopDeviceMotionUpdates(); since = nil; armed = false }
 }
 
 /// 工程の名前などを日本語で読み上げる

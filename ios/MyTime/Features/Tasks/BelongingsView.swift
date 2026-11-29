@@ -124,7 +124,11 @@ struct BelongingsView: View {
             } else {
                 ForEach(sections(shown), id: \.0) { title, list in
                     Section {
-                        ForEach(list) { item in itemRow(item) }
+                        ForEach(list) { item in
+                            itemRow(item)
+                                // 今日・明日・いまからを切り替えると、横からすっと入れ替わる
+                                .transition(.push(from: .trailing).combined(with: .opacity))
+                        }
                     } header: {
                         if groupBySource {
                             HStack {
@@ -259,6 +263,11 @@ struct BelongingsView: View {
                     Image(systemName: "checkmark").font(.title2.weight(.bold)).foregroundStyle(.green)
                         .transition(.scale(scale: 0.3).combined(with: .opacity))
                         .symbolEffect(.bounce, value: celebrate)
+                        // そろったとき、輪のまわりに光の輪が広がる
+                        .background(Circle().stroke(Color.green.opacity(0.5), lineWidth: 2).scaleEffect(1.6)
+                            .keyframeAnimator(initialValue: 0.0, trigger: celebrate) { v, t in v.opacity(t).scaleEffect(1 + (1 - t) * 0.6) } keyframes: { _ in
+                                LinearKeyframe(1.0, duration: 0.05); LinearKeyframe(0.0, duration: 0.7)
+                            })
                 } else {
                     VStack(spacing: -2) {
                         Text("\(checkedCount)").font(.title2.weight(.bold)).monospacedDigit().contentTransition(.numericText())
@@ -340,6 +349,8 @@ struct BelongingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // 確認したとき、行が一瞬だけ緑に光る
+        .listRowBackground(CheckFlash(on: item.done))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !item.done {
                 Button("確認", systemImage: "checkmark") { if model.checkBelongings([item.id], on: true, context: context) { feedback += 1 } }.tint(.green)
@@ -599,5 +610,21 @@ extension AppModel {
             return nil
         }
         return labels.isEmpty ? "共通の持ち物" : labels.prefix(3).joined(separator: "・")
+    }
+}
+
+
+/// 確認した瞬間に行の背景がうすい緑に光り、すぐ戻る
+struct CheckFlash: View {
+    var on: Bool
+    @State private var flash = false
+    var body: some View {
+        Color(.secondarySystemGroupedBackground)
+            .overlay(Color.green.opacity(flash ? 0.18 : 0))
+            .onChange(of: on) { _, v in
+                guard v else { return }
+                withAnimation(.easeOut(duration: 0.12)) { flash = true }
+                withAnimation(.easeIn(duration: 0.5).delay(0.15)) { flash = false }
+            }
     }
 }

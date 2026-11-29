@@ -337,11 +337,12 @@ struct NowCard: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { v in
-                    guard swipePrimary(task) != nil, v.translation.width > 0, abs(v.translation.width) > abs(v.translation.height) else { return }
+                    // 細い形（Smart HDR）ではなぞりの操作をしない（日をめくる指と取り違えて開始しないように）
+                    guard !compact, swipePrimary(task) != nil, v.translation.width > 0, abs(v.translation.width) > abs(v.translation.height) else { return }
                     swipe = min(140, v.translation.width * 0.8)
                 }
                 .onEnded { _ in
-                    if swipe > 80, let p = swipePrimary(task) { p.run() }
+                    if !compact, swipe > 80, let p = swipePrimary(task) { p.run() }
                     withAnimation(reduceMotion ? nil : .snappy) { swipe = 0 }
                 }
         )

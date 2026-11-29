@@ -15,6 +15,8 @@ struct CleaningHomeView: View {
     @State private var selectedArea: CleaningArea?
     @State private var customizing = false
     @State private var cleanedFeedback = 0
+    /// 達成の輪がはじめに0から描かれる
+    @State private var ringDrawn = false
     /// 「長く清掃していない場所」に出す数・並び
     @AppStorage("cleaning.neglectedCount") private var neglectedCount = 5
     @AppStorage("cleaning.neglectedOrder") private var neglectedOrder = "overdue"
@@ -167,7 +169,7 @@ struct CleaningHomeView: View {
                 HStack(spacing: 14) {
                     ZStack {
                         Circle().stroke(Color.teal.opacity(0.16), lineWidth: 7)
-                        Circle().trim(from: 0, to: book.active.map { CleaningSession.completion($0.statuses(in: book.areas).map(\.status)).ratio ?? 0 } ?? overall)
+                        Circle().trim(from: 0, to: ringDrawn ? (book.active.map { CleaningSession.completion($0.statuses(in: book.areas).map(\.status)).ratio ?? 0 } ?? overall) : 0)
                             .stroke(Color.teal.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Image(systemName: neglected == 0 && book.active == nil ? "checkmark" : "bubbles.and.sparkles.fill")
@@ -208,6 +210,7 @@ struct CleaningHomeView: View {
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+            .onAppear { withAnimation(.spring(response: 0.9, dampingFraction: 0.85).delay(0.1)) { ringDrawn = true } }
         }
     }
 

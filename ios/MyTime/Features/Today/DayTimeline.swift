@@ -147,7 +147,7 @@ struct DayTimeline: View {
                                     .frame(width: max(40, laneWidth(0, width) - 6))
                                     .offset(x: Self.gutter + laneX(0, width) + 3,
                                             y: CGFloat(model.time.minutesOfDay(g.0) + Int((g.1 - g.0) / MINUTE) / 2) / 60 * hourHeight - 11)
-                                    .transition(.opacity)
+                                    .transition(.scale(scale: 0.9).combined(with: .opacity))
                                 }
                             }
                             ForEach(blocks) { b in
@@ -163,8 +163,8 @@ struct DayTimeline: View {
                                 )
                                 .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
-                                // 日を開いたとき、朝から順に札がふわっと出る
-                                .appearIn(delay: min(0.25, Double(b.placed.top) / 1440 * 0.35), rise: 6)
+                                // 日を開いたとき、朝から順に札がふわっと出る（ベータだけ。日をめくるたびに出直すとちらつく）
+                                .modifier(BetaAppear(enabled: beta, delay: min(0.25, Double(b.placed.top) / 1440 * 0.35)))
                             }
                             // ほかの人の予定を「小さく」：予定のレーンの右端に、人の色の細い帯（押すと中身）
                             ForEach(minimizedOthers(), id: \.0.id) { o, col in
@@ -209,6 +209,9 @@ struct DayTimeline: View {
             }
             .guardsTaps()
             .dockTabBarOnScroll()
+            .modifier(HeaderFoldTracker(enabled: !beta))
+            // 下に浮かぶ「今日」などに、最後の時間が隠れないように
+            .contentMargins(.bottom, beta ? 0 : 76, for: .scrollContent)
             // 下に引っぱって最新に（予定・朝・ChatGPT・ロック画面）
             .refreshable { await model.refreshAll() }
             .scrollIndicators(.hidden)
@@ -1145,5 +1148,48 @@ struct OtherPeek: View {
         }
         .padding(14)
         .frame(width: 230, alignment: .leading)
+    }
+}
+
+
+/// ベータのときだけ、ふわっと出る
+struct BetaAppear: ViewModifier {
+    var enabled: Bool
+    var delay: Double
+    func body(content: Content) -> some View {
+        if enabled { content.appearIn(delay: delay, rise: 6) } else { content }
+    }
+}
+
+/// カレンダーの Smart HDR の畳み・開き。
+/// 指で下へ40pt送ると畳む。開くのは、相当上まで戻したとき（続けて上へ320pt）か、いちばん上に着いたときだけ
+struct HeaderFoldTracker: ViewModifier {
+    var enabled: Bool
+    @Environment(Router.self) private var router
+    @State private var anchor: CGFloat = 0
+    @State private var last: CGFloat = 0
+    @State private var byFinger = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), enabled {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { g in g.contentOffset.y + g.contentInsets.top } action: { _, y in
+                    guard byFinger else { last = y; anchor = y; return }
+                    let dy = y - last
+                    last = y
+                    if y <= 4 {
+                        if router.calendarHeaderFolded { router.calendarHeaderFolded = false }
+                        anchor = y; return
+                    }
+                    if dy > 0 {
+                        if router.calendarHeaderFolded { anchor = y } else if y - anchor >= 40 { router.calendarHeaderFolded = true; anchor = y }
+                    } else if dy < 0 {
+                        if !router.calendarHeaderFolded { anchor = y } else if anchor - y >= 320 { router.calendarHeaderFolded = false; anchor = y }
+                    }
+                }
+                .onScrollPhaseChange { _, p in byFinger = p == .interacting || p == .decelerating }
+        } else {
+            content
+        }
     }
 }

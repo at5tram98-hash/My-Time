@@ -152,6 +152,7 @@ struct PlaceTravelScreen: View {
                     } label: {
                         Label(fav ? "お気に入り" : "☆に追加", systemImage: fav ? "star.fill" : "star").frame(maxWidth: .infinity)
                             .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.bounce, value: fav)
                     }
                     .tint(.yellow)
                     Button(role: .destructive) { place = nil; travel = nil; autoValue = nil; searching = true } label: {

@@ -59,7 +59,8 @@ struct CalendarScreen: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if mode == "day" && !showYear {
-                        allDayChips(day)
+                        // 終日の予定はベータ以外では日の中身と一緒にすべらせる（上の高さを変えない）
+                        if beta { allDayChips(day) }
                         if beta, let morning {
                             BetaCalendarDayControls(day: day, now: now, entry: morning, selected: $selected,
                                                     showActions: showTodayFocus) { at in
@@ -109,7 +110,6 @@ struct CalendarScreen: View {
             // 左下に「今日」、右下にカレンダーと未割当（純正と同じ位置。タブバーが隠れると一緒に下へ）
             .overlay(alignment: .bottom) { if !beta { bottomControls(day).followsTabBar() } }
             .sheet(isPresented: $showCalendars) { CalendarsSheet().environment(model) }
-            .animation(reduceMotion ? nil : .snappy, value: isShowingToday(day))
             .toolbar {
                 // 左上：戻る（年・月）と「今日」（下に浮かべず、バーの空いている所に）
                 if beta {
@@ -166,6 +166,8 @@ struct CalendarScreen: View {
                 if let t = router.calendarTimeRequest {
                     jump = CalendarTimeJump(minute: max(0, model.time.minutesOfDay(t) - 30))
                     router.calendarTimeRequest = nil
+                    // 1回送ったら忘れる（あとで日をめくったときに、毎回その時刻へ飛ばないように）
+                    if !beta { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { jump = nil } }
                 }
             }
             .onChange(of: router.calendarAgendaRequest, initial: true) { _, request in
@@ -368,6 +370,7 @@ struct CalendarScreen: View {
             Button { zoomOut() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                        .symbolEffect(.bounce, value: mode + (showYear ? "y" : ""))
                     Text(label).font(.body.weight(.medium)).monospacedDigit()
                         .contentTransition(.numericText(countsDown: true))
                 }
@@ -400,6 +403,9 @@ struct CalendarScreen: View {
         guard from != to || (target != mode && target != "year") else { return }
         zoomingOut = to > from
         zoomAnchor = .center
+        // 表示を変えたら、畳んだ Smart HDR とタブバーを戻す
+        router.calendarHeaderFolded = false
+        if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
         // 表示を切り替えるときは、いつも今日の場所をとらえる（年・月・週・日のどれでも今日が見える）
         selected = Date()
         visibleMonth = Date()
@@ -435,6 +441,7 @@ struct CalendarScreen: View {
                         .glass(Capsule(), interactive: true)
                 }
                 .buttonStyle(PressableStyle())
+                .popIn(delay: 0.05)
                 .transition(.scale(scale: 0.7, anchor: .bottomLeading).combined(with: .opacity))
                 .accessibilityLabel("今日へ移動")
             }
@@ -452,6 +459,10 @@ struct CalendarScreen: View {
                                     .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
                                     .background(Capsule().fill(Color.red)).offset(x: -6, y: 6)
                                     .contentTransition(.numericText())
+                                    // 数が変わったら、小さくはねる
+                                    .keyframeAnimator(initialValue: 1.0, trigger: model.inbox.count) { v, s in v.scaleEffect(s) } keyframes: { _ in
+                                        SpringKeyframe(1.35, duration: 0.15); SpringKeyframe(1.0, duration: 0.3)
+                                    }
                             }
                         }
                 }
@@ -519,6 +530,7 @@ struct CalendarScreen: View {
 
     private func goToday() {
         zoomingOut = false
+        router.calendarHeaderFolded = false
         withAnimation(reduceMotion ? nil : Motion.sheet) {
             showYear = false
             selected = Date()
@@ -595,9 +607,19 @@ struct CalendarScreen: View {
         let fraction: CGFloat = focus == "detail" ? 0.34 : focus == "both" ? 0.52 : beta ? 0.64 : 0.7
         let plan = model.dayPlan(day)
         // 純正と同じく、見出しの行（予定・タスク）は出さずに時間軸を広く
+        let isToday = model.time.isSameDay(day, now)
         return VStack(spacing: 0) {
             // 上の見出しの下に線があるので、ここでは重ねない
             if beta { Divider() }
+            // 日ごとに変わるもの（終日・Smart HDR・時間軸）はまとめて1枚としてすべらせる。上の週の帯は動かさない
+            VStack(spacing: 0) {
+            if !beta {
+                allDayChips(day).padding(.top, 6)
+                if isToday && showTodayFocus {
+                    SmartHDR(now: now, folded: router.calendarHeaderFolded)
+                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8)
+                }
+            }
             DayTimeline(day: day, now: now, events: occ, tasks: model.tasks, mainFraction: fraction,
                         tomorrowFraction: showPlan ? 0.24 : nil,
                         calendarJump: jump,
@@ -609,8 +631,10 @@ struct CalendarScreen: View {
                 swipeEdge = n < 0 ? .trailing : .leading
                 withAnimation(reduceMotion ? nil : Motion.sheet) { selected = model.time.calendar.date(byAdding: .day, value: n < 0 ? 1 : -1, to: selected) ?? selected }
             })
-                .id(day)
-                .transition(reduceMotion ? .opacity : beta ? .betaReveal : .push(from: swipeEdge))
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: router.calendarHeaderFolded)
+            .id(day)
+            .transition(reduceMotion ? .opacity : beta ? .betaReveal : .push(from: swipeEdge))
         }
     }
 }

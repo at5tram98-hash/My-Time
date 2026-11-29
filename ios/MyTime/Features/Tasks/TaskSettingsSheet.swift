@@ -29,6 +29,7 @@ struct TaskSettingsSheet: View {
                     Toggle(isOn: $showLife.animation(.snappy)) { Label("生活", systemImage: "house") }
                     if showLife {
                         Toggle(isOn: $showMorning) { lifeLabel("朝", "sunrise.fill", .orange) }
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         Toggle(isOn: $showCleaning) { lifeLabel("清掃", "bubbles.and.sparkles.fill", .teal) }
                         Toggle(isOn: $showBelongings) { lifeLabel("持ち物センター", "bag.fill", .brown) }
                     }

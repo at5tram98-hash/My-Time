@@ -102,7 +102,8 @@ struct CleaningFloorPlan: View {
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: layout)
             .sensoryFeedback(.selection, trigger: snapTick)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            // 編集中は入口ボタン・つまみが端で切れないように、切り抜かない
+            .clipShape(RoundedRectangle(cornerRadius: editing ? 0 : 6))
             .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.6), lineWidth: 2) }
         }
         .aspectRatio(CGFloat(layout.width / layout.height), contentMode: .fit)
@@ -169,9 +170,12 @@ extension CleaningFloorPlan {
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(on ? Color.accentColor : Color(.systemBackground)))
                     .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 1.5))
+                    .scaleEffect(on ? 1.15 : 1)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.5), value: on)
                     .contentShape(Circle().inset(by: -8))
             }
             .buttonStyle(.plain)
+            .popIn(delay: 0.02)
             .offset(x: px * unit - 11, y: py * unit - 11)
             .accessibilityLabel("入口を\(edge.label)に")
             .zIndex(3)
@@ -358,7 +362,10 @@ struct CleaningLayoutEditor: View {
                     Text(selected == "corridor" ? "廊下を選択中" : selected.flatMap { id in model.cleaning.areas.first { $0.id == id }?.name }.map { "\($0)を選択中" } ?? "間取り")
                         .contentTransition(.interpolate)
                     Spacer()
-                    Button { undo() } label: { Label("取り消す", systemImage: "arrow.uturn.backward") }
+                    Button { undo() } label: {
+                        Label("取り消す", systemImage: "arrow.uturn.backward")
+                            .symbolEffect(.bounce, value: history.count)
+                    }
                         .font(.caption.weight(.semibold)).textCase(nil)
                         .disabled(history.isEmpty)
                 }

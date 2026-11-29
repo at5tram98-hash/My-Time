@@ -403,6 +403,7 @@ struct MorningHomeView: View {
                     + (autoWake ? model.autoWakeAlarms.map(\.at).filter { $0 > model.now } : [])).min()
         return HStack(spacing: 12) {
             Image(systemName: "alarm.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .symbolEffect(.bounce, value: next)
                 .frame(width: 32, height: 32).background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text("起床アラーム")
@@ -447,6 +448,7 @@ struct MorningHomeView: View {
                 Rectangle().fill(tint.opacity(0.25)).frame(width: 2).padding(.bottom, last ? 22 : -12).padding(.top, -12)
                 Circle().fill(s.enabled ? tint : Color.secondary.opacity(0.4)).frame(width: 11, height: 11)
                     .overlay(Circle().strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2))
+                    .popIn(delay: 0.05 + 0.03 * Double(routine.steps.firstIndex(where: { $0.id == s.id }) ?? 0))
             }
             .frame(width: 14)
             VStack(alignment: .leading, spacing: 4) {
@@ -939,6 +941,9 @@ struct MorningTodayHero: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onStart: () -> Void
+    /// 輪がはじめに0から描かれる
+    @State private var drawn = false
+    @State private var blink = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { ctx in
@@ -954,7 +959,7 @@ struct MorningTodayHero: View {
                 HStack(spacing: 14) {
                     ZStack {
                         Circle().stroke(Color.orange.opacity(0.18), lineWidth: 7)
-                        Circle().trim(from: 0, to: todayDone != nil && run == nil ? 1 : steps.isEmpty ? 0 : Double(done) / Double(steps.count))
+                        Circle().trim(from: 0, to: drawn ? (todayDone != nil && run == nil ? 1 : steps.isEmpty ? 0 : Double(done) / Double(steps.count)) : 0)
                             .stroke(Color.orange.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Image(systemName: todayDone != nil && run == nil ? "checkmark" : "sunrise.fill")
@@ -978,8 +983,11 @@ struct MorningTodayHero: View {
                 if !steps.isEmpty && (run != nil || todayDone == nil) {
                     HStack(spacing: 4) {
                         ForEach(Array(steps.enumerated()), id: \.offset) { i, _ in
-                            Capsule().fill(i < done ? Color.orange : i == done && run != nil ? Color.orange.opacity(0.55) : Color.orange.opacity(0.15))
+                            Capsule().fill(i < done ? Color.orange : i == done && run != nil ? Color.orange.opacity(blink ? 0.85 : 0.4) : Color.orange.opacity(0.15))
                                 .frame(height: i == done && run != nil ? 8 : 5)
+                                // 粒は左から順にのびる
+                                .scaleEffect(x: drawn ? 1 : 0.2, anchor: .leading)
+                                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.8).delay(0.03 * Double(i)), value: drawn)
                         }
                     }
                     .frame(height: 8)
@@ -1011,6 +1019,11 @@ struct MorningTodayHero: View {
             .padding(16)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: run?.id)
+        }
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.9, dampingFraction: 0.85).delay(0.1)) { drawn = true }
+            // いまの工程の粒がゆっくり明滅する
+            if !reduceMotion { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { blink = true } }
         }
     }
 

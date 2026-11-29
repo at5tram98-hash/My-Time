@@ -133,6 +133,8 @@ final class Router {
     var showControlCenter = false
     /// 下のタブバーを隠しているか（iPad のドックと同じ：下へ送ると下に消え、少しでも上へ戻すと出てくる）
     var tabBarHidden = false
+    /// カレンダーの Smart HDR を畳んでいるか（下へ送ると畳み、相当上まで戻したときだけ開く）
+    var calendarHeaderFolded = false
     /// 開いているシート（下から順）。詳細の上に編集を重ね、閉じると詳細に戻る（純正のカレンダーと同じ）
     var stack: [SheetRoute] = []
     var sheet: SheetRoute? {
@@ -235,12 +237,16 @@ struct RootView: View {
         .onChange(of: router.tabBarHidden) { _, hidden in TabBarSlider.set(hidden: hidden, reduceMotion: reduceMotion) }
         .onChange(of: router.tab) { _, tab in
             lastTab = tab.rawValue
-            // ほかのタブへ移ったら、タブバーはいつも出す
+            // ほかのタブへ移ったら、タブバーはいつも出す。カレンダーの Smart HDR も開いた形に戻す
             if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
+            router.calendarHeaderFolded = false
         }
         .onChange(of: router.stack.isEmpty) { _, empty in
             if !empty && router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
         }
+        // 画面を進めた・戻ったときも、タブバーは出す（隠れたまま戻れなくならないように）
+        .onChange(of: router.tasksPath) { _, _ in if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } } }
+        .onChange(of: router.morePath) { _, _ in if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } } }
         .onChange(of: beta) { model.scheduleNotifications() }
         .onChange(of: model.events) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
         .onChange(of: model.tasks) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
@@ -302,6 +308,11 @@ struct RootView: View {
             model.chatGPT.scene(active: phase == .active, model: model)
             if phase == .active { audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
             audio.setForeground(phase == .active)
+            // 戻ってきたときは、タブバーを必ず出した形にそろえる（iOS が置き直して見た目と食い違わないように）
+            if phase == .active {
+                router.tabBarHidden = false
+                TabBarSlider.set(hidden: false, reduceMotion: true)
+            }
             if phase == .active {
                 AutoCleanup.run(model: model)
                 model.autoPlaceMornings()

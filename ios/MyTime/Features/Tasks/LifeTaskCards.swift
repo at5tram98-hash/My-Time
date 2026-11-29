@@ -64,6 +64,8 @@ struct LifeTaskRows: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.gradient)
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        // 進行中は、記号がゆっくり脈打つ
+                        .symbolEffect(.pulse, options: .repeating, isActive: running)
                 }
                 .frame(width: 32, height: 32)
                 VStack(alignment: .leading, spacing: 2) {

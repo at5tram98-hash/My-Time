@@ -14,23 +14,12 @@ struct CalendarDayHeader: View {
     var showToday: Bool
 
     var body: some View {
-        let day = model.time.startOfDay(model.time.ms(selected))
-        let isToday = model.time.isSameDay(day, now)
+        // 週の帯だけ（日を変えても高さは変わらない。Smart HDR は日の中身と一緒にすべる）
         VStack(spacing: 0) {
             PagedWeekStrip(selected: $selected, now: now)
-            if isToday && showToday {
-                SmartHDR(now: now, folded: router.tabBarHidden)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity),
-                        removal: .scale(scale: 0.94, anchor: .top).combined(with: .opacity)))
-            }
             Divider()
         }
         .background(Color(.systemBackground))
-        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86), value: router.tabBarHidden)
-        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.85), value: isToday)
     }
 }
 
@@ -43,6 +32,7 @@ struct PagedWeekStrip: View {
     var now: EpochMs
     /// 表示している週（今週を 0 とした番号）
     @State private var page: Int?
+    @Namespace private var pick
     private let range = -260...260
 
     var body: some View {
@@ -72,6 +62,8 @@ struct PagedWeekStrip: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $page)
             .frame(height: 46)
+            // めくる位置が決まるまでは出さない（はじめに別の週が一瞬見えるのを防ぐ）
+            .opacity(page == nil ? 0 : 1)
         }
         .padding(.top, 2).padding(.bottom, 6)
         .onAppear { page = weekIndex(of: day, thisWeek: thisWeek) }
@@ -97,7 +89,11 @@ struct PagedWeekStrip: View {
     }
 
     private func weekRow(start: EpochMs, selectedDay: EpochMs) -> some View {
-        HStack(spacing: 0) {
+        // 予定のある日：1週分を1回で調べる（日ごとに7回調べると、めくるたびに重くなる）
+        let busy = Set(model.visibleEvents(from: start, to: model.time.addDays(start, 7)).flatMap { o in
+            (0..<7).map { model.time.addDays(start, $0) }.filter { d in o.start < model.time.addDays(d, 1) && o.end > d }
+        })
+        return HStack(spacing: 0) {
             ForEach(0..<7, id: \.self) { i in
                 let d = model.time.addDays(start, i)
                 let on = d == selectedDay
@@ -113,12 +109,16 @@ struct PagedWeekStrip: View {
                             .frame(width: 38, height: 38)
                             .background {
                                 if on {
+                                    // 選んだ印は、日から日へすべって動く
                                     Circle().fill(today ? Color.red : Color.primary)
-                                        .transition(.scale(scale: 0.5).combined(with: .opacity))
+                                        .matchedGeometryEffect(id: "pick", in: pick)
                                 }
                             }
+                            // 選んだ瞬間に数字が小さくはねる
+                            .scaleEffect(on ? 1 : 0.96)
                         // 予定のある日の小さな点（選んだ日は出さない）
-                        Circle().fill(Color.secondary.opacity(hasItems(d) && !on ? 0.7 : 0)).frame(width: 4, height: 4)
+                        Circle().fill(Color.secondary.opacity(busy.contains(d) && !on ? 0.7 : 0)).frame(width: 4, height: 4)
+                            .scaleEffect(busy.contains(d) && !on ? 1 : 0.2)
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())

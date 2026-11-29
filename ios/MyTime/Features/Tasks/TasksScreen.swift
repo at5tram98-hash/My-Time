@@ -268,6 +268,8 @@ struct TasksScreen: View {
             }
             .padding(.horizontal, 14).frame(height: 48)
             .glass(Capsule(), interactive: true)
+            // 入力中は検索欄が少しふくらむ
+            .scaleEffect(quickFocused ? 1.02 : 1, anchor: .leading)
             // ＋：検索の文字があれば、それを名前にした新しいタスク。長押しで予定・チェックポイントなど
             Menu {
                 Button("新しいタスク", systemImage: "checklist") { router.open(.editor(EditorSeed(kind: .task))) }
@@ -276,6 +278,8 @@ struct TasksScreen: View {
                 Button("文章で追加", systemImage: "text.bubble") { router.open(.quickAdd) }
             } label: {
                 Image(systemName: "plus").font(.title3.weight(.semibold))
+                    // 文字を入れると、＋が少し回って「この言葉で作る」に
+                    .rotationEffect(.degrees(query.isEmpty ? 0 : 90))
                     .foregroundStyle(.white)
                     .frame(width: 48, height: 48)
                     .background(Circle().fill(Color.accentColor.gradient))
@@ -291,6 +295,8 @@ struct TasksScreen: View {
         .padding(.horizontal).padding(.bottom, 6)
         .animation(.snappy, value: query.isEmpty)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: quickFocused)
+        // 入力を始めたら、タブバーは出しておく（検索欄がキーボードの下に隠れないように）
+        .onChange(of: quickFocused) { _, f in if f && router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } } }
     }
 
     @ViewBuilder
