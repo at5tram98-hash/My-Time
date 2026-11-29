@@ -278,7 +278,7 @@ final class AppModel {
     }
 
     /// ほかの人の予定をうすく出すか（「表示と動き」で選ぶ）
-    func dimOther(_ calendarId: String?) -> Bool { isOtherPerson(calendarId) && Prefs.dimOthers }
+    func dimOther(_ calendarId: String?) -> Bool { isOtherPerson(calendarId) && (Prefs.dimOthers || Prefs.minimizeOthers) }
     /// 「自分」の予定だけ（今日の画面・朝の目安。カレンダーの表示の切り替えに関係なく出す）
     func myEvents(from: EpochMs, to: EpochMs, includeStruck: Bool = false) -> [EventOccurrence] {
         let hiddenTypes = Set(specDisplay.filter { $0.value == "hidden" }.map(\.key))

@@ -55,6 +55,7 @@ struct MonthView: View {
                     .padding(.bottom, 120)
                 }
                 .coordinateSpace(name: "monthScroll")
+                .dockTabBarOnScroll()
                 .scrollIndicators(.hidden)
                 .guardsTaps()
                 .refreshable { await model.refreshAll() }
@@ -225,7 +226,11 @@ struct MonthView: View {
     /// 0：点だけ／1：名前／2：名前と時刻／3：名前・時刻・場所や教室
     private func detailLevel(_ h: Double) -> Int { h < 70 ? 0 : h < 110 ? 1 : h < 200 ? 2 : 3 }
 
-    private func dayCell(_ d: EpochMs, items: [CellItem]) -> some View {
+    private func dayCell(_ d: EpochMs, items all: [CellItem]) -> some View {
+        // ほかの人の予定を「小さく」：札にせず、日付の下に人の色の点だけ（自分の予定の場所を取らない）
+        let isOther: (CellItem) -> Bool = { if case .event(let o) = $0 { return model.isOtherPerson(o.event.calendarId) } else { return false } }
+        let others = Prefs.minimizeOthers ? all.filter(isOther) : []
+        let items = Prefs.minimizeOthers ? all.filter { !isOther($0) } : all
         let today = model.time.isSameDay(d, model.now)
         let wd = model.time.weekday(d)
         let n = cal.component(.day, from: model.time.date(d))
@@ -248,6 +253,17 @@ struct MonthView: View {
                 .frame(width: 28, height: 28)
                 .background { if today { Circle().fill(Color.red).popIn() } }
                 .padding(.top, 5)
+                .overlay(alignment: .trailing) {
+                    if !others.isEmpty {
+                        VStack(spacing: 2) {
+                            ForEach(Array(others.prefix(3).enumerated()), id: \.offset) { _, it in
+                                Circle().fill(personColor(it)).frame(width: 4, height: 4)
+                            }
+                        }
+                        .offset(x: 7, y: 2)
+                        .accessibilityLabel("ほかの人の予定 \(others.count)件")
+                    }
+                }
             if lv >= 1 {
                 VStack(spacing: 1.5) {
                     // 過ぎた日の札はうすく（今日から先が目に入りやすい）
@@ -301,6 +317,12 @@ struct MonthView: View {
         .accessibilityLabel(model.time.dayLabel(d) + (today ? "、今日" : "") + (items.isEmpty ? "" : "、\(items.count)件"))
         .accessibilityHint("タップでその日を開きます。長押しでメニュー")
         .accessibilityAction(named: "この日を開く") { onOpenDay(d, .center) }
+    }
+
+    /// その予定の人の色（ほかの人の点に使う）
+    private func personColor(_ it: CellItem) -> Color {
+        if case .event(let o) = it, let c = model.calendar(o.event.calendarId) { return Color(hex: c.color) }
+        return .secondary
     }
 
     private func dotColor(_ it: CellItem) -> Color {

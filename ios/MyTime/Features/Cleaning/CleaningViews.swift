@@ -9,18 +9,31 @@ struct CleaningHomeView: View {
     @Environment(\.myTimeBeta) private var beta
     @State private var choosing = false
     @State private var running = false
-    @State private var displayMap = true
+    @State private var displayMapState = true
+    /// マップ・リストのどちらを出すか（次に開いたときも同じ）
+    @AppStorage("cleaning.displayMap") private var displayMapSaved = true
     @State private var selectedArea: CleaningArea?
+    @State private var customizing = false
+    @State private var cleanedFeedback = 0
+    /// 「長く清掃していない場所」に出す数・並び
+    @AppStorage("cleaning.neglectedCount") private var neglectedCount = 5
+    @AppStorage("cleaning.neglectedOrder") private var neglectedOrder = "overdue"
+    @AppStorage("cleaning.showNeglected") private var showNeglected = true
+    private var displayMap: Bool { beta ? displayMapState : displayMapSaved }
+    private var displayBinding: Binding<Bool> {
+        beta ? $displayMapState : Binding(get: { displayMapSaved }, set: { displayMapSaved = $0 })
+    }
 
     var body: some View {
         let book = model.cleaning
         let now = model.now
-        let neglected = book.neglected(now: now, time: model.time)
+        let neglectedAll = book.neglected(now: now, time: model.time)
+        let neglected = neglectedOrder == "area" ? neglectedAll.sorted { a, b in (book.areas.firstIndex { $0.id == a.area.id } ?? 0) < (book.areas.firstIndex { $0.id == b.area.id } ?? 0) } : neglectedAll
         List {
-            // 前と同じく、一番上に「清掃を始める」
-            if !beta { primaryAction(book) }
+            // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
+            if !beta { hero(book, neglected: neglectedAll.count) }
             Section {
-                Picker("表示", selection: $displayMap.animation(.snappy)) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
+                Picker("表示", selection: displayBinding.animation(.snappy)) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
             }.listRowBackground(Color.clear)
             if beta { primaryAction(book) }
             if displayMap && !dynamicTypeSize.isAccessibilitySize {
@@ -34,17 +47,33 @@ struct CleaningHomeView: View {
                 NavigationLink { BetaCleaningLayoutEditor() } label: { Label("間取りを編集", systemImage: "square.and.pencil") }
             }
 
-            if !neglected.isEmpty && (!beta || !displayMap || dynamicTypeSize.isAccessibilitySize) {
+            if !neglected.isEmpty && (beta ? (!displayMap || dynamicTypeSize.isAccessibilitySize) : showNeglected) {
                 Section {
-                    ForEach(Array(neglected.prefix(5).enumerated()), id: \.offset) { _, x in
-                        HStack {
-                            Image(systemName: x.area.symbol).foregroundStyle(.teal).frame(width: 24)
-                            Text("\(x.area.name)・\(x.item.name)")
-                            Spacer()
-                            Text(x.overdue.map { "\($0)日過ぎ" } ?? "記録なし").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    ForEach(Array(neglected.prefix(beta ? 5 : neglectedCount).enumerated()), id: \.element.item.id) { idx, x in
+                        Button { selectedArea = x.area } label: {
+                            HStack {
+                                Image(systemName: x.area.symbol).foregroundStyle(.teal).frame(width: 24)
+                                Text("\(x.area.name)・\(x.item.name)").foregroundStyle(.primary)
+                                Spacer()
+                                Text(x.overdue.map { "\($0)日過ぎ" } ?? "記録なし").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                    .monospacedDigit()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .appearIn(delay: 0.04 * Double(idx), rise: 4)
+                        // 右へなぞって「いま清掃した」（前回の日を今日に）
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button("済み", systemImage: "checkmark") { markCleaned(areaId: x.area.id, itemId: x.item.id) }.tint(.teal)
                         }
                     }
-                } header: { Text("長く清掃していない場所") }
+                } header: {
+                    HStack {
+                        Text("長く清掃していない場所")
+                        Spacer()
+                        if !beta { Text("\(neglectedAll.count)").monospacedDigit().contentTransition(.numericText()) }
+                    }
+                } footer: { if !beta { Text("右へなぞると、いま清掃したことにできます。") } }
             }
 
             if !displayMap || dynamicTypeSize.isAccessibilitySize {
@@ -52,13 +81,23 @@ struct CleaningHomeView: View {
                 Section {
                     ForEach(a.items) { i in
                         Button { selectedArea = a } label: { itemRow(i).foregroundStyle(.primary) }.buttonStyle(.plain)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                if !beta { Button("済み", systemImage: "checkmark") { markCleaned(areaId: a.id, itemId: i.id) }.tint(.teal) }
+                            }
                     }
                 } header: {
-                    HStack {
-                        Label(a.name, systemImage: a.symbol).foregroundStyle(.teal)
-                        Spacer()
-                        if let r = book.areaAchievement(a, now: now, time: model.time) {
-                            Text("達成 \(Int((r * 100).rounded()))%").font(.caption.weight(.semibold)).monospacedDigit()
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Label(a.name, systemImage: a.symbol).foregroundStyle(.teal)
+                            Spacer()
+                            if let r = book.areaAchievement(a, now: now, time: model.time) {
+                                Text("達成 \(Int((r * 100).rounded()))%").font(.caption.weight(.semibold)).monospacedDigit()
+                            }
+                        }
+                        // 達成率の細い線（場所ごとの進み具合がひと目で分かる）
+                        if !beta, let r = book.areaAchievement(a, now: now, time: model.time) {
+                            Capsule().fill(Color.teal.opacity(0.15)).frame(height: 3)
+                                .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(Color.teal.gradient).frame(width: g.size.width * r) } }
                         }
                     }
                     .textCase(nil)
@@ -74,11 +113,102 @@ struct CleaningHomeView: View {
         .listSectionSpacing(beta ? .compact : .default)
         .contentMargins(.bottom, beta ? 16 : 0, for: .scrollContent)
         .navigationTitle(beta && displayMap && !dynamicTypeSize.isAccessibilitySize ? "清掃マップ" : "清掃")
+        .toolbar {
+            if !beta {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { customizing = true } label: { Image(systemName: "slider.horizontal.3") }
+                        .accessibilityLabel("清掃をカスタマイズ")
+                }
+            }
+        }
+        .sheet(isPresented: $customizing) {
+            NavigationStack {
+                Form {
+                    Picker("はじめの表示", selection: $displayMapSaved) { Text("マップ").tag(true); Text("リスト").tag(false) }
+                    Section("長く清掃していない場所") {
+                        Toggle("出す", isOn: $showNeglected)
+                        Picker("数", selection: $neglectedCount) { Text("3").tag(3); Text("5").tag(5); Text("10").tag(10) }
+                        Picker("並び", selection: $neglectedOrder) { Text("過ぎた日数の順").tag("overdue"); Text("場所の順").tag("area") }
+                    }
+                }
+                .navigationTitle("清掃をカスタマイズ")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { customizing = false } } }
+            }
+            .presentationDetents([.medium])
+        }
+        .sensoryFeedback(.success, trigger: cleanedFeedback)
+        .animation(.snappy, value: neglectedCount)
+        .animation(.snappy, value: showNeglected)
         .betaAnimation(value: displayMap)
         .betaAnimation(value: book.active?.id)
         .sheet(isPresented: $choosing) { CleaningStartSheet { running = true }.environment(model) }
         .sheet(item: $selectedArea) { CleaningAreaSheet(areaID: $0.id).environment(model) }
         .navigationDestination(isPresented: $running) { CleaningSessionView() }
+    }
+
+    /// いま清掃した（前回の日を今日にする）。取り消せる
+    private func markCleaned(areaId: String, itemId: String) {
+        var b = model.cleaning
+        guard let ai = b.areas.firstIndex(where: { $0.id == areaId }), let ii = b.areas[ai].items.firstIndex(where: { $0.id == itemId }) else { return }
+        b.areas[ai].items[ii].lastDone = model.now
+        withAnimation(Motion.pop) {
+            if model.saveCleaning(b, message: "「\(b.areas[ai].name)・\(b.areas[ai].items[ii].name)」を清掃済みにしました") { cleanedFeedback += 1 }
+        }
+    }
+
+    /// 一番上：全体の達成率の輪・清掃の要る箇所・前回の清掃・「清掃を始める／続ける」
+    private func hero(_ book: CleaningBook, neglected: Int) -> some View {
+        let rates = book.areas.compactMap { book.areaAchievement($0, now: model.now, time: model.time) }
+        let overall = rates.isEmpty ? 0 : rates.reduce(0, +) / Double(rates.count)
+        let last = book.history.first?.endedAt
+        return Section {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle().stroke(Color.teal.opacity(0.16), lineWidth: 7)
+                        Circle().trim(from: 0, to: book.active.map { CleaningSession.completion($0.statuses(in: book.areas).map(\.status)).ratio ?? 0 } ?? overall)
+                            .stroke(Color.teal.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: neglected == 0 && book.active == nil ? "checkmark" : "bubbles.and.sparkles.fill")
+                            .font(.title3.weight(.bold)).foregroundStyle(.teal)
+                            .contentTransition(.symbolEffect(.replace))
+                            .symbolEffect(.bounce, value: cleanedFeedback)
+                    }
+                    .frame(width: 62, height: 62)
+                    .animation(.spring(response: 0.5, dampingFraction: 0.75), value: overall)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let s = book.active {
+                            let c = CleaningSession.completion(s.statuses(in: book.areas).map(\.status))
+                            Text("清掃中").font(.caption.weight(.bold)).foregroundStyle(.teal)
+                            Text("\(c.done)/\(c.total)箇所").font(.title3.weight(.bold)).monospacedDigit().contentTransition(.numericText())
+                            Text("\(model.hm(s.startedAt))から").font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            Text("達成 \(Int((overall * 100).rounded()))%").font(.caption.weight(.bold)).foregroundStyle(.teal).monospacedDigit()
+                                .contentTransition(.numericText())
+                            Text(neglected == 0 ? "すべて目標どおり" : "清掃の要る箇所 \(neglected)").font(.title3.weight(.bold))
+                                .contentTransition(.numericText())
+                            Text(last.map { "前回の清掃 \(model.time.dayLabel($0))" } ?? "まだ清掃の記録はありません").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                Button { if book.active != nil { running = true } else { choosing = true } } label: {
+                    Label(book.active != nil ? "清掃を続ける" : "清掃を始める", systemImage: book.active != nil ? "arrow.forward.circle.fill" : "play.fill")
+                        .font(.headline)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .foregroundStyle(.white)
+                        .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityIdentifier("cleaning.start")
+            }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        }
     }
 
     private func primaryAction(_ book: CleaningBook) -> some View {

@@ -16,6 +16,11 @@ struct TasksScreen: View {
     /// 一覧の上で直接入れる新しいタスク（純正リマインダーと同じ）
     @State private var quickTitle = ""
     @FocusState private var quickFocused: Bool
+    @State private var showSettings = false
+    /// 生活の行（朝・清掃・持ち物センター）を出すか
+    @AppStorage("tasks.showLife") private var showLife = true
+    /// 一番上の「次にやること」の行を出すか
+    @AppStorage("tasks.showNext") private var showNext = true
     @Namespace private var filterNS
 
     enum Filter: String, CaseIterable, Identifiable {
@@ -40,8 +45,8 @@ struct TasksScreen: View {
             List {
                 // 上：次にやること（1行）と、生活（朝・清掃・持ち物）。検索中は出さない
                 if query.isEmpty {
-                    Section { nextRow }
-                    Section { LifeTaskRows() } header: { Text("生活") }
+                    if showNext { Section { nextRow } }
+                    if showLife { Section { LifeTaskRows() } header: { Text("生活") } }
                 }
                 Section {
                 } header: {
@@ -59,7 +64,7 @@ struct TasksScreen: View {
                     } actions: {
                         if !query.isEmpty { Button("検索をやめる") { query = "" } }
                         else if filter == .open || filter == .today || filter == .inbox {
-                            Button("タスクを追加") { quickFocused = true }.buttonStyle(.borderedProminent)
+                            Button("タスクを追加") { router.open(.editor(EditorSeed(kind: .task))) }.buttonStyle(.borderedProminent)
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -86,9 +91,9 @@ struct TasksScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: "タスクを検索")
-            // 下に浮かぶガラスの入力欄（改行で続けて追加）
-            .safeAreaInset(edge: .bottom) { if filter == .open || filter == .inbox { quickAddBar } }
+            .dockTabBarOnScroll()
+            // 下に浮かぶガラスの検索欄（右の＋で新しいタスク。書いた言葉をそのまま名前にして入力画面へ）
+            .safeAreaInset(edge: .bottom) { searchBar }
             .navigationTitle("タスク")
             .refreshable { await model.refreshAll() }
             .toolbar {
@@ -108,9 +113,16 @@ struct TasksScreen: View {
                     } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
                     .accessibilityLabel("並びとまとめ方")
                 }
-                MainToolbar()
+                // 右上：タスクの設定（並び・まとめ方・出す項目）。追加は下の検索欄の右の＋
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("タスクの設定")
+                }
             }
+            .sheet(isPresented: $showSettings) { TaskSettingsSheet().environment(model) }
             .animation(Motion.pop, value: filter)
+            .animation(Motion.pop, value: showLife)
+            .animation(Motion.pop, value: showNext)
             .navigationDestination(for: TasksRoute.self) { r in
                 switch r {
                 case .morning: MorningHomeView()
@@ -156,6 +168,18 @@ struct TasksScreen: View {
                 } else {
                     Text("今日").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Text(today.isEmpty ? "今日のタスクはありません" : "今日のタスクはすべて完了").font(.body.weight(.semibold))
+                }
+                // カレンダーの次の予定（押すとカレンダーのその時刻へ）
+                if let ev = model.myEvents(from: model.now, to: model.time.addDays(d0, 1)).filter({ !$0.event.allDay && $0.start > model.now }).min(by: { $0.start < $1.start }) {
+                    Button { router.openCalendar(at: ev.start, model: model) } label: {
+                        Label("次の予定 \(model.hm(ev.start)) \(ev.title)", systemImage: "calendar")
+                            .labelStyle(CompactLabel())
+                            .font(.caption.weight(.medium)).foregroundStyle(Color(hex: model.eventColor(ev.event)))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityHint("カレンダーで開きます")
                 }
             }
             Spacer(minLength: 0)
@@ -222,34 +246,51 @@ struct TasksScreen: View {
         .sensoryFeedback(.selection, trigger: filter)
     }
 
-    /// 画面の下に浮かぶガラスの入力欄
-    private var quickAddBar: some View {
+    /// 画面の下に浮かぶガラスの検索欄。左に虫めがね、右に＋（書いた言葉で新しいタスク）。
+    /// 文字を入れると一覧がその場で絞り込まれ、改行で閉じる。タブバーが隠れると一緒に下へ
+    private var searchBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Color.accentColor)
-            TextField("新しいタスク（改行で追加）", text: $quickTitle)
-                .focused($quickFocused)
-                .submitLabel(.next)
-                .onSubmit(addQuick)
-            if !quickTitle.isEmpty {
-                // 時刻や種類も決めたいとき：書いた名前のまま入力画面へ
-                Button {
-                    let t = quickTitle.trimmingCharacters(in: .whitespaces)
-                    quickTitle = ""; quickFocused = false
-                    router.open(.editor(EditorSeed(kind: .task, title: t)))
-                } label: { Image(systemName: "square.and.pencil").font(.title3) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityLabel("詳しく入力")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    .symbolEffect(.bounce, value: quickFocused)
+                TextField("タスクを検索", text: $query)
+                    .focused($quickFocused)
+                    .submitLabel(.search)
+                    .onSubmit { quickFocused = false }
+                if !query.isEmpty {
+                    Button { withAnimation(.snappy) { query = "" } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("検索の文字を消す")
                     .transition(.scale.combined(with: .opacity))
-                Button { addQuick() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                    .buttonStyle(.plain).foregroundStyle(Color.accentColor)
-                    .transition(.scale.combined(with: .opacity))
+                }
             }
+            .padding(.horizontal, 14).frame(height: 48)
+            .glass(Capsule(), interactive: true)
+            // ＋：検索の文字があれば、それを名前にした新しいタスク。長押しで予定・チェックポイントなど
+            Menu {
+                Button("新しいタスク", systemImage: "checklist") { router.open(.editor(EditorSeed(kind: .task))) }
+                Button("新しい予定", systemImage: "calendar") { router.open(.editor(EditorSeed(kind: .event))) }
+                Button("新しいチェックポイント", systemImage: "flag.checkered") { router.open(.checkpoint(nil)) }
+                Button("文章で追加", systemImage: "text.bubble") { router.open(.quickAdd) }
+            } label: {
+                Image(systemName: "plus").font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
+                    .background(Circle().fill(Color.accentColor.gradient))
+                    .shadow(color: Color.accentColor.opacity(0.3), radius: 6, y: 3)
+            } primaryAction: {
+                let t = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                quickFocused = false
+                router.open(.editor(EditorSeed(kind: .task, title: t.isEmpty ? nil : t)))
+            }
+            .accessibilityLabel(query.isEmpty ? "新しいタスク" : "「\(query)」で新しいタスク")
+            .accessibilityHint("長押しで予定やチェックポイントも追加できます")
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
         .padding(.horizontal).padding(.bottom, 6)
-        .animation(.snappy, value: quickTitle.isEmpty)
+        .animation(.snappy, value: query.isEmpty)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: quickFocused)
     }
 
     @ViewBuilder
@@ -281,6 +322,10 @@ struct TasksScreen: View {
             // 長押しのメニュー（純正リマインダーと同じく、よく使う操作をまとめる）
             .contextMenu {
                 Button("開く", systemImage: "arrow.up.forward.app") { router.open(.task(t.id)) }
+                // カレンダーのその日・その時刻へ（時刻のあるタスク）
+                if let at = taskAnchor(t) ?? t.onDay {
+                    Button("カレンダーで見る", systemImage: "calendar") { router.openCalendar(at: at, model: model) }
+                }
                 Button("編集", systemImage: "pencil") { router.open(.editor(EditorSeed(kind: .task, taskId: t.id))) }
                 if t.kind == .do && t.status != .done {
                     Button("完了", systemImage: "checkmark.circle") { finish(t) }
@@ -362,7 +407,7 @@ struct TasksScreen: View {
 
     private var emptyHint: String {
         switch filter {
-        case .open, .inbox: return "上の欄に入力して改行すると、すぐに追加できます。"
+        case .open, .inbox: return "下の＋で、すぐに追加できます。"
         case .today: return "一覧で長押しして「今日やる」を選ぶと、今日に入れられます。"
         case .flagged: return "一覧で左へなぞると、フラグを付けられます。"
         case .check: return "「確認する」タスクは、新しく追加するときに選べます。"

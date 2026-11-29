@@ -112,6 +112,7 @@ struct MoreScreen: View {
                     Text("データはこの iPhone の中に保存されます。")
                 }
             }
+            .dockTabBarOnScroll()
             .navigationTitle("その他")
             .refreshable { await model.refreshAll() }
             .toolbar {

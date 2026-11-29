@@ -299,6 +299,8 @@ struct NowCard: View {
     var next: NextAction
     var now: EpochMs
     var occurrences: [EventOccurrence] = []
+    /// カレンダーの日の見出しに溶け込ませる細い形（面を付けず1行。お知らせの行は出さない）
+    var compact = false
     @State private var feedback = 0
     @State private var editActualStart = false
     /// 右へなぞったときのずれ（タップ以外で開始・完了できる）
@@ -310,15 +312,17 @@ struct NowCard: View {
         let task = next.taskId.flatMap { id in model.tasks.first { $0.id == id } }
         VStack(alignment: .leading, spacing: 10) {
             Group {
-                if next.kind == .free { clockCard } else { mainCard(task) }
+                if next.kind == .free { compact ? AnyView(compactClock) : AnyView(clockCard) } else { mainCard(task) }
             }
             // 5秒ごとに入れ替わるお知らせ（出発・遅れ・このあと・持ち物・空き時間など）
-            NowTicker(now: now)
-                .padding(.top, 2)
-                .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5).offset(y: -5) }
+            if !compact {
+                NowTicker(now: now)
+                    .padding(.top, 2)
+                    .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5).offset(y: -5) }
+            }
         }
-        .padding(12)
-        .modifier(NowCardSurface(beta: beta))
+        .padding(compact ? 0 : 12)
+        .modifier(NowCardSurface(beta: beta, plain: compact))
         .background(alignment: .leading) {
             // なぞっている間、下から出てくる操作の名前
             if let p = swipePrimary(task) {
@@ -345,7 +349,7 @@ struct NowCard: View {
             if let p = swipePrimary(task) { Button(p.label) { p.run() } }
         }
         .overlay {
-            if next.kind == .continue { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 1) }
+            if next.kind == .continue && !compact { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 1) }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: feedback)
         .animation(reduceMotion ? nil : .snappy, value: next)
@@ -357,24 +361,29 @@ struct NowCard: View {
     // MARK: 予定・タスクがあるとき
 
     private func mainCard(_ task: MTTask?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 5 : 8) {
             HStack(spacing: 10) {
                 Button {
                     if let id = next.taskId { router.open(.task(id)) } else if let id = next.eventId { router.open(.event(id)) }
                 } label: {
                     HStack(spacing: 10) {
                         if let task {
-                            ProgressRing(value: ringValue(task), ideal: idealProgress(task, now: now), symbol: IconMap.symbol(task.icon), tint: task.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .doTask, size: 44, running: task.status == .running)
+                            ProgressRing(value: ringValue(task), ideal: idealProgress(task, now: now), symbol: IconMap.symbol(task.icon), tint: task.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .doTask, size: compact ? 34 : 44, running: task.status == .running)
                         } else {
-                            Image(systemName: icon).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(tint.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            Image(systemName: icon).font((compact ? Font.subheadline : .title3).weight(.semibold)).foregroundStyle(.white)
+                                .frame(width: compact ? 34 : 44, height: compact ? 34 : 44).background(tint.gradient, in: RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
+                                .contentTransition(.symbolEffect(.replace))
                         }
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: compact ? 0 : 2) {
                             Text(label).font(.caption.weight(.bold)).foregroundStyle(tint)
-                            Text(task?.displayTitle(beta: beta) ?? next.title).font(.headline).lineLimit(1)
-                            if let sub = subline(task) {
-                                Label(sub.text, systemImage: sub.symbol).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                .contentTransition(.interpolate)
+                            Text(task?.displayTitle(beta: beta) ?? next.title).font(compact ? .subheadline.weight(.semibold) : .headline).lineLimit(1)
+                                .contentTransition(.interpolate)
+                            if let sub = subline(task), !compact || next.kind != .event || isOngoing {
+                                Label(sub.text, systemImage: sub.symbol).font(compact ? .caption : .subheadline).foregroundStyle(.secondary).lineLimit(1)
                                     .labelStyle(CompactLabel())
+                            } else if compact, let sub = subline(task) {
+                                Text(sub.text).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                             }
                         }
                         Spacer(minLength: 0)
@@ -397,7 +406,7 @@ struct NowCard: View {
                     // 「あと12分」
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(c.small).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(c.big).font(.title3.weight(.bold)).monospacedDigit().foregroundStyle(tint)
+                        Text(c.big).font((compact ? Font.headline : .title3).weight(.bold)).monospacedDigit().foregroundStyle(tint)
                             .contentTransition(.numericText())
                             .lineLimit(1).minimumScaleFactor(0.6)
                     }
@@ -405,7 +414,7 @@ struct NowCard: View {
                     .accessibilityHidden(true)
                 }
             }
-            if let task, task.status == .notStarted,
+            if !compact, let task, task.status == .notStarted,
                let start = task.plannedStart, start <= now,
                task.specType != .morning && task.specType != .cleaning {
                 HStack(alignment: .center) {
@@ -416,7 +425,16 @@ struct NowCard: View {
                         .font(.caption.weight(.semibold)).frame(minHeight: 44)
                 }
             }
-            if let p = progress(task) {
+            if let p = progress(task), compact {
+                // 細い形：1本の線だけ（左が始まり、右の端で「あと◯分」は右上の数字が受け持つ）
+                Capsule().fill(Color(.tertiarySystemFill)).frame(height: 3)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { g in Capsule().fill(tint.gradient).frame(width: g.size.width * p.value) }
+                    }
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: p.value)
+                    .accessibilityLabel(p.label)
+                    .accessibilityValue("\(Int(p.value * 100))%")
+            } else if let p = progress(task) {
                 ProgressView(value: p.value)
                     .tint(tint)
                     .accessibilityLabel(p.label)
@@ -460,6 +478,22 @@ struct NowCard: View {
                         .labelStyle(CompactLabel())
                 }
             }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// 細い形の「何もないとき」：1行で、この後が空いていることと明日の最初
+    private var compactClock: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 34, height: 34).background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                Text("この後は空いています").font(.subheadline.weight(.semibold))
+                if let t = tomorrowFirst {
+                    Text("明日の最初・\(t.detail) \(t.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                }
+            }
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
     }
@@ -565,8 +599,9 @@ struct NowCard: View {
 
     private func circle(_ symbol: String, _ label: String, _ tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.bold))
+            Image(systemName: symbol).font((compact ? Font.subheadline : .body).weight(.bold))
                 .foregroundStyle(tint == .secondary ? Color.primary : Color.white)
+                .frame(width: compact ? 36 : 44, height: compact ? 36 : 44)
                 .frame(width: 44, height: 44)
                 .background(Circle().fill(tint == .secondary ? Color(.tertiarySystemFill) : tint))
         }
@@ -627,7 +662,8 @@ struct DateClockTitle: View {
 /// 今日のカードの面：前と同じガラス（ベータのときだけ平らなカード）
 private struct NowCardSurface: ViewModifier {
     var beta: Bool
+    var plain = false
     func body(content: Content) -> some View {
-        if beta { content.card(radius: 20) } else { content.glass(RoundedRectangle(cornerRadius: 22, style: .continuous)) }
+        if plain { content } else if beta { content.card(radius: 20) } else { content.glass(RoundedRectangle(cornerRadius: 22, style: .continuous)) }
     }
 }

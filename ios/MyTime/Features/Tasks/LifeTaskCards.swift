@@ -1,32 +1,46 @@
 import SwiftUI
 import MyTimeCore
 
-/// タスクタブの「生活」：朝・清掃・持ち物。設定アプリと同じ、アイコン＋名前＋ひとことの行
+/// タスクタブの「生活」：朝・清掃・持ち物センター。設定アプリと同じ、アイコン＋名前＋ひとことの行。
+/// どれを出すかは「タスクの設定」で選べる
 struct LifeTaskRows: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @AppStorage("life.showMorning") private var showMorning = true
+    @AppStorage("life.showCleaning") private var showCleaning = true
+    @AppStorage("life.showBelongings") private var showBelongings = true
 
     var body: some View {
         let m = model.morning
         let b = model.cleaning
         let bring = BelongingsList.leftCount(model: model)
+        if showMorning {
         row(title: "朝", symbol: "sunrise.fill", tint: .orange, line: morningLine(m), running: m.active != nil,
             progress: m.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
             router.tasksPath = [m.active != nil ? .morningRun : .morning]
         }
+        }
+        if showCleaning {
         row(title: "清掃", symbol: "bubbles.and.sparkles.fill", tint: .teal, line: cleaningLine(b), running: b.active != nil,
             progress: b.active.map { CleaningSession.completion($0.statuses(in: b.areas).map(\.status)).ratio ?? 0 }) {
             router.tasksPath = [b.active != nil ? .cleaningRun : .cleaning]
         }
-        row(title: "持ち物", symbol: "bag.fill", tint: .brown,
+        }
+        if showBelongings {
+        row(title: "持ち物センター", symbol: "bag.fill", tint: .brown,
             line: bring.groups == 0 ? "いつもの持ち物・今日と明日の予定の持ち物" : bring.left == 0 ? "すべてそろいました" : "まだ \(bring.left)個（\(bring.groups)件）",
             running: false, progress: nil) {
             router.tasksPath = [.belongings]
         }
+        }
     }
 
     private func morningLine(_ m: MorningRoutine) -> String {
-        if let r = m.active, let c = r.current { return "準備中 \(r.index + 1)/\(r.steps.count)・\(c.name)" }
+        if let r = m.active, let c = r.current {
+            // その日の進み具合から、終わる時刻の見込み
+            let f = m.forecast(run: r, now: model.now)
+            return "準備中 \(r.index + 1)/\(r.steps.count)・\(c.name)" + (f.estimatedFinishAt.map { "・\(model.hm($0))に終わる見込み" } ?? "")
+        }
         if let n = m.alarms.compactMap({ $0.next(after: model.now, time: model.time) }).min() {
             let t = model.time
             let d = t.isSameDay(n, model.now) ? "今日" : t.isSameDay(n, t.addDays(model.now, 1)) ? "明日" : t.dayLabel(n)

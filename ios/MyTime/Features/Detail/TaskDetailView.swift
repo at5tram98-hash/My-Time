@@ -33,7 +33,7 @@ struct TaskDetailView: View {
                         }
                     }
                 }
-                .navigationTitle(task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.specType == .belongings ? "持ち物チェック" : task.kind == .check ? "確認" : "タスク")
+                .navigationTitle(task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.specType == .belongings ? "持ち物センター" : task.kind == .check ? "確認" : "タスク")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

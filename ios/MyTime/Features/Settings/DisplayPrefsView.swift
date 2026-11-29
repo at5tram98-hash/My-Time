@@ -27,19 +27,19 @@ struct DisplayPrefsView: View {
                 .listRowSeparator(.hidden)
                 Text(["軽く触れるだけで開きます", "少し押してから離すと開きます（おすすめ）", "しっかり押したときだけ開きます（誤って開きにくい）"][tapSpeed])
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle(isOn: $tabMinimize) { row("下へ送るとタブバーを小さく", "rectangle.bottomthird.inset.filled", .gray) }
+                Toggle(isOn: $tabMinimize) { row("下へ送るとタブバーを隠す", "rectangle.bottomthird.inset.filled", .gray) }
             } header: { Text("操作") } footer: { Text("タブバーの変更は、アプリを開き直すと反映されます。") }
 
             Section {
                 Picker(selection: $otherPeople) {
-                    Text("うすく").tag("faint"); Text("ふつう").tag("normal"); Text("出さない").tag("hidden")
+                    Text("うすく").tag("faint"); Text("小さく").tag("mini"); Text("ふつう").tag("normal"); Text("出さない").tag("hidden")
                 } label: { row("ほかの人の予定", "person.2.fill", .pink) }
                 Picker(selection: $monthRow) {
                     Text("コンパクト").tag(56.0); Text("スタック").tag(96.0); Text("詳細").tag(128.0)
                 } label: { row("月の表示", "calendar", .red) }
                 Toggle(isOn: $weekFromToday) { row("週の表示は今日から", "calendar.badge.clock", .orange) }
                 // 日の表示（カレンダーの「…」から移した）
-                Toggle(isOn: $showTodayCard) { row("今日のカード", "rectangle.on.rectangle", .blue) }
+                Toggle(isOn: $showTodayCard) { row("今日の「いま・次」の行", "rectangle.on.rectangle", .blue) }
                 Toggle(isOn: $showPlanLane) { row("計画のレーン", "list.clipboard", .indigo) }
                 Picker(selection: Binding(get: { model.settings.laneFocus }, set: { v in model.updateSettings { $0.laneFocus = v } })) {
                     Text("予定を広く").tag("main"); Text("同じ幅").tag("both"); Text("タスクを広く").tag("detail")

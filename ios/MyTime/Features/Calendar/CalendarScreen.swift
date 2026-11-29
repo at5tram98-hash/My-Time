@@ -17,6 +17,8 @@ struct CalendarScreen: View {
     @State private var todayTick = 0
     /// 月から日へ広がるときの起点（タップした位置）
     @State private var zoomAnchor: UnitPoint = .center
+    /// 外へ（日→週→月→年）動いているときは true。表示の入れ替わり方（縮む・広がる）を決める
+    @State private var zoomingOut = false
 
     /// 月の表示で、いま画面の一番上に見えている月（大きな見出しに出す）
     @State private var visibleMonth = Date()
@@ -46,12 +48,17 @@ struct CalendarScreen: View {
                         monthTitle
                             .transition(.opacity)
                     }
-                    if !beta && (mode == "day" || mode == "list") {
+                    if !beta && mode == "day" && !showYear {
+                        // 純正と同じ上の形：週の帯 → 日付の行 → 今日なら「いま・次」の1行
+                        CalendarDayHeader(selected: $selected, now: now, showToday: showTodayFocus)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    if !beta && mode == "list" && !showYear {
                         WeekStrip(selected: $selected, compact: true)
                             .padding(.horizontal)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if mode == "day" {
+                    if mode == "day" && !showYear {
                         allDayChips(day)
                         if beta, let morning {
                             BetaCalendarDayControls(day: day, now: now, entry: morning, selected: $selected,
@@ -60,11 +67,6 @@ struct CalendarScreen: View {
                                 jump = CalendarTimeJump(minute: (components.hour ?? 0) * 60 + (components.minute ?? 0))
                             }
                             .transition(.betaReveal)
-                        } else if model.time.isSameDay(day, now) && showTodayFocus {
-                            // 今日を見ているときだけ、今日のカード（次にやること・お知らせ）を1枚
-                            todayCard(now: now)
-                                .padding(.horizontal)
-                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
                     Group {
@@ -72,24 +74,26 @@ struct CalendarScreen: View {
                             YearView(year: model.time.calendar.component(.year, from: visibleMonth), now: now) { m in
                                 visibleMonth = m
                                 selected = m
+                                zoomingOut = false
                                 withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) { showYear = false }
                                 todayTick += 0
                             }
-                            .transition(.asymmetric(insertion: .scale(scale: 1.15).combined(with: .opacity), removal: .scale(scale: 1.15).combined(with: .opacity)))
+                            .transition(beta ? .asymmetric(insertion: .scale(scale: 1.15).combined(with: .opacity), removal: .scale(scale: 1.15).combined(with: .opacity)) : zoomTransition(level: 3))
                         } else {
                             switch mode {
                             case "week":
                                 WeekTimeline(selected: $selected, now: now) { d in open(d, from: .center) }
+                                    .transition(beta ? .opacity : zoomTransition(level: 1))
                             case "month":
                                 MonthView(selected: $selected, todayTick: todayTick, visibleMonth: $visibleMonth) { d, p in open(d, from: p) }
                                     // 日へ行くとき：月はタップした所へ吸い込まれるように拡大して消える
-                                    .transition(beta ? .opacity : .asymmetric(insertion: .scale(scale: 0.92).combined(with: .opacity), removal: .scale(scale: 2.2, anchor: zoomAnchor).combined(with: .opacity)))
+                                    .transition(beta ? .opacity : zoomingOut ? zoomTransition(level: 2) : .asymmetric(insertion: .scale(scale: 0.92).combined(with: .opacity), removal: .scale(scale: 2.2, anchor: zoomAnchor).combined(with: .opacity)))
                             case "list":
                                 AgendaList(from: day, days: 30, now: now, selected: day, hideEmpty: true) { selected = model.time.date($0) }
                             default:
                                 dayView(day: day, now: now, morning: morning)
-                                    // 月から来たとき：タップした日の位置から「ひゅっ」と広がる
-                                    .transition(beta ? .betaReveal : .asymmetric(insertion: .scale(scale: 0.08, anchor: zoomAnchor).combined(with: .opacity), removal: .opacity))
+                                    // 月から来たとき：タップした日の位置から「ひゅっ」と広がる。週へ出るときは奥へ縮む
+                                    .transition(beta ? .betaReveal : zoomingOut ? zoomTransition(level: 0) : .asymmetric(insertion: .scale(scale: 0.08, anchor: zoomAnchor).combined(with: .opacity), removal: .scale(scale: 0.9).combined(with: .opacity)))
                             }
                         }
                     }
@@ -100,6 +104,8 @@ struct CalendarScreen: View {
             .background(Color(.systemBackground))
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            // 左下に「今日」、右下にカレンダーと未割当（純正と同じ位置。タブバーが隠れると一緒に下へ）
+            .overlay(alignment: .bottom) { if !beta { bottomControls(day) } }
             .sheet(isPresented: $showCalendars) { CalendarsSheet().environment(model) }
             .animation(reduceMotion ? nil : .snappy, value: isShowingToday(day))
             .toolbar {
@@ -107,12 +113,11 @@ struct CalendarScreen: View {
                 if beta {
                     ToolbarItem(placement: .principal) { betaDateControl(day) }
                 } else {
+                    // 左上「< 11月」：押すたびに 日 → 週 → 月 → 年 と外へ（真ん中には何も出さない）
                     ToolbarItem(placement: .topBarLeading) { backButton }
-                    // 真ん中：日付。押すたびに 日 → 週 → 月
-                    ToolbarItem(placement: .principal) { titleControl(day) }
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    if !isShowingToday(day) {
+                    if beta && !isShowingToday(day) {
                         Button { goToday() } label: {
                             Text("今日").font(.body.weight(.semibold)).foregroundStyle(Color.red)
                         }
@@ -121,7 +126,11 @@ struct CalendarScreen: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !beta { modeMenu }
+                    if !beta {
+                        modeMenu
+                        // 誰の予定を出すか・ほかの人の予定の見せ方（「…」に詰め込まず1つ独立）
+                        if model.calendars.count > 1 { PeopleMenu() }
+                    }
                     Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("検索")
                 }
@@ -144,8 +153,18 @@ struct CalendarScreen: View {
             } message: { Text("追加する内容は、予定・タスクのレーンに入れられます。") }
             .onChange(of: router.calendarDayRequest) { _, requested in
                 guard let requested else { return }
-                selected = model.time.date(requested)
-                showYear = false; mode = "day"; todayTick += 1
+                zoomingOut = false
+                withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) {
+                    selected = model.time.date(requested)
+                    showYear = false; mode = "day"
+                }
+                todayTick += 1
+                router.calendarDayRequest = nil
+                // タスクから「カレンダーで見る」：その時刻まで送る
+                if let t = router.calendarTimeRequest {
+                    jump = CalendarTimeJump(minute: max(0, model.time.minutesOfDay(t) - 30))
+                    router.calendarTimeRequest = nil
+                }
             }
             .onChange(of: router.calendarAgendaRequest, initial: true) { _, request in
                 guard beta, request > 0 else { return }
@@ -338,37 +357,107 @@ struct CalendarScreen: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    /// 左上：月なら「< 2026年」（年の表示へ）、日・週・一覧なら「< 11月」（月へ戻る）
+    /// 左上の戻るボタン。押すたびに外へ：日 →（< 11月）週 →（< 11月）月 →（< 2026年）年。
+    /// 文字は数字だけ入れ替わり、表示は手前のものが奥へ縮み、次のものが外から寄ってくる
     @ViewBuilder
     private var backButton: some View {
-        if mode == "month" {
-            if showYear {
-                EmptyView()
-            } else {
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) { showYear = true }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                        Text(visibleMonth.formatted(.dateTime.year())).font(.body.weight(.medium))
-                    }
-                    .padding(.horizontal, 4)
-                }
-                .accessibilityLabel("年の表示へ")
-            }
-        } else {
-            Button {
-                visibleMonth = selected
-                withAnimation(reduceMotion ? nil : Motion.sheet) { mode = "month" }
-            } label: {
+        if !showYear {
+            let label = mode == "month" ? visibleMonth.formatted(.dateTime.year()) : selected.formatted(.dateTime.month(.wide))
+            Button { zoomOut() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                    Text(selected.formatted(.dateTime.month(.wide))).font(.body.weight(.medium))
+                    Text(label).font(.body.weight(.medium)).monospacedDigit()
+                        .contentTransition(.numericText(countsDown: true))
                 }
                 .padding(.horizontal, 4)
+                .animation(reduceMotion ? nil : .snappy, value: label)
             }
-            .accessibilityLabel("月の表示へ")
+            .accessibilityLabel(mode == "day" ? "週の表示へ" : mode == "month" ? "年の表示へ" : "月の表示へ")
+            .accessibilityValue(label)
+            .contextMenu {
+                Button("今日", systemImage: "calendar.badge.clock") { goToday() }
+                Button("日", systemImage: "calendar.day.timeline.left") { switchMode("day") }
+                Button("週", systemImage: "calendar.badge.clock") { switchMode("week") }
+                Button("月", systemImage: "calendar") { switchMode("month") }
+                Button("年", systemImage: "square.grid.3x3") { switchMode("year") }
+            }
         }
+    }
+
+    /// 1つ外の表示へ（日→週→月→年）
+    private func zoomOut() {
+        let next: String = showYear ? "year" : mode == "day" ? "week" : mode == "week" || mode == "list" ? "month" : "year"
+        switchMode(next)
+    }
+
+    /// 表示を切り替える。外へ行くか内へ行くかで、縮む・広がるの向きを変える
+    private func switchMode(_ target: String) {
+        let order = ["day": 0, "list": 0, "week": 1, "month": 2, "year": 3]
+        let from = showYear ? 3 : order[mode] ?? 0
+        let to = order[target] ?? 0
+        guard from != to || (target != mode && target != "year") else { return }
+        zoomingOut = to > from
+        zoomAnchor = .center
+        if target == "month" || target == "year" { if mode != "month" { visibleMonth = selected } }
+        // 向きを先に描き直してから動かす（消える側の動きも新しい向きにするため）
+        DispatchQueue.main.async {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88)) {
+                if target == "year" {
+                    if mode != "month" { mode = "month" }
+                    showYear = true
+                } else {
+                    showYear = false
+                    mode = target
+                }
+            }
+        }
+    }
+
+    /// 日（0）・週（1）・月（2）・年（3）の入れ替わり。外へ：手前が奥へ縮んで消え、次が少し大きい所から寄る。内へ：その逆
+    private func zoomTransition(level: Int) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        return zoomingOut
+            ? .asymmetric(insertion: .scale(scale: 1.08).combined(with: .opacity), removal: .scale(scale: 0.88).combined(with: .opacity))
+            : .asymmetric(insertion: .scale(scale: 0.88).combined(with: .opacity), removal: .scale(scale: 1.08).combined(with: .opacity))
+    }
+
+    /// 下に浮かぶ操作：左「今日」（今日を見ていないときだけ）、右「カレンダー」「未割当」
+    private func bottomControls(_ day: EpochMs) -> some View {
+        HStack(alignment: .bottom) {
+            if !isShowingToday(day) {
+                Button { goToday() } label: {
+                    Text("今日").font(.body.weight(.semibold))
+                        .padding(.horizontal, 20).frame(height: 46)
+                        .glass(Capsule(), interactive: true)
+                }
+                .buttonStyle(PressableStyle())
+                .transition(.scale(scale: 0.7, anchor: .bottomLeading).combined(with: .opacity))
+                .accessibilityLabel("今日へ移動")
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Button { showCalendars = true } label: {
+                    Image(systemName: "calendar").font(.title3).frame(width: 50, height: 46)
+                }
+                .accessibilityLabel("カレンダー")
+                Button { router.open(.inbox) } label: {
+                    Image(systemName: "tray").font(.title3).frame(width: 50, height: 46)
+                        .overlay(alignment: .topTrailing) {
+                            if !model.inbox.isEmpty {
+                                Text("\(min(99, model.inbox.count))").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+                                    .background(Capsule().fill(Color.red)).offset(x: -6, y: 6)
+                                    .contentTransition(.numericText())
+                            }
+                        }
+                }
+                .accessibilityLabel("未割当のタスク \(model.inbox.count)件")
+            }
+            .foregroundStyle(.primary)
+            .glass(Capsule(), interactive: true)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 10)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.8), value: isShowingToday(day))
     }
 
     /// 「…」のメニュー：表示（日・週・月・リスト）、月の密度（月のときだけ）、カレンダーと未割当。
@@ -380,6 +469,7 @@ struct CalendarScreen: View {
                 modeButton("週", "calendar.badge.clock", "week")
                 modeButton("月", "calendar", "month")
                 modeButton("リスト", "list.bullet", "list")
+                if !beta { modeButton("年", "square.grid.3x3", "year") }
             }
             if mode == "month" {
                 Section("月の表示") {
@@ -388,16 +478,10 @@ struct CalendarScreen: View {
                     densityButton("詳細", "rectangle.grid.1x2", 128)
                 }
             }
-            Section {
-                Button { showCalendars = true } label: { Label("カレンダーと人", systemImage: "person.2") }
-                Button { router.open(.inbox) } label: {
-                    Label(model.inbox.isEmpty ? "未割当" : "未割当（\(model.inbox.count)）", systemImage: "tray")
-                }
-            }
         } label: {
-            Image(systemName: "ellipsis")
+            Image(systemName: "list.bullet.below.rectangle")
         }
-        .accessibilityLabel("表示とカレンダー")
+        .accessibilityLabel("表示の切り替え")
     }
 
     /// 月の表示で、その密度にする（今の表示が月でなければ月へ）
@@ -413,11 +497,13 @@ struct CalendarScreen: View {
 
     private func modeButton(_ title: String, _ symbol: String, _ m: String) -> some View {
         Button {
-            showYear = false
-            if m == "month" { visibleMonth = selected }
-            withAnimation(reduceMotion ? nil : Motion.sheet) { mode = m }
+            if beta {
+                showYear = false
+                if m == "month" { visibleMonth = selected }
+                withAnimation(reduceMotion ? nil : Motion.sheet) { mode = m }
+            } else { switchMode(m) }
         } label: {
-            Label(title, systemImage: mode == m ? "checkmark" : symbol)
+            Label(title, systemImage: (m == "year" ? showYear : mode == m && !showYear) ? "checkmark" : symbol)
         }
     }
 
@@ -428,6 +514,7 @@ struct CalendarScreen: View {
     }
 
     private func goToday() {
+        zoomingOut = false
         withAnimation(reduceMotion ? nil : Motion.sheet) {
             showYear = false
             selected = Date()
@@ -448,6 +535,7 @@ struct CalendarScreen: View {
 
     /// 週・月から日の表示へ（月からは、タップした所から広がる）
     private func open(_ d: EpochMs, from anchor: UnitPoint) {
+        zoomingOut = false
         zoomAnchor = anchor
         selected = model.time.date(d)
         withAnimation(reduceMotion ? nil : beta ? .smooth(duration: 0.25) : .spring(response: 0.48, dampingFraction: 0.82)) { mode = "day" }
@@ -504,10 +592,11 @@ struct CalendarScreen: View {
         let plan = model.dayPlan(day)
         // 純正と同じく、見出しの行（予定・タスク）は出さずに時間軸を広く
         return VStack(spacing: 0) {
-            Divider()
+            // 上の見出しの下に線があるので、ここでは重ねない
+            if beta { Divider() }
             DayTimeline(day: day, now: now, events: occ, tasks: model.tasks, mainFraction: fraction,
                         tomorrowFraction: showPlan ? 0.24 : nil,
-                        calendarJump: beta ? jump : nil,
+                        calendarJump: jump,
                         betaMorning: morning,
                         onPlanCreate: { s, e in
                             if plan?.isApproved == true { planNotice = true }
@@ -534,9 +623,10 @@ struct AgendaList: View {
     let select: (EpochMs) -> Void
 
     private enum Item: Identifiable {
-        case event(EventOccurrence), task(MTTask, EpochMs), due(MTTask, EpochMs)
+        case event(EventOccurrence), task(MTTask, EpochMs), due(MTTask, EpochMs), others([EventOccurrence])
         var id: String {
             switch self {
+            case .others(let l): return "o:\(l.first?.id ?? "")"
             case .event(let o): return "e:\(o.id)"
             case .task(let t, _): return "t:\(t.id)"
             case .due(let t, _): return "d:\(t.id)"
@@ -546,6 +636,7 @@ struct AgendaList: View {
             switch self {
             case .event(let o): return o.event.allDay ? o.start - 1 : o.start
             case .task(_, let a), .due(_, let a): return a
+            case .others: return .max
             }
         }
     }
@@ -591,6 +682,7 @@ struct AgendaList: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .dockTabBarOnScroll()
             .refreshable { await model.refreshAll() }
             .onAppear { proxy.scrollTo(selected, anchor: .top) }
         }
@@ -598,7 +690,12 @@ struct AgendaList: View {
 
     private func items(on d: EpochMs, occ: [EventOccurrence]) -> [Item] {
         let d1 = model.time.addDays(d, 1)
-        var out: [Item] = occ.filter { $0.start < d1 && $0.end > d && ($0.event.allDay || model.time.isSameDay($0.start, d) || $0.start < d) }.map { .event($0) }
+        let dayOcc = occ.filter { $0.start < d1 && $0.end > d && ($0.event.allDay || model.time.isSameDay($0.start, d) || $0.start < d) }
+        // ほかの人の予定を「小さく」：その日の分を1行にまとめる（押すと開いて中身）
+        let minimize = Prefs.minimizeOthers
+        var out: [Item] = dayOcc.filter { !(minimize && model.isOtherPerson($0.event.calendarId)) }.map { .event($0) }
+        let others = minimize ? dayOcc.filter { model.isOtherPerson($0.event.calendarId) } : []
+        if !others.isEmpty { out.append(.others(others)) }
         for t in model.tasks {
             if t.kind == .do {
                 let spans = taskTimeSpans(t, now: now)
@@ -675,6 +772,8 @@ struct AgendaList: View {
                     } label: { Label(t.isDone ? "済み" : "完了", systemImage: "checkmark") }
                     .tint(.green)
                 }
+        case .others(let list):
+            OthersAgendaRow(list: list)
         case .due(let t, let at):
             dueRow(t, at: at)
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -746,10 +845,23 @@ struct AgendaList: View {
 /// ナビゲーションバーの「人」のボタン。押すと自分・みおの予定を出す／隠すを選べる（予定は消えない）
 struct PeopleMenu: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
 
     var body: some View {
         let shown = model.calendars.filter(\.visible)
         Menu {
+            // ほかの人の予定の見せ方（ここで1回で切り替え。自分の予定を広く見せたいときは「小さく」）
+            Picker(selection: Binding(get: { otherPeople }, set: { v in
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { otherPeople = v; model.reload() }
+            })) {
+                Label("ふつう", systemImage: "person.2.fill").tag("normal")
+                Label("うすく", systemImage: "person.2").tag("faint")
+                Label("小さく（右端に細く）", systemImage: "sidebar.right").tag("mini")
+                Label("出さない", systemImage: "person.slash").tag("hidden")
+            } label: {
+                Label("ほかの人の予定", systemImage: "person.2.badge.gearshape")
+            }
+            .pickerStyle(.menu)
             Section("表示する人") {
                 ForEach(model.calendars, id: \.id) { c in
                     Toggle(isOn: Binding(get: { c.visible }, set: { v in
@@ -883,5 +995,38 @@ struct ModeSwitch: View {
         .background(Capsule().fill(Color(.tertiarySystemFill)))
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: mode)
         .sensoryFeedback(.selection, trigger: mode)
+    }
+}
+
+
+/// 一覧で、ほかの人のその日の予定を1行にまとめたもの（押すと開いて1件ずつ）
+struct OthersAgendaRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    var list: [EventOccurrence]
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            ForEach(list) { o in
+                Button { router.open(.event(o.id)) } label: {
+                    HStack(spacing: 8) {
+                        Text(o.event.allDay ? "終日" : model.hm(o.start)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .frame(width: 40, alignment: .leading)
+                        Text(o.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                HStack(spacing: -5) {
+                    ForEach(Array(Set(list.map(\.event.calendarId))).sorted().prefix(3), id: \.self) { id in
+                        if let c = model.calendar(id) { PersonAvatar(calendar: c, size: 18) }
+                    }
+                }
+                Text("ほかの人の予定 \(list.count)件").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .tint(.secondary)
     }
 }

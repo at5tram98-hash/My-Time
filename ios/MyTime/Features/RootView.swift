@@ -131,6 +131,8 @@ final class Router {
     var calendarDayRequest: EpochMs?
     var calendarAgendaRequest = 0
     var showControlCenter = false
+    /// 下のタブバーを隠しているか（iPad のドックと同じ：下へ送ると下に消え、少しでも上へ戻すと出てくる）
+    var tabBarHidden = false
     /// 開いているシート（下から順）。詳細の上に編集を重ね、閉じると詳細に戻る（純正のカレンダーと同じ）
     var stack: [SheetRoute] = []
     var sheet: SheetRoute? {
@@ -141,6 +143,19 @@ final class Router {
     var morePath: [MoreRoute] = []
     var tasksPath: [TasksRoute] = []
     func openTasks(_ r: TasksRoute) { tasksPath = [r]; tab = .tasks }
+    /// タスクタブを、その絞り込み（「今日」など）で開く
+    func openTaskFilter(_ rawValue: String) {
+        UserDefaults.standard.set(rawValue, forKey: "tasks.filter")
+        tasksPath = []; tab = .tasks
+    }
+    /// カレンダーのその日・その時刻へ（タスクから「カレンダーで見る」）
+    var calendarTimeRequest: EpochMs?
+    func openCalendar(at t: EpochMs, model: AppModel) {
+        closeAll()
+        calendarDayRequest = model.time.startOfDay(t)
+        calendarTimeRequest = t
+        tab = .calendar
+    }
     /// 今の画面の上に重ねて開く（何も開いていなければ最初のシート）
     func open(_ s: SheetRoute) {
         guard stack.last != s else { return }
@@ -192,14 +207,17 @@ struct RootView: View {
         TabView(selection: $router.tab) {
             CalendarScreen()
                 .modifier(BetaTabViewport(enabled: beta, color: Color(.systemBackground)))
+                .modifier(DockTabBar(hidden: router.tabBarHidden))
                 .tabItem { Label("カレンダー", systemImage: "calendar") }
                 .tag(AppTab.calendar)
             TasksScreen()
                 .modifier(BetaTabViewport(enabled: beta, color: Color(.systemGroupedBackground)))
+                .modifier(DockTabBar(hidden: router.tabBarHidden))
                 .tabItem { Label("タスク", systemImage: "checklist") }
                 .tag(AppTab.tasks)
             MoreScreen()
                 .modifier(BetaTabViewport(enabled: beta, color: Color(.systemGroupedBackground)))
+                .modifier(DockTabBar(hidden: router.tabBarHidden))
                 .tabItem { Label("その他", systemImage: "ellipsis") }
                 .tag(AppTab.more)
         }
@@ -213,7 +231,14 @@ struct RootView: View {
             _ = model.ensureBelongingsCatalog()
             audio.replaceSchedule(events: audioEvents, tasks: model.tasks)
         }
-        .onChange(of: router.tab) { _, tab in lastTab = tab.rawValue }
+        .onChange(of: router.tab) { _, tab in
+            lastTab = tab.rawValue
+            // ほかのタブへ移ったら、タブバーはいつも出す
+            if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
+        }
+        .onChange(of: router.stack.isEmpty) { _, empty in
+            if !empty && router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
+        }
         .onChange(of: beta) { model.scheduleNotifications() }
         .onChange(of: model.events) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
         .onChange(of: model.tasks) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
@@ -527,7 +552,8 @@ struct MinimizeTabBarOnScroll: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             // 「表示と動き」でオフにできる（いつも大きいまま）
-            content.tabBarMinimizeBehavior(Prefs.bool(Prefs.tabMinimize, !beta) ? .onScrollDown : .never)
+            // 小さくして左に寄せる動きはやめ、下へ送ると下に隠す（DockTabBar）
+            content.tabBarMinimizeBehavior(beta && Prefs.bool(Prefs.tabMinimize, false) ? .onScrollDown : .never)
         } else {
             content
         }

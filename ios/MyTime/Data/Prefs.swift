@@ -21,6 +21,8 @@ enum Prefs {
 
     /// ほかの人の予定をうすく出すか
     static var dimOthers: Bool { string(otherPeople, "faint") == "faint" }
+    /// ほかの人の予定を小さく（日の表示は右端の細い帯・月は点・一覧は1行にまとめる）
+    static var minimizeOthers: Bool { string(otherPeople, "faint") == "mini" }
     /// ほかの人の予定を出さないか
     static var hideOthers: Bool { string(otherPeople, "faint") == "hidden" }
 

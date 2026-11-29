@@ -57,6 +57,7 @@ struct WeekTimeline: View {
                         .background(alignment: .topLeading) { gridLines }
                     }
                     .guardsTaps()
+                    .dockTabBarOnScroll()
                     .refreshable { await model.refreshAll() }
                     .onAppear {
                         // はじめは今日を一番左に（別の日を選んでいたら、その日を一番左に）

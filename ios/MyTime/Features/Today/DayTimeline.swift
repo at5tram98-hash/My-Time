@@ -34,7 +34,14 @@ struct DayTimeline: View {
     var onSwipeDay: ((Int) -> Void)? = nil
 
     @State private var hourHeight: CGFloat = 56
+    /// ピンチで決めた時刻の間隔（次に開いたときも同じ）
+    @AppStorage("calendar.hourHeight") private var savedHourHeight: Double = 56
     @State private var pinchBase: CGFloat?
+    @State private var pinchLimit = 0
+    /// 今見えている範囲（スクロールの中の y）。「いま」が外れたら戻るボタンを出す
+    @State private var visibleY: ClosedRange<CGFloat> = 0...0
+    /// ほかの人の細い帯を押したときの中身
+    @State private var peek: EventOccurrence?
     /// 空白の長押しで作る新規の仮範囲（分）
     @State private var creating: Creating?
     /// 予定・タスクを長押しで動かしている間（そのあいだは縦のスクロールを止める）
@@ -126,6 +133,25 @@ struct DayTimeline: View {
                                     .offset(x: Self.gutter + laneX(2, width)).allowsHitTesting(false)
                             }
                             if beta && model.time.isSameDay(day, now) { nowLine(width: geo.size.width) }
+                            if !beta {
+                                // 過ぎた時間はほんの少し暗く（これからの時間が目に入りやすい）
+                                if model.time.isSameDay(day, now) {
+                                    Rectangle().fill(Color.primary.opacity(0.035))
+                                        .frame(width: width, height: max(0, CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight))
+                                        .offset(x: Self.gutter)
+                                        .allowsHitTesting(false)
+                                }
+                                // 空き時間（1時間以上）：押すとその時間で予定を作る
+                                ForEach(freeGaps(), id: \.0) { g in
+                                    FreeGapChip(minutes: Int((g.1 - g.0) / MINUTE)) {
+                                        router.open(.editor(EditorSeed(kind: .event, start: g.0, end: min(g.1, g.0 + HOUR))))
+                                    }
+                                    .frame(width: max(40, laneWidth(0, width) - 6))
+                                    .offset(x: Self.gutter + laneX(0, width) + 3,
+                                            y: CGFloat(model.time.minutesOfDay(g.0) + Int((g.1 - g.0) / MINUTE) / 2) / 60 * hourHeight - 11)
+                                    .transition(.opacity)
+                                }
+                            }
                             ForEach(blocks) { b in
                                 TimelineBlock(
                                     block: b, hourHeight: hourHeight,
@@ -141,6 +167,17 @@ struct DayTimeline: View {
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
                                 // 日を開いたとき、朝から順に札がふわっと出る
                                 .appearIn(delay: min(0.25, Double(b.placed.top) / 1440 * 0.35), rise: 6)
+                            }
+                            // ほかの人の予定を「小さく」：予定のレーンの右端に、人の色の細い帯（押すと中身）
+                            ForEach(minimizedOthers(), id: \.0.id) { o, col in
+                                let top = CGFloat(max(0, Int((max(o.start, day) - day) / MINUTE))) / 60 * hourHeight
+                                let bottom = CGFloat(min(24 * 60, Int((min(o.end, model.time.addDays(day, 1)) - day) / MINUTE))) / 60 * hourHeight
+                                OtherSlimBar(occurrence: o, height: max(14, bottom - top - 2)) { peek = o }
+                                    .offset(x: Self.gutter + laneX(0, width) + laneWidth(0, width) + 2 + CGFloat(col) * 9, y: top + 1)
+                                    .popover(isPresented: Binding(get: { peek?.id == o.id }, set: { if !$0 { peek = nil } }), arrowEdge: .leading) {
+                                        OtherPeek(occurrence: o) { peek = nil; router.open(.event(o.id)) }
+                                            .presentationCompactAdaptation(.popover)
+                                    }
                             }
                             if let c = creating { creatingGhost(c, width: width) }
                             // 出発の時刻：チェックポイントと同じ位置（時刻の列）に「8:35 ◆」だけを出す（移動時間のある予定）
@@ -173,12 +210,44 @@ struct DayTimeline: View {
                 .frame(height: hourHeight * 24 + 8)
             }
             .guardsTaps()
+            .dockTabBarOnScroll()
+            .modifier(VisibleRangeReader(range: $visibleY))
+            // 「いま」が画面の外に出たら、上か下に戻るボタン（今日だけ）
+            .overlay(alignment: nowAbove ? .top : .bottom) {
+                if showNowJump {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) {
+                            proxy.scrollTo("h\(model.time.minutesOfDay(now) / 60)", anchor: UnitPoint(x: 0.5, y: 0.3))
+                        }
+                    } label: {
+                        Label("いま \(model.hm(now))", systemImage: nowAbove ? "arrow.up" : "arrow.down")
+                            .font(.footnote.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(Capsule().fill(Color.red.gradient))
+                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: nowAbove ? .top : .bottom).combined(with: .opacity))
+                    .accessibilityLabel("現在の時刻へ戻る")
+                }
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: showNowJump)
             // 下に引っぱって最新に（予定・朝・ChatGPT・ロック画面）
             .refreshable { await model.refreshAll() }
             .scrollIndicators(.hidden)
             // 長押しで作る・動かす間だけスクロールを止める（ふだんは上下になぞってスクロールできる）
             .scrollDisabled(creating != nil || dragging)
             .onAppear {
+                if !beta { hourHeight = CGFloat(min(150, max(28, savedHourHeight))) }
+                // ほかの画面から「この時刻を見る」で来たとき
+                if !beta, let j = calendarJump {
+                    DispatchQueue.main.async {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) { proxy.scrollTo("h\(min(23, max(0, j.minute / 60)))", anchor: .top) }
+                    }
+                    return
+                }
                 // はじめの位置：今日は「いま」を画面の上から3割ほどに。ほかの日は最初の予定（なければ8時）が上の方に来るように
                 if beta, let initial = betaInitialHour {
                     proxy.scrollTo("h\(initial)", anchor: .top)
@@ -192,7 +261,7 @@ struct DayTimeline: View {
                 }
             }
             .onChange(of: calendarJump) { _, request in
-                guard beta, let request else { return }
+                guard let request else { return }
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.38)) {
                     proxy.scrollTo("h\(min(23, max(0, request.minute / 60)))", anchor: .top)
                 }
@@ -202,12 +271,19 @@ struct DayTimeline: View {
                     .onChanged { v in
                         let base = pinchBase ?? hourHeight
                         pinchBase = base
-                        hourHeight = min(150, max(28, base * v.magnification))
+                        let raw = base * v.magnification
+                        // 端（いちばん広い・狭い）に来たら軽く知らせる
+                        if (raw >= 150 || raw <= 28) && hourHeight > 28 && hourHeight < 150 { pinchLimit += 1 }
+                        hourHeight = min(150, max(28, raw))
                     }
-                    .onEnded { _ in pinchBase = nil }
+                    .onEnded { _ in
+                        pinchBase = nil
+                        if !beta { savedHourHeight = Double(hourHeight) }
+                    }
             )
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: createFeedback)
+        .sensoryFeedback(.impact(weight: .light), trigger: pinchLimit)
         .sensoryFeedback(.selection, trigger: createSnap)
         // 確認は画面の中央に（吹き出しの矢印がずれない）
         .alert("繰り返しの予定です", isPresented: Binding(get: { pendingOccurrence != nil }, set: { if !$0 { pendingOccurrence = nil } }), presenting: pendingOccurrence) { p in
@@ -227,7 +303,8 @@ struct DayTimeline: View {
                     Text("\(h):00").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                         .frame(width: Self.gutter - 8, alignment: .trailing)
                         .offset(y: -6)
-                        .opacity(h == 0 && !beta ? 0 : 1)
+                        // 0時と、「いま」の赤い時刻と重なる時刻は出さない（重なって読めなくならないように）
+                        .opacity(h == 0 && !beta ? 0 : !beta && nearNowLabel(h) ? 0 : 1)
                     Rectangle().fill(Color(.separator).opacity(0.6)).frame(height: 0.5)
                 }
                 .frame(height: hourHeight, alignment: .top)
@@ -238,10 +315,64 @@ struct DayTimeline: View {
         .accessibilityHidden(true)
     }
 
+    private func nearNowLabel(_ h: Int) -> Bool {
+        guard model.time.isSameDay(day, now) else { return false }
+        return abs(h * 60 - model.time.minutesOfDay(now)) < Int(14 * 60 / hourHeight) + 1
+    }
+
+    /// 「いま」が見えている範囲の上（true）か下か
+    private var nowAbove: Bool { CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight < visibleY.lowerBound }
+    private var showNowJump: Bool {
+        guard !beta, model.time.isSameDay(day, now), visibleY.upperBound > visibleY.lowerBound else { return false }
+        let y = CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight
+        return y < visibleY.lowerBound - 10 || y > visibleY.upperBound + 10
+    }
+
+    /// 自分の予定のない時間（1時間以上）。7時〜23時、今日はいまから先だけ
+    private func freeGaps() -> [(EpochMs, EpochMs)] {
+        let d1 = model.time.addDays(day, 1)
+        var cursor = day + 7 * HOUR
+        if model.time.isSameDay(day, now) { cursor = max(cursor, ((now / (15 * MINUTE)) + 1) * 15 * MINUTE) }
+        let end = day + 23 * HOUR
+        guard cursor < end else { return [] }
+        let mine = events.filter { !$0.event.allDay && !$0.isStruck && !model.isOtherPerson($0.event.calendarId) && $0.start < d1 && $0.end > day }
+        let busy = (mine.map { ($0.start - EpochMs($0.event.travelMinutes ?? 0) * MINUTE, $0.end) }
+            + tasks.compactMap { t in t.isDone ? nil : t.plannedStart.flatMap { s in t.plannedEnd.map { (s, $0) } } })
+            .filter { $0.0 < end && $0.1 > cursor }
+            .sorted { $0.0 < $1.0 }
+        var out: [(EpochMs, EpochMs)] = []
+        for b in busy {
+            if b.0 - cursor >= HOUR { out.append((cursor, b.0)) }
+            cursor = max(cursor, b.1)
+        }
+        if end - cursor >= HOUR { out.append((cursor, end)) }
+        return out
+    }
+
+    /// 「小さく」にしたほかの人の予定と、細い帯の何本目か（重なると横に並べる）
+    private func minimizedOthers() -> [(EventOccurrence, Int)] {
+        guard !beta, Prefs.minimizeOthers else { return [] }
+        let d1 = model.time.addDays(day, 1)
+        let list = events.filter { !$0.event.allDay && $0.start < d1 && $0.end > day && model.isOtherPerson($0.event.calendarId) }
+            .sorted { $0.start < $1.start }
+        var colEnds: [EpochMs] = []
+        return list.map { o in
+            if let i = colEnds.firstIndex(where: { $0 <= o.start }) { colEnds[i] = o.end; return (o, i) }
+            colEnds.append(o.end); return (o, colEnds.count - 1)
+        }
+    }
+
+    /// 細い帯の分だけ、予定のレーンの右を空ける
+    private var slimReserve: CGFloat {
+        let n = (minimizedOthers().map(\.1).max() ?? -1) + 1
+        return n == 0 ? 0 : CGFloat(n) * 9 + 4
+    }
+
     private func nowLine(width: CGFloat) -> some View {
         let y = CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight
         return ZStack(alignment: .leading) {
             Rectangle().fill(Color.red).frame(height: 1.5).padding(.leading, Self.gutter)
+            if !beta { NowPulse().offset(x: Self.gutter - 4) }
             Text(model.hm(now)).font(.caption2.weight(.bold)).monospacedDigit().foregroundStyle(.white)
                 .padding(.horizontal, 4).padding(.vertical, 1)
                 .background(Capsule().fill(Color.red))
@@ -262,8 +393,8 @@ struct DayTimeline: View {
     }
     private func laneWidth(_ lane: Int, _ width: CGFloat) -> CGFloat {
         if lane == 2 { return width * (tomorrowFraction ?? 0) }
-        guard let f = mainFraction else { return mainWidth(width) }
-        return lane == 0 ? mainWidth(width) * f : mainWidth(width) * (1 - f)
+        guard let f = mainFraction else { return mainWidth(width) - slimReserve }
+        return lane == 0 ? mainWidth(width) * f - slimReserve : mainWidth(width) * (1 - f)
     }
 
     // MARK: 空白の長押しで作成
@@ -387,7 +518,8 @@ struct DayTimeline: View {
         var details: [Draft] = []
         func add(_ lane: Int, _ d: Draft) { if lane == 0 { mains.append(d) } else { details.append(d) } }
         let taskLane = mainFraction == nil ? 0 : 1
-        for e in events where !e.event.allDay && e.start < d1 && e.end > d0 {
+        let minimize = !beta && Prefs.minimizeOthers
+        for e in events where !e.event.allDay && e.start < d1 && e.end > d0 && !(minimize && model.isOtherPerson(e.event.calendarId)) {
             let color = Color(hex: model.eventColor(e.event))
             let symbol = e.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar"
             let id = "event:\(e.id)"
@@ -953,5 +1085,113 @@ struct DepartureMark: View {
         .accessibilityLabel("出発 \(model.hm(leave))、移動\(minutes)分")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onTap() }
+    }
+}
+
+// MARK: 日の表示の小さな部品
+
+/// 空き時間の札（うすい点線の枠に「空き 2時間」。押すとその時間で予定を作る）
+struct FreeGapChip: View {
+    var minutes: Int
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "plus").font(.caption2.weight(.bold))
+                Text("空き " + (minutes >= 60 ? (minutes % 60 == 0 ? "\(minutes / 60)時間" : "\(minutes / 60)時間\(minutes % 60)分") : "\(minutes)分"))
+                    .font(.caption2.weight(.medium)).monospacedDigit()
+            }
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity).frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.secondary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("空き時間 \(minutes)分。押すと予定を追加")
+    }
+}
+
+/// 現在線の左端で、ゆっくり脈打つ赤い点（時間が進んでいることが分かる）
+struct NowPulse: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var on = false
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.red.opacity(0.35)).frame(width: 14, height: 14)
+                .scaleEffect(on ? 1.25 : 0.6).opacity(on ? 0 : 0.9)
+            Circle().fill(Color.red).frame(width: 8, height: 8)
+        }
+        .frame(width: 8, height: 8)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { on = true }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// ほかの人の予定を「小さく」したときの細い帯（人の色。上に小さな人のしるし）
+struct OtherSlimBar: View {
+    @Environment(AppModel.self) private var model
+    var occurrence: EventOccurrence
+    var height: CGFloat
+    var action: () -> Void
+    var body: some View {
+        let cal = model.calendar(occurrence.event.calendarId)
+        let color = cal.map { Color(hex: $0.color) } ?? .secondary
+        Button(action: action) {
+            Capsule().fill(color.opacity(occurrence.isStruck ? 0.25 : 0.7))
+                .frame(width: 6, height: height)
+                .overlay(alignment: .top) {
+                    if height >= 30, let cal {
+                        PersonAvatar(calendar: cal, size: 12).offset(y: -2)
+                    }
+                }
+                .frame(width: 9, height: height, alignment: .top)
+                // 細くても押しやすく（見た目は細いまま、触れる幅は広く）
+                .contentShape(Rectangle().inset(by: -8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(cal?.name ?? "ほかの人")の予定：\(occurrence.title)、\(model.hm(occurrence.start))から\(model.hm(occurrence.end))")
+    }
+}
+
+/// 細い帯を押したときの小さな吹き出し（だれ・何・いつ・どこ。「開く」で詳細）
+struct OtherPeek: View {
+    @Environment(AppModel.self) private var model
+    var occurrence: EventOccurrence
+    var open: () -> Void
+    var body: some View {
+        let cal = model.calendar(occurrence.event.calendarId)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if let cal { PersonAvatar(calendar: cal, size: 18) }
+                Text(cal?.name ?? "ほかの人").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            Text(occurrence.title).font(.headline).lineLimit(2)
+            Label("\(model.hm(occurrence.start))〜\(model.hm(occurrence.end))", systemImage: "clock")
+                .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            if let p = occurrence.event.placeName, !p.isEmpty {
+                Label(p, systemImage: "mappin").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Button("開く", action: open).font(.subheadline.weight(.semibold)).padding(.top, 2)
+        }
+        .padding(14)
+        .frame(width: 230, alignment: .leading)
+    }
+}
+
+/// スクロールで今見えている範囲（iOS 18 以降。それより前は何もしない）
+struct VisibleRangeReader: ViewModifier {
+    @Binding var range: ClosedRange<CGFloat>
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { g in
+                let top = g.contentOffset.y + g.contentInsets.top
+                return top...(top + g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom)
+            } action: { _, r in range = r }
+        } else {
+            content
+        }
     }
 }

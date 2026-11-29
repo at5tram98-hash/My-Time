@@ -70,7 +70,18 @@ struct BelongingsView: View {
     @State private var onlyLeft = false
     @State private var catalog = false
     @State private var everyday = false
+    @State private var customizing = false
     @State private var feedback = 0
+    @State private var celebrate = 0
+    /// 選んでいる「いつの分」（今日・明日・いまから）
+    @State private var which = "today"
+    @Namespace private var whichNS
+    /// 出どころ（いつもの・予定の名前）ごとにまとめる
+    @AppStorage("belongings.groupBySource") private var groupBySource = true
+    /// 確認した物を下へ
+    @AppStorage("belongings.checkedLast") private var checkedLast = true
+    /// 出どころを名前の下に出す
+    @AppStorage("belongings.showSources") private var showSources = true
 
     private var context: BelongingsCheckContext { selectedContext ?? checkContext ?? model.belongingsContext(for: model.now) }
     private var items: [BelongingDisplayItem] { model.belongingsItems(for: context) }
@@ -86,81 +97,241 @@ struct BelongingsView: View {
         }
     }
 
-    /// 前と同じ持ち物の画面（輪の見出し・右へなぞって確認・左へなぞってまだ・スライドしてまとめて確認）。
-    /// 中身は新しい持ち物の仕組み（今日・明日・出発ごとの確認）から
+    /// 持ち物センター：上で「今日・明日・いまから」を選び、大きな輪で進み具合、出どころごとに確認。
+    /// 右へなぞって確認・左へなぞってまだ・スライドしてまとめて確認。並びと出し方は右上で選べる
     private var original: some View {
         let left = items.count - checkedCount
+        let shown = items.filter { !onlyLeft || !$0.done }
         return List {
             Section {
-                ForEach(items.filter { !onlyLeft || !$0.done }) { item in itemRow(item) }
-                if items.isEmpty {
-                    Label("この出発の持ち物はありません", systemImage: "bag").foregroundStyle(.secondary)
-                } else if left > 0 && items.count > 1 {
-                    SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
-                        if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
-                            _ = model.completeBelongings(context)
-                            feedback += 1
+                hero(left: left)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                    .listRowBackground(Color.clear)
+            } header: {
+                if checkContext == nil { whichPicker.textCase(nil).padding(.horizontal, -16) }
+            }
+
+            if items.isEmpty {
+                Section {
+                    ContentUnavailableView {
+                        Label("この出発の持ち物はありません", systemImage: "bag")
+                    } description: {
+                        Text("いつもの持ち物や、予定に持ち物を入れると、ここに集まります。")
+                    } actions: {
+                        Button("いつもの持ち物を決める") { everyday = true }.buttonStyle(.bordered)
+                    }
+                }
+            } else {
+                ForEach(sections(shown), id: \.0) { title, list in
+                    Section {
+                        ForEach(list) { item in itemRow(item) }
+                    } header: {
+                        if groupBySource {
+                            HStack {
+                                Text(title)
+                                Spacer()
+                                Text("\(list.filter(\.done).count)/\(list.count)").monospacedDigit()
+                                    .contentTransition(.numericText())
+                            }
                         }
                     }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                } else if left == 0 {
-                    HStack {
-                        Label("すべてそろいました", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
-                        Spacer()
-                        Button("やり直す") { _ = model.checkBelongings(items.map(\.id), on: false, context: context) }
-                            .font(.subheadline)
-                    }
-                    .onAppear { if !completed { _ = model.completeBelongings(context) } }
                 }
-            } header: { header(left: left) }
+                Section {
+                    if left > 0 && items.count > 1 {
+                        SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
+                            if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
+                                _ = model.completeBelongings(context)
+                                feedback += 1; celebrate += 1
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                        .transition(.opacity)
+                    } else if left == 0 {
+                        HStack {
+                            Label("すべてそろいました", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                                .symbolEffect(.bounce, value: celebrate)
+                            Spacer()
+                            Button("やり直す") { withAnimation(Motion.pop) { _ = model.checkBelongings(items.map(\.id), on: false, context: context) } }
+                                .font(.subheadline)
+                        }
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        .onAppear { if !completed { _ = model.completeBelongings(context); celebrate += 1 } }
+                    }
+                }
+            }
 
+            // センターの道具：一覧・いつもの・新しいリスト（3つ並べたタイル）
             Section {
-                Button("持ち物の一覧（センター）", systemImage: "bag.badge.plus") { catalog = true }
-                Button("いつもの持ち物を編集", systemImage: "house") { everyday = true }
-                Button("新しい持ち物リスト", systemImage: "plus.circle.fill") { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) }
+                HStack(spacing: 10) {
+                    tile("一覧", "bag.badge.plus", .brown) { catalog = true }
+                    tile("いつもの", "house.fill", .orange) { everyday = true }
+                    tile("新しいリスト", "plus", .blue) { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             } footer: {
-                Text("右へなぞると確認、左へなぞると戻ります。")
+                Text("右へなぞると確認、左へなぞると戻ります。長押しでほかの操作。")
             }
         }
         .accessibilityIdentifier("belongings.center")
-        .navigationTitle("持ち物")
+        .navigationTitle("持ち物センター")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Toggle(isOn: $onlyLeft.animation(Motion.pop)) {
                     Label("まだの物だけ", systemImage: onlyLeft ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
                 .toggleStyle(.button)
-                if checkContext == nil {
-                    Menu {
-                        Button("今日の持ち物", systemImage: "sun.max") { selectedContext = model.belongingsContext(for: model.now) }
-                        Button("明日の持ち物", systemImage: "sunrise") { selectedContext = model.belongingsContext(for: model.time.addDays(model.now, 1)) }
-                        Button("いまから出かける分", systemImage: "figure.walk") {
-                            selectedContext = .init(id: "outing:\(UUID().uuidString)", at: model.now, title: "\(model.hm(model.now))からの出発")
-                        }
-                    } label: { Image(systemName: "calendar") }
-                    .accessibilityLabel("いつの持ち物か")
-                }
+                Button { customizing = true } label: { Image(systemName: "slider.horizontal.3") }
+                    .accessibilityLabel("並びと出し方")
             }
         }
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
         .sheet(isPresented: $everyday) { EverydayBringEditor().environment(model) }
+        .sheet(isPresented: $customizing) { customizeSheet }
         .onAppear { _ = model.ensureBelongingsCatalog() }
         .sensoryFeedback(.selection, trigger: feedback)
+        .sensoryFeedback(.success, trigger: celebrate)
         .animation(reduceMotion ? nil : Motion.pop, value: checkedCount)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: which)
+        .animation(reduceMotion ? nil : Motion.pop, value: groupBySource)
+        .animation(reduceMotion ? nil : Motion.pop, value: checkedLast)
+    }
+
+    /// まとめ方・並び（確認した物は下へ）
+    private func sections(_ list: [BelongingDisplayItem]) -> [(String, [BelongingDisplayItem])] {
+        let ordered = checkedLast ? list.filter { !$0.done } + list.filter(\.done) : list
+        guard groupBySource else { return [("all", ordered)] }
+        var keys: [String] = []
+        var dict: [String: [BelongingDisplayItem]] = [:]
+        for it in ordered {
+            let k = it.sources.first ?? "そのほか"
+            if dict[k] == nil { keys.append(k) }
+            dict[k, default: []].append(it)
+        }
+        return keys.map { ($0, dict[$0]!) }
+    }
+
+    /// いつの分か：今日・明日・いまから（ガラスの切り替え。選んだ印がすべって動く）
+    private var whichPicker: some View {
+        HStack(spacing: 6) {
+            ForEach([("today", "今日", "sun.max"), ("tomorrow", "明日", "sunrise"), ("now", "いまから", "figure.walk")], id: \.0) { key, title, symbol in
+                let on = which == key
+                Button {
+                    which = key
+                    switch key {
+                    case "tomorrow": selectedContext = model.belongingsContext(for: model.time.addDays(model.now, 1))
+                    case "now": selectedContext = .init(id: "outing:\(model.time.startOfDay(model.now)):\(model.hm(model.now))", at: model.now, title: "\(model.hm(model.now))からの出発")
+                    default: selectedContext = nil
+                    }
+                } label: {
+                    Label(title, systemImage: symbol)
+                        .font(.subheadline.weight(on ? .semibold : .regular))
+                        .foregroundStyle(on ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 14).frame(height: 36)
+                        .background {
+                            if on { Capsule().fill(Color(.tertiarySystemBackground)).shadow(color: .black.opacity(0.12), radius: 3, y: 1).matchedGeometryEffect(id: "which", in: whichNS) }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color(.tertiarySystemFill)))
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: which)
+        .sensoryFeedback(.selection, trigger: which)
+    }
+
+    /// 大きな輪（数が中に）・いつの分か・残り。そろうと緑になって印がはねる
+    private func hero(left: Int) -> some View {
+        let ratio = items.isEmpty ? 0 : Double(checkedCount) / Double(items.count)
+        let done = left == 0 && !items.isEmpty
+        return HStack(spacing: 16) {
+            ZStack {
+                Circle().stroke(Color.brown.opacity(0.16), lineWidth: 8)
+                Circle().trim(from: 0, to: ratio)
+                    .stroke((done ? Color.green : Color.brown).gradient, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if done {
+                    Image(systemName: "checkmark").font(.title2.weight(.bold)).foregroundStyle(.green)
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
+                        .symbolEffect(.bounce, value: celebrate)
+                } else {
+                    VStack(spacing: -2) {
+                        Text("\(checkedCount)").font(.title2.weight(.bold)).monospacedDigit().contentTransition(.numericText())
+                        Text("/\(items.count)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .frame(width: 72, height: 72)
+            .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.75), value: ratio)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(context.title).font(.title3.weight(.bold)).lineLimit(2)
+                    .contentTransition(.interpolate)
+                Text(done ? "すべてそろいました" : items.isEmpty ? "持ち物はありません" : "あと\(left)個")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(done ? Color.green : Color.secondary)
+                    .contentTransition(.numericText())
+                if !model.time.isSameDay(context.at, model.now) || context.at > model.now {
+                    Label(model.time.dayLabel(context.at) + " " + model.hm(context.at), systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tile(_ title: String, _ symbol: String, _ tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(tint)
+                    .frame(height: 24)
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 72)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private var customizeSheet: some View {
+        NavigationStack {
+            Form {
+                Toggle(isOn: $groupBySource) { Label("出どころごとにまとめる", systemImage: "square.stack") }
+                Toggle(isOn: $checkedLast) { Label("確認した物を下へ", systemImage: "arrow.down.to.line") }
+                Toggle(isOn: $showSources) { Label("出どころを名前の下に出す", systemImage: "text.below.photo") }
+            }
+            .navigationTitle("並びと出し方")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { customizing = false } } }
+        }
+        .presentationDetents([.height(280)])
     }
 
     private func itemRow(_ item: BelongingDisplayItem) -> some View {
         Button {
-            if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+            withAnimation(reduceMotion ? nil : Motion.pop) {
+                if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+            }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
                     .font(.title2).foregroundStyle(item.done ? Color.green : Color.secondary)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: item.done)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.name).strikethrough(item.done).foregroundStyle(item.done ? .secondary : .primary)
-                    if !item.sources.isEmpty {
+                    if showSources && !groupBySource && !item.sources.isEmpty {
                         Text(item.sources.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    } else if showSources && item.sources.count > 1 {
+                        Text(item.sources.dropFirst().joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer()
@@ -179,28 +350,14 @@ struct BelongingsView: View {
                 Button("まだ", systemImage: "arrow.uturn.backward") { if model.checkBelongings([item.id], on: false, context: context) { feedback += 1 } }.tint(.orange)
             }
         }
+        .contextMenu {
+            Button(item.done ? "まだにする" : "確認する", systemImage: item.done ? "arrow.uturn.backward" : "checkmark") {
+                if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+            }
+            Button("持ち物の一覧で見る", systemImage: "bag") { catalog = true }
+        }
         .accessibilityLabel(item.name)
         .accessibilityValue(item.done ? "確認済み" : "まだ")
-    }
-
-    /// 見出し：進み具合の輪・いつの持ち物か・数
-    private func header(left: Int) -> some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().stroke(Color.brown.opacity(0.2), lineWidth: 3)
-                Circle().trim(from: 0, to: items.isEmpty ? 0 : Double(checkedCount) / Double(items.count))
-                    .stroke(left == 0 && !items.isEmpty ? Color.green : Color.brown, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
-                Image(systemName: "bag.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
-            }
-            .frame(width: 26, height: 26)
-            .animation(reduceMotion ? nil : Motion.value, value: checkedCount)
-            Text(context.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-            Spacer()
-            Text("\(checkedCount)/\(items.count)").font(.caption.weight(.bold)).monospacedDigit()
-                .foregroundStyle(left == 0 && !items.isEmpty ? .green : .secondary)
-                .contentTransition(.numericText())
-        }
-        .textCase(nil)
     }
 }
 
