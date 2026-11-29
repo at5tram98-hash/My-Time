@@ -38,8 +38,6 @@ struct DayTimeline: View {
     @AppStorage("calendar.hourHeight") private var savedHourHeight: Double = 56
     @State private var pinchBase: CGFloat?
     @State private var pinchLimit = 0
-    /// 今見えている範囲（スクロールの中の y）。「いま」が外れたら戻るボタンを出す
-    @State private var visibleY: ClosedRange<CGFloat> = 0...0
     /// ほかの人の細い帯を押したときの中身
     @State private var peek: EventOccurrence?
     /// 空白の長押しで作る新規の仮範囲（分）
@@ -211,29 +209,6 @@ struct DayTimeline: View {
             }
             .guardsTaps()
             .dockTabBarOnScroll()
-            .modifier(VisibleRangeReader(range: $visibleY))
-            // 「いま」が画面の外に出たら、上か下に戻るボタン（今日だけ）
-            .overlay(alignment: nowAbove ? .top : .bottom) {
-                if showNowJump {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) {
-                            proxy.scrollTo("h\(model.time.minutesOfDay(now) / 60)", anchor: UnitPoint(x: 0.5, y: 0.3))
-                        }
-                    } label: {
-                        Label("いま \(model.hm(now))", systemImage: nowAbove ? "arrow.up" : "arrow.down")
-                            .font(.footnote.weight(.semibold)).monospacedDigit()
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).frame(height: 32)
-                            .background(Capsule().fill(Color.red.gradient))
-                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .padding(.vertical, 10)
-                    .transition(.move(edge: nowAbove ? .top : .bottom).combined(with: .opacity))
-                    .accessibilityLabel("現在の時刻へ戻る")
-                }
-            }
-            .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: showNowJump)
             // 下に引っぱって最新に（予定・朝・ChatGPT・ロック画面）
             .refreshable { await model.refreshAll() }
             .scrollIndicators(.hidden)
@@ -318,14 +293,6 @@ struct DayTimeline: View {
     private func nearNowLabel(_ h: Int) -> Bool {
         guard model.time.isSameDay(day, now) else { return false }
         return abs(h * 60 - model.time.minutesOfDay(now)) < Int(14 * 60 / hourHeight) + 1
-    }
-
-    /// 「いま」が見えている範囲の上（true）か下か
-    private var nowAbove: Bool { CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight < visibleY.lowerBound }
-    private var showNowJump: Bool {
-        guard !beta, model.time.isSameDay(day, now), visibleY.upperBound > visibleY.lowerBound else { return false }
-        let y = CGFloat(model.time.minutesOfDay(now)) / 60 * hourHeight
-        return y < visibleY.lowerBound - 10 || y > visibleY.upperBound + 10
     }
 
     /// 自分の予定のない時間（1時間以上）。7時〜23時、今日はいまから先だけ
@@ -1178,20 +1145,5 @@ struct OtherPeek: View {
         }
         .padding(14)
         .frame(width: 230, alignment: .leading)
-    }
-}
-
-/// スクロールで今見えている範囲（iOS 18 以降。それより前は何もしない）
-struct VisibleRangeReader: ViewModifier {
-    @Binding var range: ClosedRange<CGFloat>
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: ClosedRange<CGFloat>.self) { g in
-                let top = g.contentOffset.y + g.contentInsets.top
-                return top...(top + g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom)
-            } action: { _, r in range = r }
-        } else {
-            content
-        }
     }
 }

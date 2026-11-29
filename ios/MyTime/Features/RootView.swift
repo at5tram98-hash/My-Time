@@ -231,6 +231,8 @@ struct RootView: View {
             _ = model.ensureBelongingsCatalog()
             audio.replaceSchedule(events: audioEvents, tasks: model.tasks)
         }
+        // タブバーを下へ沈める・浮かばせる（ドックと同じ）
+        .onChange(of: router.tabBarHidden) { _, hidden in TabBarSlider.set(hidden: hidden, reduceMotion: reduceMotion) }
         .onChange(of: router.tab) { _, tab in
             lastTab = tab.rawValue
             // ほかのタブへ移ったら、タブバーはいつも出す

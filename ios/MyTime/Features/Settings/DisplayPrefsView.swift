@@ -39,7 +39,7 @@ struct DisplayPrefsView: View {
                 } label: { row("月の表示", "calendar", .red) }
                 Toggle(isOn: $weekFromToday) { row("週の表示は今日から", "calendar.badge.clock", .orange) }
                 // 日の表示（カレンダーの「…」から移した）
-                Toggle(isOn: $showTodayCard) { row("今日の「いま・次」の行", "rectangle.on.rectangle", .blue) }
+                Toggle(isOn: $showTodayCard) { row("Smart HDR（今日のようす）", "rectangle.on.rectangle", .blue) }
                 Toggle(isOn: $showPlanLane) { row("計画のレーン", "list.clipboard", .indigo) }
                 Picker(selection: Binding(get: { model.settings.laneFocus }, set: { v in model.updateSettings { $0.laneFocus = v } })) {
                     Text("予定を広く").tag("main"); Text("同じ幅").tag("both"); Text("タスクを広く").tag("detail")

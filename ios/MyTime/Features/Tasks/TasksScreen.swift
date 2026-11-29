@@ -93,7 +93,7 @@ struct TasksScreen: View {
             .listStyle(.insetGrouped)
             .dockTabBarOnScroll()
             // 下に浮かぶガラスの検索欄（右の＋で新しいタスク。書いた言葉をそのまま名前にして入力画面へ）
-            .safeAreaInset(edge: .bottom) { searchBar }
+            .safeAreaInset(edge: .bottom) { searchBar.followsTabBar() }
             .navigationTitle("タスク")
             .refreshable { await model.refreshAll() }
             .toolbar {

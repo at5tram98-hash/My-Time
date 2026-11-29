@@ -31,6 +31,7 @@ struct YearView: View {
                                         // 月が順にふわっと出る
                                         .appearIn(delay: 0.025 * Double(m - 1), rise: 8)
                                         .accessibilityLabel(start.formatted(.dateTime.year().month(.wide)))
+                                        .id("\(y)-\(m)")
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -42,10 +43,14 @@ struct YearView: View {
                 .padding(.vertical, 8)
                 .padding(.bottom, 100)
             }
+            .dockTabBarOnScroll()
             .onAppear {
-                proxy.scrollTo(year, anchor: .top)
+                // 今年なら今月を真ん中に（今日の場所がいつも見える）。ほかの年はその年の頭
+                let thisYear = cal.component(.year, from: Date())
+                let target: AnyHashable = year == thisYear ? AnyHashable("\(year)-\(cal.component(.month, from: Date()))") : AnyHashable(year)
+                proxy.scrollTo(target, anchor: year == thisYear ? .center : .top)
                 // 描き終わってからもう一度（はじめの位置がずれないように）
-                DispatchQueue.main.async { proxy.scrollTo(year, anchor: .top) }
+                DispatchQueue.main.async { proxy.scrollTo(target, anchor: year == thisYear ? .center : .top) }
             }
         }
     }

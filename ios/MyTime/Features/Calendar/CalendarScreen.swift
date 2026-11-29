@@ -72,8 +72,10 @@ struct CalendarScreen: View {
                     Group {
                         if showYear {
                             YearView(year: model.time.calendar.component(.year, from: visibleMonth), now: now) { m in
-                                visibleMonth = m
-                                selected = m
+                                // 今月を選んだら今日の週へ（今日の場所をとらえる）
+                                let isThisMonth = model.time.calendar.isDate(m, equalTo: Date(), toGranularity: .month)
+                                visibleMonth = isThisMonth ? Date() : m
+                                selected = isThisMonth ? Date() : m
                                 zoomingOut = false
                                 withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) { showYear = false }
                                 todayTick += 0
@@ -105,7 +107,7 @@ struct CalendarScreen: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             // 左下に「今日」、右下にカレンダーと未割当（純正と同じ位置。タブバーが隠れると一緒に下へ）
-            .overlay(alignment: .bottom) { if !beta { bottomControls(day) } }
+            .overlay(alignment: .bottom) { if !beta { bottomControls(day).followsTabBar() } }
             .sheet(isPresented: $showCalendars) { CalendarsSheet().environment(model) }
             .animation(reduceMotion ? nil : .snappy, value: isShowingToday(day))
             .toolbar {
@@ -398,7 +400,9 @@ struct CalendarScreen: View {
         guard from != to || (target != mode && target != "year") else { return }
         zoomingOut = to > from
         zoomAnchor = .center
-        if target == "month" || target == "year" { if mode != "month" { visibleMonth = selected } }
+        // 表示を切り替えるときは、いつも今日の場所をとらえる（年・月・週・日のどれでも今日が見える）
+        selected = Date()
+        visibleMonth = Date()
         // 向きを先に描き直してから動かす（消える側の動きも新しい向きにするため）
         DispatchQueue.main.async {
             withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88)) {
