@@ -246,6 +246,16 @@ private struct AudioCategorySettingsView: View {
             }
             .disabled(!audio.settings[category].enabled)
 
+            // この速さで試す（接続先の保護を通る。予定の案内の履歴は変えない）
+            Section {
+                Button("この速さで試す", systemImage: "play.circle") {
+                    audio.speakNow("\(category.title)の案内は、この速さで読み上げます", rate: Float(audio.settings[category].speechRate))
+                }
+                .disabled(!audio.canPlay || !audio.settings[category].enabled)
+            } footer: {
+                Text(audio.canPlay ? "いまつながっている接続先で、短い文を読み上げます。" : "試せません：\(audio.statusText)")
+            }
+
             Section {
                 Text("同じ時刻の案内は、移動、朝、予定、清掃、タスクの順で一つずつ案内します。案内予定から30秒を過ぎた内容は読み上げません。")
                     .font(.footnote).foregroundStyle(.secondary)

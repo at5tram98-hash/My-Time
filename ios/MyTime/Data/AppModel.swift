@@ -114,7 +114,11 @@ final class AppModel {
     }
 
     /// 7日分。固定された朝はその開始を尊重し、生成分は同じ planning の開始で鳴らす。
-    var autoWakeAlarms: [WakeAlarm] {
+    /// 実際に鳴らす起床アラーム（自動の計算に「この回だけ」の補正を重ねたもの。画面・アラーム・代わりの通知で共通）
+    var autoWakeAlarms: [WakeAlarm] { WakeOverrides.apply(autoWakeAlarmsComputed, now: now) }
+
+    /// 自動で計算した起床アラーム（補正の前。編集の画面で自動の値を見せるため）
+    var autoWakeAlarmsComputed: [WakeAlarm] {
         guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
         let beta = BetaSettings.isEnabled
         let rules = SmartWakeSettings.read()
@@ -230,6 +234,9 @@ final class AppModel {
             // 取り消せる操作だけを覚えておく（知らせは表示しない）
             if let undo {
                 toast = Toast(text: message ?? "直前の変更", undo: { [weak self] in self?.perform { try undo() } })
+            } else {
+                // 取り消せない変更をしたあとに、それより前の変更を振って戻さない（後の記録を巻き戻してしまう）
+                toast = nil
             }
             return true
         } catch {

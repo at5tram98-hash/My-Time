@@ -96,6 +96,20 @@ struct TravelPlanEditor: View {
     var body: some View {
         NavigationStack {
             List {
+                // どの予定の段取りか（対象の予定・目的地・始まる時刻・着いておく時刻）
+                if let event {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(event.title).font(.headline).lineLimit(2)
+                            Label(event.placeName.flatMap { $0.isEmpty ? nil : $0 } ?? "目的地は未設定", systemImage: "mappin.and.ellipse")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Text("\(model.hm(start))に開始・\(early == 0 ? "ちょうど" : "\(early)分前（\(model.hm(start - EpochMs(early) * MINUTE))）")に着く")
+                                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                                .contentTransition(.numericText())
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
                 Section {
                     Button {
                         Task { await draft() }
@@ -113,7 +127,7 @@ struct TravelPlanEditor: View {
                 Section {
                     GlassSlider(value: $early, steps: [0, 3, 5, 10, 15, 20, 30], label: { $0 == 0 ? "ちょうど" : "\($0)分前" },
                                 tint: .green, symbol: "flag.checkered", title: "着いておく")
-                }
+                } footer: { Text("予定の開始時刻から数えて、何分前に着いておくか") }
                 Section {
                     // Apple マップで下書きしている間は、区間の形の仮の表示
                     if drafting && legs.isEmpty {

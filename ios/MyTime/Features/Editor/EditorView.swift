@@ -7,6 +7,9 @@ import MyTimeCore
 /// 専用：種類ごとの項目、授業の科目と教室。
 /// 保存できない入力は理由を表示し、入力はそのまま残す。
 struct EditorView: View {
+    /// 70 → 1時間10分
+    static func span(_ m: Int) -> String { m < 60 ? "\(m)分" : m % 60 == 0 ? "\(m / 60)時間" : "\(m / 60)時間\(m % 60)分" }
+
     var seed: EditorSeed
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -377,7 +380,8 @@ struct EditorView: View {
             }
             // 場所と移動は別の画面で（検索・地図・移動時間。編集の画面をすっきりさせる）
             NavigationLink { PlaceTravelScreen(place: $place, travel: $travel, start: start, history: placeHistory) } label: {
-                row("場所と移動", "mappin.and.ellipse", .red, value: [place?.name, travel.map { "移動\($0)分" }].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
+                // 移動時間を先に（場所の名前が長くても、数値と単位が切れないように）
+                row("場所と移動", "mappin.and.ellipse", .red, value: [travel.map { "移動" + Self.span($0) }, place?.name].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
                     .betaAnimation(value: travel)
             }
             NavigationLink { NotifyPicker(selection: $notifies, base: kind == .event ? "予定の開始" : isCheck ? "確認の時刻" : "開始の時刻") } label: {

@@ -127,7 +127,7 @@ public func delayInfo(_ t: MTTask, now: EpochMs) -> DelayInfo {
 
 // MARK: - 状態機械（Web 版 taskMachine.ts と同じ遷移）
 
-public enum TaskAction: String, Sendable { case start, pause, resume, finish, undoFinish, undoStart }
+public enum TaskAction: String, Sendable { case start, pause, resume, finish, undoFinish, undoStart, undoResume }
 
 public struct TaskTransitionError: Error, CustomStringConvertible, Equatable {
     public let action: String
@@ -148,7 +148,10 @@ public func availableActions(_ t: MTTask) -> [TaskAction] {
     guard t.kind == .do else { return [] }
     switch t.status {
     case .notStarted: return [.start]
-    case .running: return t.intervals.count == 1 && !t.pausedEver ? [.pause, .finish, .undoStart] : [.pause, .finish]
+    case .running:
+        // 再開の取り消し：直前に開いた区間だけを消して一時停止へ戻す（再開前の実績は変えない）
+        if t.intervals.count == 1 && !t.pausedEver { return [.pause, .finish, .undoStart] }
+        return t.pausedEver && t.intervals.count > 1 && t.intervals.last?.end == nil ? [.pause, .finish, .undoResume] : [.pause, .finish]
     case .paused: return [.resume, .finish]
     case .done: return [.undoFinish]
     }
@@ -173,6 +176,8 @@ public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) thro
         n.status = .done; n.intervals = closeOpen(t, at); n.actualEnd = at
     case .undoFinish:
         n.status = .paused; n.actualEnd = nil
+    case .undoResume:
+        n.status = .paused; n.intervals.removeLast()
     case .undoStart:
         n.status = .notStarted; n.intervals = []; n.actualStart = nil; n.actualEnd = nil; n.manualProgress = nil
     }

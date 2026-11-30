@@ -368,14 +368,14 @@ struct EventDetailView: View {
                 } else {
                     setStruck(ev, originalStart: nil, true)
                 }
-            } label: { roundLabel(struck ? "戻す" : "取り消す", struck ? "arrow.uturn.backward" : "strikethrough") }
+            } label: { roundLabel(struck ? "中止をやめる" : "中止", struck ? "arrow.uturn.backward" : "strikethrough") }
             .buttonStyle(PressableStyle())
-            .accessibilityHint(struck ? "取り消しをやめて元の予定に戻します" : "削除せずに灰色にして線を引きます")
-            .confirmationDialog("繰り返しの予定を取り消します", isPresented: $askStrike, titleVisibility: .visible) {
-                Button("この回のみ取り消す") { setStruck(ev, originalStart: parsed?.originalStart, true) }
-                Button("すべての回を取り消す") { setStruck(ev, originalStart: nil, true) }
+            .accessibilityHint(struck ? "中止をやめて元の予定に戻します" : "この予定を中止します。削除せずに灰色にして線を引きます")
+            .confirmationDialog("繰り返しの予定を中止します", isPresented: $askStrike, titleVisibility: .visible) {
+                Button("この回のみ中止") { setStruck(ev, originalStart: parsed?.originalStart, true) }
+                Button("すべての回を中止") { setStruck(ev, originalStart: nil, true) }
                 Button("キャンセル", role: .cancel) {}
-            } message: { Text("削除はせず、灰色にして線を引きます。") }
+            } message: { Text("予定を中止にします。削除はせず、灰色にして線を引きます（「中止をやめる」で戻せます）。") }
         }
     }
 

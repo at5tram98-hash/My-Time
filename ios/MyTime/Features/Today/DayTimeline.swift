@@ -553,7 +553,7 @@ struct DayTimeline: View {
             if !beta && running && model.tasks.contains(where: { $0.specType == .morning && $0.status == .running }) { continue }
             let shown = beta ? en : max(en, st + 15 * MINUTE)
             add(taskLane, Draft(item: TimedItem(id: id, start: st, end: shown)) { p in
-                Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 \(Int((en - st) / MINUTE))分",
+                Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 " + formatSeconds(r.elapsed(now: en)),
                       start: st, end: shown, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
                       faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [], actual: beta)
             })

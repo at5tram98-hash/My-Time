@@ -232,7 +232,13 @@ struct PlaceTravelScreen: View {
                             .contentTransition(.numericText())
                     }
                     if let t = travel, t > 0 {
-                        Text("\(model.hm(model.time.ms(start) - EpochMs(t) * MINUTE))に出発").font(.subheadline).foregroundStyle(.orange).monospacedDigit()
+                        let leave = model.time.ms(start) - EpochMs(t) * MINUTE
+                        // 目安が今より前なら、そう分かるように（遅刻とは決めつけない。いま居る場所は分からないため）
+                        Text(leave < model.now ? "出発目安 \(model.hm(leave))・今より前です" : "\(model.hm(leave))に出発").font(.subheadline).foregroundStyle(.orange).monospacedDigit()
+                        if leave < model.now {
+                            Text("登録した出発地点からの所要時間で計算した目安です。すでに出ていれば気にしなくて大丈夫です")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Spacer()

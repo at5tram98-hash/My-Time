@@ -276,11 +276,11 @@ struct CleaningHomeView: View {
 struct CleaningStartSheet: View {
     var onStart: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String> = []
 
     var body: some View {
-        let book = model.cleaning
         NavigationStack {
             ScrollView {
                 HStack {
@@ -326,9 +326,7 @@ struct CleaningStartSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("開始") {
-                        var b = model.cleaning
-                        b.active = CleaningSession(startedAt: model.now, areaIds: book.areas.map(\.id).filter { selected.contains($0) })
-                        if model.saveCleaning(b) { dismiss(); onStart() }
+                        start()
                     }
                     .fontWeight(.semibold)
                     .disabled(selected.isEmpty)
@@ -337,6 +335,29 @@ struct CleaningStartSheet: View {
         }
         .presentationDetents([.large])
     }
+
+    /// 清掃の回とタスクの開始を1回の保存で（どちらかだけが始まった状態を作らない。失敗したらこの画面のまま）
+    private func start() {
+        let task = router.cleaningTaskID.flatMap { id in model.tasks.first { $0.id == id && !$0.isDone } }
+        var b = model.cleaning
+        b.active = CleaningSession(startedAt: model.now, areaIds: book.areas.map(\.id).filter { selected.contains($0) }, taskID: task?.id)
+        let json: JSONValue
+        do { json = try JSONValue.from(b) } catch { model.errorMessage = error.localizedDescription; return }
+        let ok = model.perform {
+            try model.repo.store.transaction {
+                if let task, task.status == .notStarted { try model.repo.taskAction(task.id, .start) }
+                else if let task, task.status == .paused { try model.repo.taskAction(task.id, .resume) }
+                var current = model.repo.settings()
+                current.raw = current.raw.merging(.object([LifeKey.cleaning.rawValue: json]))
+                model.repo.store.putSettings(current.json)
+            }
+        }
+        guard ok else { return }
+        router.cleaningTaskID = nil
+        dismiss(); onStart()
+    }
+
+    private var book: CleaningBook { model.cleaning }
 }
 
 // MARK: - 清掃中：箇所ごとのカード（Yes／No／対象外）
@@ -462,10 +483,26 @@ struct CleaningSessionView: View {
         if model.saveCleaning(b) { tap += 1 }
     }
 
+    /// 清掃の記録と、清掃のタスクの完了を1回の保存で（タスクから始めた回だけ。ほかのタスクは変えない）
     private func finish() {
         var b = model.cleaning
+        let taskID = b.active?.taskID
         let s = b.finish(at: model.now)
-        if model.saveCleaning(b, message: "清掃を記録しました") { withAnimation(.snappy) { summary = s } }
+        guard let taskID, let task = model.tasks.first(where: { $0.id == taskID }), !task.isDone, task.status != .notStarted else {
+            if model.saveCleaning(b, message: "清掃を記録しました") { withAnimation(.snappy) { summary = s } }
+            return
+        }
+        let json: JSONValue
+        do { json = try JSONValue.from(b) } catch { model.errorMessage = error.localizedDescription; return }
+        let ok = model.perform {
+            try model.repo.store.transaction {
+                var current = model.repo.settings()
+                current.raw = current.raw.merging(.object([LifeKey.cleaning.rawValue: json]))
+                model.repo.store.putSettings(current.json)
+                try model.repo.taskAction(taskID, .finish)
+            }
+        }
+        if ok { withAnimation(.snappy) { summary = s } }
     }
 
     private func summaryView(_ s: CleaningSession) -> some View {
@@ -478,7 +515,7 @@ struct CleaningSessionView: View {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 48)).foregroundStyle(.teal)
                         .symbolEffect(.bounce, options: .nonRepeating, value: s.id)
                     Text("清掃を記録しました").font(.title3.weight(.bold))
-                    Text(mins < 1 ? "所要時間 1分未満" : "所要時間 \(mins)分").foregroundStyle(.secondary)
+                    Text(mins < 1 ? "開始からの経過 1分未満" : "開始からの経過 \(mins)分").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 8)
             }

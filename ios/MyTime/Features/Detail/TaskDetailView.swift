@@ -362,7 +362,7 @@ struct TaskDetailView: View {
     }
 
     private func run(_ task: MTTask, _ a: TaskAction) {
-        let undo: TaskAction? = a == .start ? .undoStart : a == .finish ? .undoFinish : nil
+        let undo: TaskAction? = a == .start ? .undoStart : a == .resume ? .undoResume : a == .finish ? .undoFinish : nil
         let ok = model.perform(label(a) + "しました", undo: undo.map { u in { try model.repo.taskAction(task.id, u) } }) { try model.repo.taskAction(task.id, a) }
         if ok && a == .finish { feedback += 1 }
         if ok && (a == .start || a == .resume) { router.taskStarted(task.id, model: model) }
@@ -445,6 +445,7 @@ struct TaskDetailView: View {
         case .finish: return "完了"
         case .undoFinish: return "完了を取り消"
         case .undoStart: return "開始を取り消"
+        case .undoResume: return "再開を取り消"
         }
     }
 

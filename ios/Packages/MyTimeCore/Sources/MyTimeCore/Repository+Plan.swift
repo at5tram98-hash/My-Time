@@ -60,9 +60,15 @@ public extension Repository {
     }
 
     /// 承認した提案を保存する（タスク・サブタスクの日時の変更と、作業枠の追加）。予定の変更は「ずらす」のときだけ
-    func applyProposal(_ p: Proposal) throws {
+    @discardableResult
+    func applyProposal(_ p: Proposal) throws -> ProposalUndo {
         let now = clock()
+        var undo = ProposalUndo()
         try store.transaction {
+            for c in p.changes {
+                let e: EntityName = c.entity == .task ? .task : c.entity == .event ? .event : .subtask
+                if let before = store.get(e, id: c.id) { undo.items.append(.init(entity: e, id: c.id, before: before, after: .null)) }
+            }
             for c in p.changes {
                 switch c.entity {
                 case .task:
@@ -90,6 +96,28 @@ public extension Repository {
                 sub.plannedStart = s.start; sub.plannedEnd = s.end; sub.estimateMinutes = Int((s.end - s.start) / MINUTE)
                 store.put(.subtask, id: sub.id, json: sub.json)
                 record(.subtask, sub.id, op: "put", action: "create", detail: ["taskId": s.taskId.json, "proposal": p.id.json])
+                undo.created.append(sub.id)
+            }
+            // 適用したあとの姿を覚える（取り消すとき、後から変えたものは戻さない）
+            for i in undo.items.indices { undo.items[i].after = store.get(undo.items[i].entity, id: undo.items[i].id) ?? .null }
+        }
+        return undo
+    }
+
+    /// 変更案の適用を取り消す：この変更案で動かした物と作った作業枠だけを、適用前へ戻す。
+    /// 適用のあとで別に変えた物があれば、何も戻さずに理由を返す（半分だけ戻さない）
+    func undoProposal(_ u: ProposalUndo) throws {
+        try store.transaction {
+            for it in u.items where store.get(it.entity, id: it.id) != it.after {
+                throw RepositoryError("このあとに変更があるため、変更案を元に戻せません")
+            }
+            for it in u.items {
+                store.put(it.entity, id: it.id, json: it.before)
+                record(it.entity, it.id, op: "put", action: "undo", detail: ["undo": "proposal".json])
+            }
+            for id in u.created where store.get(.subtask, id: id) != nil {
+                store.delete(.subtask, id: id)
+                record(.subtask, id, op: "delete", action: "undo", detail: ["undo": "proposal".json])
             }
         }
     }
@@ -98,4 +126,12 @@ public extension Repository {
     func history(limit: Int = 200) -> [JSONValue] {
         Array(store.logs().suffix(limit).reversed())
     }
+}
+
+/// 変更案を元に戻すための控え（適用前と適用後の姿、作った作業枠）
+public struct ProposalUndo: Sendable {
+    public struct Item: Sendable { public var entity: EntityName; public var id: String; public var before: JSONValue; public var after: JSONValue }
+    public var items: [Item] = []
+    public var created: [String] = []
+    public init() {}
 }

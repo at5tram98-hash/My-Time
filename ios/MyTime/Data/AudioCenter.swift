@@ -262,6 +262,31 @@ final class AudioCenter: NSObject {
             queue.isCurrent(announcement, generation: generation, now: now)
     }
 
+    /// 朝の工程名など、その場のひとことを読み上げる。予定の案内と同じ出力の保護を通す
+    /// （音声案内オフ・イヤホン未接続・未確認の機器・通話中・バックグラウンドでは話さない）。
+    /// 接続が変わると cancelPlayback で止まる。予定の案内を再生中なら割り込まない
+    @discardableResult
+    func speakNow(_ text: String, rate: Float? = nil) -> Bool {
+        refreshCallActivity()
+        let actual = Self.describe(session.currentRoute)
+        if actual != outputs { routeChanged() }
+        guard canPlay, currentAnnouncement == nil, playbackTask == nil,
+              AudioRoutePolicy.assess(actual, confirmedUIDs: settings.confirmedHeadphoneUIDs) == .available else { return false }
+        do {
+            try session.setCategory(.playback, mode: .voicePrompt,
+                                    options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+            try session.setActive(true)
+            ownsSession = true
+        } catch { releaseSession(); return false }
+        speech.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
+        u.rate = rate ?? AVSpeechUtteranceDefaultSpeechRate * 1.05
+        utteranceID = ObjectIdentifier(u)
+        speech.speak(u)
+        return true
+    }
+
     private func play(_ announcement: AudioGuidance, generation: UInt64) {
         currentAnnouncement = announcement
         let options = settings[announcement.category]

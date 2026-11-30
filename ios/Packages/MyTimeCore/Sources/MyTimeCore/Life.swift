@@ -87,8 +87,10 @@ public struct CleaningSession: Codable, Hashable, Sendable, Identifiable {
     public var results: [String: CleaningStatus]
     /// 箇所の名前（履歴を後から見るとき、箇所が改名・削除されても分かるように）
     public var names: [String: String]
-    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:], names: [String: String] = [:]) {
-        self.id = id; self.startedAt = startedAt; self.areaIds = areaIds; self.results = results; self.names = names
+    /// この清掃を始めた「清掃」のタスク（タスクから始めたときだけ。終えたらタスクも完了にする）
+    public var taskID: String?
+    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:], names: [String: String] = [:], taskID: String? = nil) {
+        self.id = id; self.startedAt = startedAt; self.areaIds = areaIds; self.results = results; self.names = names; self.taskID = taskID
     }
 
     /// 選んだ場所の箇所の状態（未選択は No）
@@ -351,7 +353,9 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
             else if let p = s.plannedMinutes { total += EpochMs(p) * MINUTE; planned += 1 }
             else { unknown += 1 }
         }
-        return (Int((total + MINUTE / 2) / MINUTE), measured, planned, unknown)
+        // 短い実測（合計30秒未満など）を丸めて 0分＝「工程なし」にしない。実測がある限り1分以上として扱う
+        let minutes = Int((total + MINUTE / 2) / MINUTE)
+        return (total > 0 ? max(1, minutes) : minutes, measured, planned, unknown)
     }
 
     /// 互換用。経過時間から完了時刻は推定できないため、未完了の記録を変更しない。

@@ -53,6 +53,10 @@ extension AppModel {
                     guard let self else { return }
                     try self.repo.store.transaction {
                         var current = self.repo.settings()
+                        // 後から同じ記録（清掃の新しい回など）を変えていたら、丸ごと過去へ戻さない
+                        guard (current.raw[key.rawValue] ?? .null) == json else {
+                            throw RepositoryError("このあとに別の変更があるため、元に戻せません")
+                        }
                         current.raw = current.raw.merging(.object([key.rawValue: before]))
                         self.repo.store.putSettings(current.json)
                     }

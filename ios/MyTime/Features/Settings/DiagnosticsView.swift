@@ -9,10 +9,31 @@ struct DiagnosticsView: View {
     @State private var notifyStatus: UNAuthorizationStatus = .notDetermined
     @State private var pendingNotifications = 0
     @State private var entries = Diagnostics.entries
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var buildInfo: (version: String, build: String, display: String, text: String) {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = info?["CFBundleVersion"] as? String ?? "?"
+        let d = "\(String(describing: typeSize))・\(reduceMotion ? "動きを減らす" : "通常の動き")"
+        let mode = BetaSettings.isEnabled ? "ベータ" : "通常"
+        return (v, b, d, "My Time \(v) (\(b))・\(mode)・iOS \(UIDevice.current.systemVersion)・\(d)")
+    }
 
     var body: some View {
         let c = Diagnostics.counts
         List {
+            // 録画・不具合の報告と、どの版の結果かを照らし合わせるための情報（個人の情報は含まない）
+            Section {
+                LabeledContent("バージョン", value: buildInfo.version)
+                LabeledContent("ビルド", value: buildInfo.build)
+                LabeledContent("表示の形", value: BetaSettings.isEnabled ? "ベータ" : "通常")
+                LabeledContent("iOS", value: UIDevice.current.systemVersion)
+                LabeledContent("文字の大きさ・動き", value: buildInfo.display)
+                Button("この情報をコピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = buildInfo.text }
+            } header: { Text("このビルド") }
+
             Section {
                 permission("通知", ok: notifyStatus == .authorized || notifyStatus == .provisional, detail: statusText(notifyStatus))
                 permission("アラーム（時計と同じ）", ok: AlarmService.stateText == "許可済み", detail: AlarmService.stateText)

@@ -150,6 +150,15 @@ struct BelongingsView: View {
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                         .transition(.opacity)
+                        // なぞるのが難しいとき・縦のスクロールとぶつかるときのための、押すだけのボタン
+                        Button("すべて確認（\(left)個）", systemImage: "checkmark.circle") {
+                            if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
+                                _ = model.completeBelongings(context)
+                                feedback += 1; celebrate += 1
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                     } else if left == 0 {
                         HStack {
                             Label("すべてそろいました", systemImage: "checkmark.seal.fill").foregroundStyle(.green)

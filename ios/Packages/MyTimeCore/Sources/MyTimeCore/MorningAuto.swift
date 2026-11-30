@@ -111,7 +111,7 @@ public enum MorningAuto {
             $0.event.calendarId != MTCalendar.mioId && overlaps($0.start, $0.end)
         }
         let taskConflict = tasks.contains {
-            guard "task:\($0.id)" != anchor.id, $0.specType != .morning, !$0.isDone, !$0.isArchived,
+            guard "task:\($0.id)" != anchor.id, $0.specType != .morning, !$0.isDone, !$0.isArchived, !$0.isCancelled,
                   $0.calendarId != MTCalendar.mioId, let s = $0.plannedStart, let e = $0.plannedEnd else { return false }
             return overlaps(s, e)
         }
@@ -229,11 +229,23 @@ public extension Repository {
 }
 
 public struct WakeAlarm: Equatable, Hashable, Sendable {
+    /// 予約用のキー（時刻を含む。再計算で変わる）
     public var key: String
     public var at: EpochMs
     public var label: String
     public var day: EpochMs
     public var first: Bool
+    /// 基準の予定・タスクの回（手動の補正を結び付ける）
+    public var anchorID: String = ""
+    /// 自動で計算した時刻（手動で補正しても残す）
+    public var autoAt: EpochMs? = nil
+    /// 手動で補正した回か
+    public var adjusted = false
+    /// 補正を結び付ける、再計算しても変わらない識別子（基準の回＋対象日＋役割）
+    public var stableKey: String { "\(anchorID)#\(day)#\(first ? "first" : "wake")" }
+    public init(key: String, at: EpochMs, label: String, day: EpochMs, first: Bool, anchorID: String = "", autoAt: EpochMs? = nil) {
+        self.key = key; self.at = at; self.label = label; self.day = day; self.first = first; self.anchorID = anchorID; self.autoAt = autoAt ?? at
+    }
 }
 
 public extension MorningAuto {
@@ -253,8 +265,8 @@ public extension MorningAuto {
             let day = time.startOfDay(plan.anchor.start)
             let early = plan.start - EpochMs(lead) * MINUTE
             var result: [WakeAlarm] = []
-            if early > now, early < plan.start { result.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: day, first: true)) }
-            if plan.start > now { result.append(WakeAlarm(key: "wake2@\(plan.start)", at: plan.start, label: "起床", day: day, first: false)) }
+            if early > now, early < plan.start { result.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: day, first: true, anchorID: plan.anchor.id)) }
+            if plan.start > now { result.append(WakeAlarm(key: "wake2@\(plan.start)", at: plan.start, label: "起床", day: day, first: false, anchorID: plan.anchor.id)) }
             return result
         }
     }

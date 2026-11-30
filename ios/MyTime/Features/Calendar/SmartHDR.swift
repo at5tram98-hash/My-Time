@@ -1,42 +1,108 @@
 import SwiftUI
 import MyTimeCore
 
-/// Smart HDR：カレンダーの「今日」の上に出す、いまの1日のようす。
-/// - 1段目：次にやること・予定・実行中のタスク（開始・完了のボタン。右へなぞっても操作できる）
-/// - 2段目：今日の残りの帯グラフ（予定は塗り、タスクは枠、チェックポイントは◆、いまは脈打つ線）
-/// - 持ち物の確認がまだなら、縦に少し伸びて目立つ（品名と「確認する」）
-/// - 下の小さな札：タスクの進み・次のチェックポイント・朝の終わる見込み
-/// 下へスクロールすると1段目だけに畳まれ、上へ戻すと開く
+/// Smart HDR：カレンダーの「今日」の上に出す、いまの1件。
+/// 一度に2つの情報を並べない（騒がしくしない）。次にやること・持ち物・チェックポイント・今日のタスクを
+/// 同じ枠で1件ずつ、約5秒ごとに入れ替える（前の1件を消してから次を出す。旧と新を重ねて読ませない）。
+/// - 実行中のタスク・朝の準備があれば、それだけを止めて出す（操作している対象を入れ替えない）
+/// - 候補が1件なら静止。0件のときは「この後の予定はありません」1つ
+/// - VoiceOver・バックグラウンドでは入れ替えない。点を押すと次へ。「今日の流れ」で帯グラフを開ける
+/// 高さは全候補のいちばん高いものにそろえ、下の時刻軸が入れ替えのたびに上下しないようにする
 struct SmartHDR: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     var now: EpochMs
-    /// 畳んだ形（スクロール中）
+    /// 畳んだ形（スクロール中）。今日の流れは閉じる
     var folded: Bool
+    /// いま見せている候補（番号ではなく ID。1秒ごとの更新で最初に戻らない）
+    @State private var shownID: String?
+    /// 今日の流れ（帯グラフ）を開いているか
+    @AppStorage("smart.showFlow") private var showFlow = false
 
     var body: some View {
-        let d0 = model.time.startOfDay(now)
-        let events = model.myEvents(from: d0, to: model.time.addDays(d0, 2))
-        let next = nextAction(events: events, tasks: model.tasks, now: now, time: model.time)
-        let bring = belongingsLeft()
-        let key: String = next.kind == .free ? "free" : (next.taskId ?? next.eventId ?? next.title)
-        VStack(alignment: .leading, spacing: 12) {
-            NowCard(next: next, now: now, occurrences: events, compact: true)
-                .id(key)
-                .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity)))
-            if !folded { details(now: now, bring: bring) }
+        let slots = candidates()
+        let ids = slots.map(\.id)
+        let current = slots.first { $0.id == shownID } ?? slots.first
+        let fixed = slots.first?.pinned == true
+        VStack(alignment: .leading, spacing: 10) {
+            ZStack(alignment: .topLeading) {
+                ForEach(slots) { slot in
+                    let on = slot.id == current?.id
+                    slotView(slot)
+                        // 前の1件はすぐ消え、次の1件は少し遅れて下からすっと出る（重ねて読ませない）
+                        .opacity(on ? 1 : 0)
+                        .offset(y: on || reduceMotion ? 0 : 6)
+                        .animation(reduceMotion ? .easeInOut(duration: 0.15) : on ? .easeOut(duration: 0.2).delay(0.1) : .easeIn(duration: 0.1), value: current?.id)
+                        .allowsHitTesting(on)
+                        .accessibilityHidden(!on)
+                }
+            }
+            if slots.count > 1 || !folded {
+                footer(slots: slots, current: current?.id, fixed: fixed)
+            }
+            if showFlow && !folded {
+                DayRibbon(now: now)
+                    .transition(.blurReplace.combined(with: .scale(0.96, anchor: .top)))
+            }
         }
         .padding(14)
-        .background { cardBackground(glow: bring != nil && !folded) }
+        .background { cardBackground(glow: current?.kind == .bring) }
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86), value: folded)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: key)
-        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8), value: bring?.left)
+        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.86), value: showFlow)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Smart HDR")
+        // 自動の入れ替え：候補・止める条件が変わったときだけ数え直す（1秒ごとの再描画では数え直さない）
+        .task(id: "\(ids.joined(separator: "|"))#\(fixed)#\(scenePhase == .active)") {
+            guard !fixed, ids.count > 1, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, !UIAccessibility.isVoiceOverRunning else { continue }
+                advance(ids)
+            }
+        }
     }
 
-    /// 面（持ち物がまだのときは、縁がゆっくり光る）
+    private func advance(_ ids: [String]) {
+        guard ids.count > 1 else { return }
+        let i = shownID.flatMap { ids.firstIndex(of: $0) } ?? 0
+        shownID = ids[(i + 1) % ids.count]
+    }
+
+    /// 点（何件あって、いま何件目か）と「今日の流れ」
+    private func footer(slots: [Slot], current: String?, fixed: Bool) -> some View {
+        HStack(spacing: 6) {
+            if slots.count > 1 {
+                Button { withAnimation { advance(slots.map(\.id)) } } label: {
+                    HStack(spacing: 5) {
+                        ForEach(slots) { s in
+                            Capsule().fill(s.id == current ? Color.primary.opacity(0.7) : Color.secondary.opacity(0.3))
+                                .frame(width: s.id == current ? 14 : 5, height: 5)
+                        }
+                    }
+                    .frame(minHeight: 28).contentShape(Rectangle())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: current)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(slots.count)件中 \((slots.firstIndex { $0.id == current } ?? 0) + 1)件目")
+                .accessibilityHint("押すと次の1件を出します")
+                .accessibilityAdjustableAction { _ in advance(slots.map(\.id)) }
+            }
+            Spacer(minLength: 0)
+            if !folded {
+                Button { showFlow.toggle() } label: {
+                    Label("今日の流れ", systemImage: showFlow ? "chevron.up" : "chart.bar.xaxis")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(minHeight: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showFlow ? "今日の流れを閉じる" : "今日の流れを開く")
+            }
+        }
+    }
+
+    /// 面（持ち物を出しているときは、縁がゆっくり光る）
     private func cardBackground(glow: Bool) -> some View {
         RoundedRectangle(cornerRadius: 24, style: .continuous)
             .fill(Color(.secondarySystemBackground))
@@ -49,120 +115,114 @@ struct SmartHDR: View {
             }
     }
 
-    /// 開いているときの中身（帯グラフ・持ち物・札）。式を分けて、型の確認を軽くする
-    @ViewBuilder
-    private func details(now: EpochMs, bring: Bring?) -> some View {
-                DayRibbon(now: now)
-                    .transition(.blurReplace.combined(with: .scale(0.96, anchor: .top)))
-                if let bring {
-                    belongingsBlock(bring)
-                        .transition(.blurReplace.combined(with: .move(edge: .top)))
-                }
-                chips(now: now)
-                    .transition(.blurReplace)
+    // MARK: 候補
+
+    struct Slot: Identifiable {
+        enum Kind { case now, bring, checkpoint, tasks, morning }
+        var id: String
+        var kind: Kind
+        /// 止めて出す（実行中のもの）
+        var pinned = false
+        var next: NextAction?
+        var title = ""
+        var detail = ""
+        var count = 0
+        var total = 0
+        var at: EpochMs?
+        var cp: Checkpoint?
     }
 
-    // MARK: 持ち物
-
-    private struct Bring: Equatable { var left: Int; var names: [String]; var title: String }
-
-    /// 今日（出発がまだのもの）の持ち物で、確認がまだの物
-    private func belongingsLeft() -> Bring? {
+    /// 出す候補（同じ日・同じ表示対象で判定。済み・取り消し・削除は入れない）
+    private func candidates() -> [Slot] {
+        let d0 = model.time.startOfDay(now)
+        let events = model.myEvents(from: d0, to: model.time.addDays(d0, 2))
+        let next = nextAction(events: events, tasks: model.tasks.filter { !$0.isCancelled }, now: now, time: model.time)
+        // 朝の準備の最中：それだけを止めて出す
+        if let run = model.morning.active {
+            let f = model.morning.forecast(run: run, now: now)
+            return [Slot(id: "morning:\(run.id)", kind: .morning, pinned: true, title: run.current?.name ?? "朝の準備",
+                         detail: "朝 \(min(run.index + 1, run.steps.count))/\(run.steps.count)" + (f.estimatedFinishAt.map { "・\(model.hm($0))ごろ終了見込み" } ?? ""))]
+        }
+        let nowKey = next.kind == .free ? "free" : (next.taskId ?? next.eventId ?? next.title)
+        var out = [Slot(id: "now:\(nowKey)", kind: .now, pinned: next.kind == .continue, next: next)]
+        // 実行中のタスク：入れ替えない
+        if next.kind == .continue { return out }
         let ctx = model.belongingsContext(for: now)
-        let items = model.belongingsItems(for: ctx)
-        let left = items.filter { !$0.done }
-        guard !left.isEmpty else { return nil }
-        return Bring(left: left.count, names: left.prefix(4).map(\.name), title: ctx.title)
+        let left = model.belongingsItems(for: ctx).filter { !$0.done }
+        if !left.isEmpty {
+            out.append(Slot(id: "bring:\(ctx.id)", kind: .bring, title: ctx.title,
+                            detail: left.prefix(3).map(\.name).joined(separator: "・") + (left.count > 3 ? " ほか\(left.count - 3)" : ""),
+                            count: left.count))
+        }
+        if let cp = model.checkpoints(on: d0).filter({ $0.at > now }).min(by: { $0.at < $1.at }) {
+            out.append(Slot(id: "cp:\(cp.id)", kind: .checkpoint, title: cp.title.isEmpty ? "チェックポイント" : cp.title, at: cp.at, cp: cp))
+        }
+        let tasks = tasksForDay(model.tasks, day: d0, time: model.time).filter { !$0.isCancelled }
+        if !tasks.isEmpty {
+            // 次にやること（同じタスク）と重ねて出さないよう、残りが2件以上か、全部済んだときだけ
+            let done = tasks.filter(\.isDone).count
+            if tasks.count - done != 1 || next.taskId == nil {
+                out.append(Slot(id: "tasks:\(d0)", kind: .tasks, count: done, total: tasks.count))
+            }
+        }
+        return out
     }
 
-    private func belongingsBlock(_ b: Bring) -> some View {
-        Button { router.openTasks(.belongings) } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: "bag.fill").font(.headline).foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.brown.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .modifier(BagNudge(on: !reduceMotion))
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("持ち物の確認がまだ").font(.caption.weight(.bold)).foregroundStyle(.brown)
-                        Text("\(b.title)・あと\(b.left)個").font(.subheadline.weight(.semibold)).lineLimit(1)
-                            .contentTransition(.numericText())
-                    }
-                    Spacer(minLength: 0)
-                    Text("確認する").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 12).frame(height: 32)
-                        .background(Capsule().fill(Color.brown.gradient))
-                        // 光がすっと横切る（目に留まるように）
-                        .modifier(Shimmer(on: !reduceMotion))
-                }
-                // 品名の札（4つまで）
-                HStack(spacing: 6) {
-                    ForEach(Array(b.names.enumerated()), id: \.offset) { i, n in
-                        Text(n).font(.caption.weight(.medium)).lineLimit(1)
-                            .padding(.horizontal, 9).frame(height: 24)
-                            .background(Capsule().fill(Color.brown.opacity(0.14)))
-                            .appearIn(delay: 0.05 * Double(i), rise: 4)
-                    }
-                    if b.left > b.names.count {
-                        Text("ほか\(b.left - b.names.count)").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+    @ViewBuilder
+    private func slotView(_ slot: Slot) -> some View {
+        switch slot.kind {
+        case .now:
+            if let next = slot.next {
+                NowCard(next: next, now: now, occurrences: model.myEvents(from: model.time.startOfDay(now), to: model.time.addDays(model.time.startOfDay(now), 2)), compact: true)
             }
-            .padding(12)
-            .background(Color.brown.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        case .morning:
+            row(symbol: "sunrise.fill", tint: .orange, caption: "朝の準備中", title: slot.title, detail: slot.detail, action: "続ける") {
+                router.openTasks(.morningRun)
+            }
+        case .bring:
+            row(symbol: "bag.fill", tint: .brown, caption: "持ち物の確認がまだ・あと\(slot.count)個", title: slot.title, detail: slot.detail, action: "確認する", shimmer: true) {
+                router.openTasks(.belongings)
+            }
+        case .checkpoint:
+            row(symbol: "diamond.fill", tint: .orange, caption: "次のチェックポイント", title: slot.title,
+                detail: slot.at.map { "\(model.hm($0))" } ?? "", action: "開く") {
+                if let cp = slot.cp { router.open(.checkpoint(cp)) }
+            }
+        case .tasks:
+            let all = slot.count == slot.total
+            row(symbol: all ? "checkmark.circle.fill" : "checklist", tint: all ? .green : .blue, caption: "今日のタスク",
+                title: all ? "すべて済みました" : "\(slot.total - slot.count)件のこり", detail: "\(slot.count)/\(slot.total) 済み", action: "一覧") {
+                router.openTaskFilter("今日")
+            }
+        }
+    }
+
+    /// 1件の形（印・小見出し・名前・補足・ボタン）。同じ対象の情報だけを1組にする
+    private func row(symbol: String, tint: Color, caption: String, title: String, detail: String, action: String,
+                     shimmer: Bool = false, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(caption).font(.caption.weight(.bold)).foregroundStyle(tint).lineLimit(1)
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                    if !detail.isEmpty {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 0)
+                Text(action).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(Capsule().fill(tint.gradient))
+                    .modifier(Shimmer(on: shimmer && !reduceMotion))
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel("持ち物の確認がまだ \(b.left)個。押すと持ち物センターを開きます")
-    }
-
-    // MARK: 下の札
-
-    @ViewBuilder
-    private func chips(now: EpochMs) -> some View {
-        let d0 = model.time.startOfDay(now)
-        let tasks = tasksForDay(model.tasks, day: d0, time: model.time)
-        let done = tasks.filter(\.isDone).count
-        let cp = model.checkpoints(on: d0).filter { $0.at > now }.min { $0.at < $1.at }
-        let run = model.morning.active
-        if !tasks.isEmpty || cp != nil || run != nil {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if !tasks.isEmpty {
-                        chip(tint: done == tasks.count ? .green : .blue, index: 0) {
-                            MiniRing(value: Double(done) / Double(max(1, tasks.count)), tint: done == tasks.count ? .green : .blue)
-                            Text("タスク \(done)/\(tasks.count)").monospacedDigit().contentTransition(.numericText())
-                        } action: { router.openTaskFilter("今日") }
-                    }
-                    if let cp {
-                        chip(tint: .orange, index: 1) {
-                            Image(systemName: "diamond.fill").font(.system(size: 9))
-                            Text("\(model.hm(cp.at)) \(cp.title.isEmpty ? "チェックポイント" : cp.title)").lineLimit(1).monospacedDigit()
-                        } action: { router.open(.checkpoint(cp)) }
-                    }
-                    if let run {
-                        let f = model.morning.forecast(run: run, now: now)
-                        chip(tint: .orange, index: 2) {
-                            Image(systemName: "sunrise.fill")
-                            Text("朝 \(min(run.index + 1, run.steps.count))/\(run.steps.count)" + (f.estimatedFinishAt.map { "・\(model.hm($0))終了" } ?? "")).monospacedDigit()
-                        } action: { router.openTasks(.morningRun) }
-                    }
-                }
-            }
-        }
-    }
-
-    private func chip<C: View>(tint: Color, index: Int, @ViewBuilder content: () -> C, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) { content() }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 10).frame(height: 28)
-                .background(Capsule().fill(tint.opacity(0.12)))
-        }
-        .buttonStyle(PressableStyle())
-        // 札は左から順に出る
-        .appearIn(delay: 0.06 * Double(index), rise: 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("押すと\(action == "一覧" ? "今日のタスク" : title)を開きます")
     }
 }
 

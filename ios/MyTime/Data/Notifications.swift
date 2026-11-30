@@ -22,7 +22,7 @@ enum NotificationScheduler {
 
     /// アラームを付けたタスクの鳴らす時刻（実行は開始、確認は確認の時刻）
     static func alarmTime(_ t: MTTask) -> EpochMs? {
-        guard !t.isDone, t.status == .notStarted, t.extra?["alarm"]?.boolValue == true else { return nil }
+        guard !t.isDone, !t.isCancelled, !t.isArchived, t.status == .notStarted, t.extra?["alarm"]?.boolValue == true else { return nil }
         return t.kind == .check ? t.checkAt : t.plannedStart
     }
 
@@ -91,7 +91,7 @@ enum NotificationScheduler {
                             body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。" : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
                             at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです"))
         }
-        for t in tasks where !t.isDone {
+        for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
             if t.kind == .check, let c = t.checkAt {
                 out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes, at: c, subtitle: "確認の時刻です"))
             }
@@ -99,7 +99,8 @@ enum NotificationScheduler {
                 out.append(Plan(id: "due:\(t.id)", title: t.title, body: "締切 \(time.dayLabel(d)) \(time.hm(d))", at: d - 3 * HOUR, subtitle: "締切まであと3時間"))
             }
         }
-        return out.filter { $0.at > now }.sorted { $0.at < $1.at }.prefix(limit).map { $0 }
+        // ここでは切り捨てない（上限は、設定で外す・優先順に並べたあとの1回だけ）
+        return out.filter { $0.at > now }.sorted { $0.at < $1.at }
     }
 
     static func requestAuthorization() async -> Bool {
@@ -166,8 +167,12 @@ enum NotificationScheduler {
             }
         }
         // 自動の起床：本物のアラームで予約できなかったときだけ、通知で代わりに知らせる
-        for w in model.autoWakeAlarms where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at < now + 7 * DAY {
-            all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? "\((BetaSettings.isEnabled ? SmartWakeSettings.read().leadMinutes : nil) ?? max(0, MorningAuto.firstAlarmLead))分後が起きる時刻です" : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
+        let wakes = model.autoWakeAlarms
+        for w in wakes where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at < now + 7 * DAY {
+            // 1つ目の案内は、実際に鳴らす起床の時刻との差で（補正したときも合う）
+            let wake = wakes.first { !$0.first && $0.day == w.day && $0.anchorID == w.anchorID }
+            let firstBody = wake.map { "\(model.hm($0.at))が起きる時刻です（あと\(max(0, Int(($0.at - w.at) / MINUTE)))分）" } ?? "もうすぐ起きる時刻です"
+            all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? firstBody : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
         }
         // 今日・明日の朝（計画のある日）について
         for offset in 0...1 {
@@ -208,8 +213,8 @@ enum NotificationScheduler {
         // iOS が一度に予約できる通知は64件まで。起床・アラーム → チェックポイント → 予定の順で、近いものから
         func rank(_ p: Plan) -> Int { p.alarm ? 0 : p.id.hasPrefix("cp:") ? 1 : p.id.hasPrefix("quiz:") ? 2 : 3 }
         chosen.sort { (rank($0), $0.at) < (rank($1), $1.at) }
-        let dropped = max(0, chosen.count - 60)
-        chosen = Array(chosen.prefix(60))
+        let dropped = max(0, chosen.count - limit)
+        chosen = Array(chosen.prefix(limit))
         var okCount = 0, failCount = 0
         for p in chosen {
             let content = UNMutableNotificationContent()
@@ -227,6 +232,6 @@ enum NotificationScheduler {
         }
         Diagnostics.setCount("notifications", okCount)
         Diagnostics.setCount("notificationsDropped", dropped)
-        if failCount == 0 { Diagnostics.record("notification", ok: true, "通知 \(okCount)件を予約" + (dropped > 0 ? "（上限のため \(dropped)件は後で予約）" : "")) }
+        if failCount == 0 { Diagnostics.record("notification", ok: true, "通知 \(okCount)件を予約" + (dropped > 0 ? "（iOS の上限のため遠い \(dropped)件はまだ予約していません。アプリを開くたびに近いものから予約し直します）" : "")) }
     }
 }

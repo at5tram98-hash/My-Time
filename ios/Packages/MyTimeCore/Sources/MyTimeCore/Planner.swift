@@ -97,7 +97,9 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
     let upTask = tasks.filter { $0.kind == .do && $0.status == .notStarted && ($0.plannedStart ?? 0) > now && ($0.plannedStart ?? .max) < dayEnd }.min { ($0.plannedStart!, $0.id) < ($1.plannedStart!, $1.id) }
     var cands: [NextAction] = []
     if let upTask { cands.append(NextAction(kind: .start, title: upTask.title, detail: "\(time.hm(upTask.plannedStart!))から", taskId: upTask.id, at: upTask.plannedStart)) }
-    if let ev { cands.append(NextAction(kind: .event, title: ev.title, detail: "\(time.hm(ev.start))から", eventId: ev.id, at: ev.start)) }
+    // 3時間より先でも、今日この後に予定があれば「空いています」にしない（その予定を次として出す）
+    let laterEv = ev ?? events.filter { !$0.event.allDay && $0.start > now && $0.start < dayEnd }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+    if let ev = laterEv { cands.append(NextAction(kind: .event, title: ev.title, detail: "\(time.hm(ev.start))から", eventId: ev.id, at: ev.start)) }
     let firstCandidate = cands.min { (a: NextAction, b: NextAction) -> Bool in
         let leftTime: EpochMs = a.at ?? 0
         let rightTime: EpochMs = b.at ?? 0

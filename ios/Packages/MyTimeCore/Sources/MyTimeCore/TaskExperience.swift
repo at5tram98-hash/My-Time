@@ -54,7 +54,7 @@ public struct TaskStartReminder: Equatable, Sendable, Identifiable {
 /// At most one advance/start notice and one missing-start notice per planned occurrence.
 /// Stable IDs and absolute dates prevent foreground refreshes from creating a repeating nag.
 public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int) -> [TaskStartReminder] {
-    tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && $0.extra?["alarm"]?.boolValue != true }
+    tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled && $0.extra?["alarm"]?.boolValue != true }
         .flatMap { task -> [TaskStartReminder] in
             guard let start = task.plannedStart else { return [] }
             let lead = max(0, min(60, task.notifyMinutesBefore ?? leadMinutes))

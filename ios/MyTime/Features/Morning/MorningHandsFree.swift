@@ -6,7 +6,7 @@ import MyTimeCore
 /// 朝の準備を、画面にさわらずに進める（手がぬれている・ふさがっているとき）
 /// - 振る：次の工程へ
 /// - 画面を下にして伏せる：次の工程へ（もう一度起こすまでは1回だけ）
-/// - 工程が変わったら名前を読み上げる（イヤホンでも聞ける）
+/// - 工程が変わったら名前を読み上げる（音声案内がオンで、イヤホンがつながっているときだけ）
 /// どれも「朝をカスタマイズ」でオン・オフできる
 struct MorningHandsFree: ViewModifier {
     var enabled: Bool
@@ -17,6 +17,7 @@ struct MorningHandsFree: ViewModifier {
     @AppStorage(Prefs.morningShake) private var shake = true
     @AppStorage(Prefs.morningFlip) private var flip = true
     @AppStorage(Prefs.morningSpeak) private var speak = false
+    @Environment(AudioCenter.self) private var audio
     @State private var motion = FaceDownWatcher()
     @State private var hint = true
 
@@ -32,11 +33,11 @@ struct MorningHandsFree: ViewModifier {
             .onDisappear { motion.stop() }
             .onChange(of: flip) { _, on in if on && enabled { motion.start { onNext() } } else { motion.stop() } }
             .onChange(of: stepIndex) { _, _ in
-                if enabled && speak, let stepName { Speaker.shared.say(stepName) }
+                if enabled && speak, let stepName { audio.speakNow(stepName) }
             }
             // 終わったら、ひとこと
             .onChange(of: enabled) { was, now in
-                if was && !now && speak { Speaker.shared.say("朝の準備が終わりました。いってらっしゃい") }
+                if was && !now && speak { audio.speakNow("朝の準備が終わりました。いってらっしゃい") }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if enabled && hint && (shake || flip) {
@@ -85,18 +86,4 @@ final class FaceDownWatcher {
     }
 
     func stop() { manager.stopDeviceMotionUpdates(); since = nil; armed = false }
-}
-
-/// 工程の名前などを日本語で読み上げる
-@MainActor
-final class Speaker {
-    static let shared = Speaker()
-    private let synth = AVSpeechSynthesizer()
-    func say(_ text: String) {
-        let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
-        u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
-        synth.stopSpeaking(at: .immediate)
-        synth.speak(u)
-    }
 }

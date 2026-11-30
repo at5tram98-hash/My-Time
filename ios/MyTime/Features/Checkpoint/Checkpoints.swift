@@ -207,9 +207,14 @@ struct CheckpointSheet: View {
             Section {
                 HStack(spacing: 12) {
                     RoundedRectangle(cornerRadius: 2).fill(Color.orange).frame(width: 4, height: 28)
-                    TextField("例：バスに乗る", text: $checkpoint.title).font(.title3.weight(.medium)).focused($focused)
+                    TextField("名前（任意）例：バスに乗る", text: $checkpoint.title).font(.title3.weight(.medium)).focused($focused)
                 }
                 DatePicker("時刻", selection: Binding(get: { model.time.date(checkpoint.at) }, set: { checkpoint.at = model.time.ms($0) }))
+            } footer: {
+                // 予定・タスクと違って名前は無くても追加できる（時刻だけの印になる）ことを、追加の前に
+                Text(checkpoint.title.trimmingCharacters(in: .whitespaces).isEmpty
+                     ? "名前は任意です。空のままなら「\(model.hm(checkpoint.at)) チェックポイント」として時刻だけの印になります。"
+                     : "「\(model.hm(checkpoint.at)) \(checkpoint.title)」として追加します。")
             }
             Section {
                 Toggle(isOn: Binding(get: { checkpoint.alarm }, set: { v in

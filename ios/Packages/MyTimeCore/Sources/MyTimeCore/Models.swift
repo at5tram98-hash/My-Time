@@ -316,6 +316,8 @@ public struct MTTask: Record {
 
     public var specType: SpecTypeId? { SpecTypeId(rawValue: extra?["spec"]?["type"]?.stringValue ?? "") ?? (special == "assignment" ? .assignment : special == "testPrep" ? .exam : nil) }
     public var isDone: Bool { status == .done || checked }
+    /// 取り消した（中止した）タスク。記録は残すが、配置・通知・音声案内の対象にしない
+    public var isCancelled: Bool { extra?["cancelled"]?.boolValue == true }
     public var isArchived: Bool { extra?["archivedAt"]?.intValue != nil }
     /// 日付だけ決めたタスク（時刻なし）。その日の0時
     public var onDay: EpochMs? { plannedStart == nil && kind == .do ? extra?["onDay"]?.intValue : nil }

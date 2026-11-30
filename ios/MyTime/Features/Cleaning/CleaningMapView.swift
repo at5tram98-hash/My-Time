@@ -158,10 +158,22 @@ extension CleaningFloorPlan {
     /// 選んだ部屋の4つの辺の真ん中に、入口を決めるボタン（今の入口は塗り）
     fileprivate func doorButtons(_ room: CleaningRoomPlacement, unit: CGFloat) -> some View {
         let r = room.rect
+        // 大きさを変えている最中も、枠と同じ寸法に入口ボタンを合わせる（つまみ・枠と同じ仮の大きさ）
+        let extra = resizeOffsets[room.areaID] ?? .zero
+        let ew = extra.width / unit, eh = extra.height / unit
         let pts: [(CleaningDoorEdge, CGFloat, CGFloat)] = [
-            (.top, CGFloat(r.x + r.width / 2), CGFloat(r.y)), (.bottom, CGFloat(r.x + r.width / 2), CGFloat(r.maxY)),
-            (.leading, CGFloat(r.x), CGFloat(r.y + r.height / 2)), (.trailing, CGFloat(r.maxX), CGFloat(r.y + r.height / 2)),
+            (.top, CGFloat(r.x + r.width / 2) + ew / 2, CGFloat(r.y)), (.bottom, CGFloat(r.x + r.width / 2) + ew / 2, CGFloat(r.maxY) + eh),
+            (.leading, CGFloat(r.x), CGFloat(r.y + r.height / 2) + eh / 2), (.trailing, CGFloat(r.maxX) + ew, CGFloat(r.y + r.height / 2) + eh / 2),
         ]
+        // 間取りの外周にある辺は、ボタンを内側へ寄せて欠けないように
+        func inset(_ edge: CleaningDoorEdge) -> CGSize {
+            switch edge {
+            case .top: return r.y <= 0 ? CGSize(width: 0, height: 11) : .zero
+            case .leading: return r.x <= 0 ? CGSize(width: 11, height: 0) : .zero
+            case .bottom: return CGFloat(r.maxY) + eh >= CGFloat(layout.height) ? CGSize(width: 0, height: -11) : .zero
+            case .trailing: return CGFloat(r.maxX) + ew >= CGFloat(layout.width) ? CGSize(width: -11, height: 0) : .zero
+            }
+        }
         return ForEach(pts, id: \.0) { edge, px, py in
             let on = room.door == edge
             Button { onDoor?(room.areaID, edge) } label: {
@@ -176,7 +188,7 @@ extension CleaningFloorPlan {
             }
             .buttonStyle(.plain)
             .popIn(delay: 0.02)
-            .offset(x: px * unit - 11, y: py * unit - 11)
+            .offset(x: px * unit - 11 + inset(edge).width, y: py * unit - 11 + inset(edge).height)
             .accessibilityLabel("入口を\(edge.label)に")
             .zIndex(3)
         }
@@ -387,8 +399,16 @@ struct CleaningLayoutEditor: View {
             // 数値での細かい調整（ふだんは閉じておく）
             Section {
                 DisclosureGroup("数値で細かく調整", isExpanded: $fine) {
-                    Stepper("間取りの横 \(Int(layout.width))", value: $layout.width, in: 4...40, step: 1)
-                    Stepper("間取りの縦 \(Int(layout.height))", value: $layout.height, in: 4...80, step: 1)
+                    // 何の値か・単位（マス目の数）を、地図が画面の外でも分かるように
+                    Text("間取り全体（単位：マス）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Stepper("横 \(Int(layout.width))マス", value: $layout.width, in: 4...40, step: 1)
+                    Stepper("縦 \(Int(layout.height))マス", value: $layout.height, in: 4...80, step: 1)
+                    if let selected {
+                        Text("\(selected == "corridor" ? "廊下" : model.cleaning.areas.first { $0.id == selected }?.name ?? "部屋")の位置と大きさ（単位：マス）")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    } else {
+                        Text("部屋を選ぶと、その部屋の位置と大きさを調整できます").font(.caption).foregroundStyle(.secondary)
+                    }
                     if selected == "corridor" { rectangleFields($layout.corridor) }
                     ForEach($layout.rooms) { $room in
                         if room.areaID == selected { rectangleFields($room.rect) }
@@ -415,10 +435,10 @@ struct CleaningLayoutEditor: View {
         .sensoryFeedback(.impact(weight: .light), trigger: history.count)
     }
     @ViewBuilder private func rectangleFields(_ rect: Binding<CleaningMapRect>) -> some View {
-        Stepper("左から \(Int(rect.wrappedValue.x))", value: rect.x, in: 0...40, step: 1)
-        Stepper("上から \(Int(rect.wrappedValue.y))", value: rect.y, in: 0...80, step: 1)
-        Stepper("幅 \(Int(rect.wrappedValue.width))", value: rect.width, in: 1...40, step: 1)
-        Stepper("高さ \(Int(rect.wrappedValue.height))", value: rect.height, in: 1...80, step: 1)
+        Stepper("左から \(Int(rect.wrappedValue.x))マス", value: rect.x, in: 0...40, step: 1)
+        Stepper("上から \(Int(rect.wrappedValue.y))マス", value: rect.y, in: 0...80, step: 1)
+        Stepper("幅 \(Int(rect.wrappedValue.width))マス", value: rect.width, in: 1...40, step: 1)
+        Stepper("高さ \(Int(rect.wrappedValue.height))マス", value: rect.height, in: 1...80, step: 1)
     }
     private func push() { history.append(layout); if history.count > 30 { history.removeFirst() } }
     private func undo() { guard let last = history.popLast() else { return }; withAnimation(.snappy) { layout = last } }

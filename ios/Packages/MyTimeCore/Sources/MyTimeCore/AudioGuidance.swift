@@ -198,7 +198,7 @@ public enum AudioGuidanceSchedule {
                        revision: event.updatedAt, timeZone: event.timeZone)
             }
         }
-        for task in tasks where !task.isArchived && !task.isDone && task.status == .notStarted && task.actualStart == nil {
+        for task in tasks where !task.isArchived && !task.isDone && !task.isCancelled && task.status == .notStarted && task.actualStart == nil {
             guard let start = task.kind == .check ? task.checkAt : task.plannedStart else { continue }
             let kind = category(task.specType, fallback: .task), target = "task:\(task.id)"
             append(targetID: target, category: kind, title: task.title, start: start,

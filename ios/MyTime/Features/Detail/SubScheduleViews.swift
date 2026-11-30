@@ -246,9 +246,10 @@ struct SubScheduleView: View {
                                 VStack(spacing: 6) {
                                     Image(systemName: "hand.tap").font(.title2)
                                     Text("空いた所を押すと15分で追加\n長押しして上下になぞると好きな長さ\n下のよく使う名前からも追加できます")
-                                        .font(.caption).multilineTextAlignment(.center)
+                                        .font(.footnote).multilineTextAlignment(.center)
                                 }
-                                .foregroundStyle(.tertiary)
+                                // 初めての操作に必要な案内なので、読める濃さにする
+                                .foregroundStyle(.secondary)
                                 .frame(width: laneW * 2)
                                 .offset(x: Self.gutter, y: min(120, CGFloat(total / SubSchedule.step) * unit / 2 - 40))
                                 .allowsHitTesting(false)

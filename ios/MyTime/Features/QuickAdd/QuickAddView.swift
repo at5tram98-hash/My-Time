@@ -153,7 +153,9 @@ struct QuickAddView: View {
     }
 
     private func apply(_ p: Proposal) {
-        if model.perform("変更しました", { try model.repo.applyProposal(p) }) { dismiss() }
+        // 変更案の全部を1つの操作として、振って元に戻せるようにする（ほかの操作は戻さない）
+        var u = ProposalUndo()
+        if model.perform("変更案を適用しました", undo: { try model.repo.undoProposal(u) }, { u = try model.repo.applyProposal(p) }) { dismiss() }
     }
 
     private func open(_ h: SearchHit) {

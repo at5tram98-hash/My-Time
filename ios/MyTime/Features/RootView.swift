@@ -152,6 +152,8 @@ final class Router {
     }
     /// カレンダーのその日・その時刻へ（タスクから「カレンダーで見る」）
     var calendarTimeRequest: EpochMs?
+    /// 清掃のタスクから開いたとき、そのタスク（場所を選んで始めたときに一緒に開始する。選ばずに戻ったら何も変えない）
+    var cleaningTaskID: String?
     func openCalendar(at t: EpochMs, model: AppModel) {
         closeAll()
         calendarDayRequest = model.time.startOfDay(t)
@@ -488,6 +490,7 @@ struct AlarmView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -497,9 +500,10 @@ struct AlarmView: View {
                 Image(systemName: "alarm.fill")
                     .font(.system(size: 72, weight: .semibold))
                     .foregroundStyle(.white)
-                    .scaleEffect(pulse ? 1.12 : 0.92)
-                    .rotationEffect(.degrees(pulse ? 8 : -8))
-                    .animation(.easeInOut(duration: 0.25).repeatForever(autoreverses: true), value: pulse)
+                    // 「動きを減らす」では揺らさない（静止したアイコンと文言で鳴っていることを伝える）
+                    .scaleEffect(pulse && !reduceMotion ? 1.12 : reduceMotion ? 1 : 0.92)
+                    .rotationEffect(.degrees(reduceMotion ? 0 : pulse ? 8 : -8))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25).repeatForever(autoreverses: true), value: pulse)
                 Text(Date(), format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                     .font(.system(size: 64, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
                 Text(task.displayTitle(beta: beta)).font(.title2.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal)
@@ -526,7 +530,8 @@ struct AlarmView: View {
                 .padding(.bottom, 40)
             }
         }
-        .onAppear { pulse = true }
+        .onAppear { pulse = !reduceMotion }
+        .onChange(of: reduceMotion) { _, r in pulse = !r }
         // 止めるまで2秒ごとに音と振動
         .task {
             while !Task.isCancelled {
