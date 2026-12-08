@@ -158,8 +158,8 @@ struct WeekTimeline: View {
                     .accessibilityLabel("\(model.time.dayLabel(d))を日の表示で開く")
                     // 長押しで、その日に新しい予定・タスク
                     .contextMenu {
-                        Button("この日に予定を追加", systemImage: "calendar.badge.plus") { router.open(.editor(EditorSeed(kind: .event, start: d + 9 * HOUR, end: d + 10 * HOUR))) }
-                        Button("この日にタスクを追加", systemImage: "checklist") { router.open(.editor(EditorSeed(kind: .task, start: d + 9 * HOUR, end: d + 10 * HOUR))) }
+                        Button("この日に予定を追加", systemImage: "calendar.badge.plus") { let st = model.defaultStart(on: d); router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) }
+                        Button("この日にタスクを追加", systemImage: "checklist") { let st = model.defaultStart(on: d); router.open(.editor(EditorSeed(kind: .task, start: st, end: st + HOUR))) }
                         Button("日の表示で開く", systemImage: "calendar.day.timeline.left") { onOpenDay(d) }
                     }
                 }

@@ -13,6 +13,9 @@ struct QuickAddView: View {
     @State private var proposal: Proposal?
     @State private var hits: [SearchHit] = []
     @FocusState private var focused: Bool
+    /// 最近読み取った文章（3つまで。この端末だけ）。もう一度使える
+    @AppStorage("quickAdd.recent") private var recentRaw = ""
+    private var recent: [String] { recentRaw.split(separator: "\n").map(String.init) }
 
     private let examples = ["明日は課題2つと買い物", "土曜日はGU 18:30〜22:00、時給1,300円", "金曜までにレポート 2時間ぐらい", "夕方に買い物", "来週のバイト", "今日の課題を移して"]
 
@@ -46,7 +49,16 @@ struct QuickAddView: View {
         }
     }
 
+    @ViewBuilder
     private var exampleSection: some View {
+        if !recent.isEmpty {
+            Section("最近の文章") {
+                ForEach(recent, id: \.self) { w in
+                    Button { text = w; read() } label: { Label(w, systemImage: "clock.arrow.circlepath").lineLimit(2) }
+                        .swipeActions { Button("消す", systemImage: "xmark", role: .destructive) { recentRaw = recent.filter { $0 != w }.joined(separator: "\n") } }
+                }
+            }
+        }
         Section("書き方の例") {
             ForEach(examples, id: \.self) { ex in
                 Button { text = ex; read() } label: { Label(ex, systemImage: "text.quote") }
@@ -111,6 +123,11 @@ struct QuickAddView: View {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         focused = false
+        // 改行を含まない1行にして、最近の文章に残す（例の文章は残さない）
+        if !examples.contains(t) {
+            let line = t.replacingOccurrences(of: "\n", with: " ")
+            recentRaw = ([line] + recent.filter { $0 != line }).prefix(3).joined(separator: "\n")
+        }
         let ctx = context()
         let r = parseInput(t, ctx: ctx)
         proposal = nil; hits = []

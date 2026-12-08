@@ -693,7 +693,7 @@ struct AgendaList: View {
                             if items.isEmpty {
                                 // 空の日：その日に予定を追加できる
                                 // 今日なら次のちょうどの時刻から、それ以外の日は9時から
-                                let st = model.time.isSameDay(d, now) ? min(model.time.addDays(d, 1) - HOUR, (now / HOUR + 1) * HOUR) : d + 9 * HOUR
+                                let st = model.defaultStart(on: d)
                                 Button { router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) } label: {
                                     HStack {
                                         Text("予定はありません").foregroundStyle(.tertiary)

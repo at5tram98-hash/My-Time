@@ -43,6 +43,14 @@ struct TaskDetailView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Button("編集") { router.open(.editor(EditorSeed(kind: .task, taskId: task.id))) }
                     }
+                    // 複製・共有（純正リマインダーの「…」と同じ置き場所）
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button("複製", systemImage: "plus.square.on.square") { duplicate(task) }
+                            ShareLink(item: shareText(task)) { Label("共有", systemImage: "square.and.arrow.up") }
+                        } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("その他の操作")
+                    }
                 }
                 .sensoryFeedback(.success, trigger: feedback)
                 .alert(task.kind == .check ? "この確認を削除しますか？" : "このタスクを削除しますか？", isPresented: $confirmDelete) {
@@ -180,6 +188,25 @@ struct TaskDetailView: View {
                         }
                     }
                 } footer: { Text("残りの長さはそのままに、開始と終了をずらします。") }
+            }
+
+            // 時間を決めたまだのタスク：遅れていなくても、すぐにずらせる
+            if !delay.delayed && !task.isDone && task.kind == .do, task.plannedStart != nil {
+                Section {
+                    Menu {
+                        Button("15分後へ", systemImage: "goforward.15") { shift(task, by: 15 * MINUTE, now: now) }
+                        Button("1時間後へ", systemImage: "clock.arrow.circlepath") { shift(task, by: HOUR, now: now) }
+                        Button("明日の同じ時刻へ", systemImage: "sunrise") { if let s = task.plannedStart { shift(task, toStart: model.time.addDays(s, 1)) } }
+                        Button("時間を外して未割当へ", systemImage: "tray") { unplan(task) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            RowIcon(symbol: "arrow.left.arrow.right", tint: .indigo)
+                            Text("時間をずらす").foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
             }
 
             if let st {
@@ -425,6 +452,31 @@ struct TaskDetailView: View {
         c.plannedEnd = ns + (e - s)
         let snap = task
         model.perform("\(model.hm(ns))に移しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.saveTask(c, isNew: false) }
+    }
+
+    /// 同じ名前・見積・メモ・カテゴリー・アイコンで、時刻のない新しいタスク（取り消せる）
+    private func duplicate(_ t: MTTask) {
+        var c = MTTask.make(title: t.title, kind: t.kind, now: model.now, id: model.repo.newId())
+        c.estimateMinutes = t.estimateMinutes; c.notes = t.notes; c.category = t.category; c.icon = t.icon; c.flagged = t.flagged
+        let id = c.id
+        if model.perform("「\(t.title)」を複製しました", undo: { try model.repo.deleteTask(id) }, { try model.repo.saveTask(c, isNew: true) }) {
+            router.replace(.task(id))
+        }
+    }
+
+    /// 共有する文：名前・日時・見積・締切・メモ
+    private func shareText(_ t: MTTask) -> String {
+        // 共有の文は、受け取った日に読んでも分かるよう日付で（「今日」は使わない）
+        var s = t.title
+        if let a = t.kind == .check ? t.checkAt : t.plannedStart {
+            s += "\n\(model.time.dayLabel(a)) \(model.hm(a))" + (t.plannedEnd.map { "〜\(model.hm($0))" } ?? "")
+        } else if let d = t.onDay { s += "\n\(model.time.dayLabel(d))" }
+        if let m = t.estimateMinutes { s += "\n見積 \(lateText(m))" }
+        if let d = t.deadline { s += "\n締切 \(model.time.dayLabel(d)) \(model.hm(d))" }
+        let subs = model.subtasks(of: t.id)
+        if !subs.isEmpty { s += "\n" + subs.map { ($0.done ? "☑︎ " : "☐ ") + $0.title }.joined(separator: "\n") }
+        if !t.notes.isEmpty { s += "\n\(t.notes)" }
+        return s
     }
 
     private func unplan(_ task: MTTask) {
@@ -821,6 +873,7 @@ struct InboxView: View {
 struct DayTasksView: View {
     var day: EpochMs
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
@@ -834,7 +887,14 @@ struct DayTasksView: View {
             }
             .navigationTitle(model.dayTitle(day))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
+                // この日にタスクを足す（今日なら次のちょうどの時刻、ほかの日は9時）
+                ToolbarItem(placement: .primaryAction) {
+                    Button { let st = model.defaultStart(on: day); router.open(.editor(EditorSeed(kind: .task, start: st, end: st + HOUR))) } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("この日にタスクを追加")
+                }
+            }
         }
         .presentationDetents([.medium, .large])
     }

@@ -456,7 +456,8 @@ struct SubScheduleView: View {
     private func quickAdd(_ name: String) {
         let last = items.filter { $0.lane == quickLane }.map(\.endMin).max() ?? 0
         let len = name == "休憩" ? 10 : 15
-        guard last < total else { return }
+        // 予定の終わりまで埋まっているときは、黙って何もしないのではなく知らせる
+        guard last < total else { model.errorMessage = "\(quickLane.label)のレーンは予定の終わりまで埋まっています。「隙間なく詰める」か、長押しで好きな所に入れてください"; return }
         let r = SubSchedule.clamp(last, last + len, total: total)
         save(adding: SubItem(id: model.repo.newId(), lane: quickLane, title: name, startMin: r.0, endMin: r.1))
         addTick += 1
