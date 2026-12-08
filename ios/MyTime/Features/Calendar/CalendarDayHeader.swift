@@ -32,12 +32,14 @@ struct PagedWeekStrip: View {
     var now: EpochMs
     /// 表示している週（今週を 0 とした番号）
     @State private var page: Int?
+    /// 週の番号の基準（開いたときの今週）。日付が週をまたいでも番号と中身がずれないよう固定する
+    @State private var anchor: EpochMs?
     @Namespace private var pick
     private let range = -260...260
 
     var body: some View {
         let day = model.time.startOfDay(model.time.ms(selected))
-        let thisWeek = weekStart(model.time.startOfDay(now))
+        let thisWeek = anchor ?? weekStart(model.time.startOfDay(now))
         VStack(spacing: 2) {
             // 曜日の行（めくっても動かない）
             HStack(spacing: 0) {
@@ -66,7 +68,10 @@ struct PagedWeekStrip: View {
             .opacity(page == nil ? 0 : 1)
         }
         .padding(.top, 2).padding(.bottom, 6)
-        .onAppear { page = weekIndex(of: day, thisWeek: thisWeek) }
+        .onAppear {
+            if anchor == nil { anchor = thisWeek }
+            page = weekIndex(of: day, thisWeek: thisWeek)
+        }
         // 日が変わったら（今日へ・月から開いた等）その週へめくる
         .onChange(of: day) { _, d in
             let w = weekIndex(of: d, thisWeek: thisWeek)
