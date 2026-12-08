@@ -320,6 +320,38 @@ struct TaskDetailView: View {
                 }
             }
 
+            // つながり：準備のもとの予定・カレンダーのその時刻へ
+            let source = task.sourceEventId.flatMap { id in model.events.first { $0.id == id } }
+            let anchor = taskAnchor(task) ?? task.onDay
+            if source != nil || anchor != nil {
+                Section {
+                    if let source {
+                        Button { router.open(.event(source.id)) } label: {
+                            HStack(spacing: 12) {
+                                RowIcon(symbol: "calendar", tint: Color(hex: model.eventColor(source)))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("もとの予定").foregroundStyle(.primary)
+                                    Text("\(source.title)・\(model.time.dayLabel(source.start)) \(model.hm(source.start))")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    if let anchor {
+                        Button { router.openCalendar(at: anchor, model: model) } label: {
+                            HStack(spacing: 12) {
+                                RowIcon(symbol: "calendar.day.timeline.left", tint: .red)
+                                Text("カレンダーで見る").foregroundStyle(.primary)
+                                Spacer()
+                                Text(model.time.dayLabel(anchor)).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
             if !task.notes.isEmpty {
                 Section("メモ") { Text(task.notes).textSelection(.enabled) }
             }
