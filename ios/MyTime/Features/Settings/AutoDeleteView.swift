@@ -1,163 +1,237 @@
-import SwiftUI
 import MyTimeCore
+import SwiftUI
 
-/// 自動削除の設定。終わってから決めた日数がたったものを片づける
 struct AutoDeleteView: View {
     @Environment(AppModel.self) private var model
-    /// 保存している設定を直接読み書きする（画面が作り直されても戻らない）
-    private var p: AutoDeletePrefs { model.autoDeletePrefs }
-    private func bind<T>(_ k: WritableKeyPath<AutoDeletePrefs, T>) -> Binding<T> {
-        Binding(get: { model.autoDeletePrefs[keyPath: k] }, set: { v in
-            var x = model.autoDeletePrefs
-            x[keyPath: k] = v
-            withAnimation(Motion.pop) { model.saveAutoDeletePrefs(x) }
+    @State private var preview: CleanupPreview?
+
+    private var settings: AutoDeletePrefs { model.autoDeletePrefs }
+
+    private func bind<T>(_ keyPath: WritableKeyPath<AutoDeletePrefs, T>) -> Binding<T> {
+        Binding(get: { settings[keyPath: keyPath] }, set: { value in
+            var edited = settings
+            edited[keyPath: keyPath] = value
+            model.saveAutoDeletePrefs(edited)
         })
     }
-    @State private var confirmRun = false
-    @State private var done = 0
-
-    @State private var appeared = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let plan = AutoCleanup.plan(model: model, prefs: AutoDeletePrefs.enabledCopy(p), now: model.now)
-        let total = plan.events.count + plan.tasks.count + plan.checkpoints.count
+        let plan = AutoCleanup.plan(model: model, prefs: settings, now: model.now, preview: true)
         Form {
-            // 1. どうなるのか（流れの図）：終わる → N日後に見えなくなる → 1か月後に完全に削除
+            Section("自動で片づける条件") {
+                Toggle("自動で片づける", isOn: bind(\.enabled))
+                Picker("終わってから", selection: bind(\.days)) {
+                    let choices = Set([2, 3, 5, 7, 10, 14, 21, 30, 60, 90, settings.days]).sorted()
+                    ForEach(choices, id: \.self) { Text("\($0)日後").tag($0) }
+                }
+                Toggle("未着手・未完了のタスクも含める", isOn: bind(\.includeUnfinishedTasks))
+                Toggle("過ぎた単発のチェックポイントを削除", isOn: bind(\.includeCheckpoints))
+                Toggle("保管から30日を過ぎたら完全に削除", isOn: bind(\.purgeArchived))
+            }
+            Section("片づけの候補") {
+                LabeledContent("予定", value: "\(plan.events.count)件")
+                LabeledContent("タスク", value: "\(plan.tasks.count)件")
+                LabeledContent("チェックポイント", value: "\(plan.checkpoints.count)件")
+                Button("対象を確認して片づける", systemImage: "list.bullet.clipboard") {
+                    preview = CleanupPreview(eligible: plan)
+                }.disabled(plan.isEmpty)
+            }
             Section {
-                flow
-                    .listRowInsets(EdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12))
+                NavigationLink {
+                    ArchivedRecordsView()
+                } label: {
+                    LabeledContent("保管中の予定とタスク", value: "\(model.archivedEvents.count + model.archivedTasks.count)件")
+                }
             } footer: {
-                Text("繰り返しの予定は削除しません。見えなくなってから1か月の間は、下の「保管中」から元に戻せます。")
-            }
-
-            // 2. オン・オフと日数
-            Section {
-                Toggle(isOn: bind(\.enabled)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("終わったものを自動で片づける")
-                        Text(p.enabled ? "アプリを開いたときに片づけます" : "いまはオフ（何も削除しません）")
-                            .font(.caption).foregroundStyle(p.enabled ? .green : .secondary)
-                    }
-                }
-                .tint(.green)
-                if p.enabled {
-                    GlassSlider(value: bind(\.days), steps: [2, 3, 5, 7, 10, 14, 21, 30], label: { "\($0)日後" },
-                                tint: .orange, symbol: "calendar.badge.minus", title: "終わってから")
-                    Toggle(isOn: bind(\.includeUnfinishedTasks)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("やり残したタスクも片づける")
-                            Text("完了していなくても、予定の日を過ぎたタスクを対象にします").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            } header: { Text("設定") }
-
-            // 3. 次に片づくもの（大きな数と内訳）
-            Section {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(total)").font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                        .contentTransition(.numericText())
-                    Text("件").font(.title3.weight(.semibold)).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(p.enabled ? "次に片づくもの" : "オンにすると片づくもの").font(.subheadline).foregroundStyle(.secondary)
-                }
-                HStack(spacing: 8) {
-                    chip("予定", plan.events.count, "calendar", .red)
-                    chip("タスク", plan.tasks.count, "checklist", .blue)
-                    chip("チェックポイント", plan.checkpoints.count, "flag.checkered", .orange)
-                }
-                Button(role: .destructive) { confirmRun = true } label: {
-                    Label("いま片づける", systemImage: "trash").frame(maxWidth: .infinity)
-                }
-                .disabled(total == 0)
-            }
-
-            // 4. 保管中（元に戻せるもの）
-            Section {
-                LabeledContent("予定", value: "\(model.archivedEvents.count)件")
-                LabeledContent("タスク", value: "\(model.archivedTasks.count)件")
-                if !model.archivedEvents.isEmpty || !model.archivedTasks.isEmpty {
-                    Button("すべて元に戻す", systemImage: "arrow.uturn.backward") { AutoCleanup.restoreAll(model: model) }
-                }
-            } header: { Text("保管中（1か月）") } footer: {
-                Text("片づけた予定・タスクは画面には出ませんが、振り返りのために1か月だけ iPhone の中に残し、そのあと完全に削除します。チェックポイントはすぐに完全に削除します。")
+                Text("保管中の予定とタスクは1件ずつ元に戻せます。戻した記録には7日間の猶予が付きます。")
             }
         }
         .navigationTitle("自動削除")
         .navigationBarTitleDisplayMode(.inline)
-        .sensoryFeedback(.success, trigger: done)
-        .onAppear { withAnimation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.8).delay(0.1)) { appeared = true } }
-        .alert("いま片づけますか？", isPresented: $confirmRun) {
-            Button("片づける", role: .destructive) {
-                var x = p; x.enabled = true
-                let before = model.autoDeletePrefs
-                model.saveAutoDeletePrefs(x)
-                AutoCleanup.run(model: model)
-                model.saveAutoDeletePrefs(before.enabled ? x : before)
-                done += 1
-            }
-            Button("キャンセル", role: .cancel) {}
-        } message: { Text("予定 \(plan.events.count)件・タスク \(plan.tasks.count)件は1か月だけ保管します（元に戻せます）。チェックポイント \(plan.checkpoints.count)件は完全に削除します。") }
-    }
-
-    /// 流れの図（3つの段。線が左から伸びて、段が順に浮かぶ）
-    private var flow: some View {
-        HStack(alignment: .top, spacing: 0) {
-            step("checkmark.circle.fill", .green, "終わる", "予定・タスク", 0)
-            arrow(1)
-            step("eye.slash.fill", .orange, p.enabled ? "\(p.days)日後" : "—", "画面から消える", 1)
-            arrow(2)
-            step("trash.fill", .red, "1か月後", "完全に削除", 2)
+        .sheet(item: $preview) { plan in
+            CleanupPreviewView(eligible: plan.eligible)
         }
-        .opacity(p.enabled ? 1 : 0.45)
-        .saturation(p.enabled ? 1 : 0)
-        .animation(.snappy, value: p.enabled)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(p.enabled ? "終わってから\(p.days)日後に画面から消え、1か月後に完全に削除します" : "自動削除はオフです")
     }
 
-    private func step(_ symbol: String, _ tint: Color, _ title: String, _ sub: String, _ i: Int) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(tint.gradient))
-                .scaleEffect(appeared ? 1 : 0.4)
-                .opacity(appeared ? 1 : 0)
-                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.7).delay(0.12 * Double(i)), value: appeared)
-            Text(title).font(.subheadline.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
-            Text(sub).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func arrow(_ i: Int) -> some View {
-        GeometryReader { g in
-            Capsule().fill(Color(.separator))
-                .frame(width: appeared ? g.size.width : 0, height: 2)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.35).delay(0.1 * Double(i)), value: appeared)
-                .frame(maxHeight: .infinity, alignment: .center)
-        }
-        .frame(width: 26, height: 46)
-    }
-
-    private func chip(_ title: String, _ n: Int, _ symbol: String, _ tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(tint)
-            Text("\(n)").font(.headline).monospacedDigit().contentTransition(.numericText())
-            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(.tertiarySystemFill)))
-    }
-
-    private func row(_ title: String, _ n: Int, _ symbol: String) -> some View {
-        LabeledContent { Text("\(n)件").monospacedDigit().contentTransition(.numericText()) } label: { Label(title, systemImage: symbol) }
+    private struct CleanupPreview: Identifiable {
+        let id = UUID()
+        let eligible: AutoCleanup.Plan
     }
 }
 
-extension AutoDeletePrefs {
-    /// 件数の見積もり用（オフでもオンにしたときの件数を出す）
-    static func enabledCopy(_ p: AutoDeletePrefs) -> AutoDeletePrefs { var x = p; x.enabled = true; return x }
+private struct CleanupPreviewView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let eligible: AutoCleanup.Plan
+    @State private var chosenEvents: Set<String> = []
+    @State private var chosenTasks: Set<String> = []
+    @State private var chosenCheckpoints: Set<String> = []
+    @State private var confirm = false
+    @State private var result: AutoCleanup.Plan?
+    @State private var initialized = false
+
+    var body: some View {
+        NavigationStack {
+            if let result {
+                List {
+                    Section("片づけ結果") {
+                        LabeledContent("保管した予定", value: "\(result.events.count)件")
+                        LabeledContent("保管したタスク", value: "\(result.tasks.count)件")
+                        LabeledContent("削除したチェックポイント", value: "\(result.checkpoints.count)件")
+                    }
+                }
+                .navigationTitle("片づけ結果")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { dismiss() } } }
+            } else {
+                List {
+                    let events = model.events.filter { eligible.events.contains($0.id) }
+                    let tasks = model.tasks.filter { eligible.tasks.contains($0.id) }
+                    let checkpoints = model.checkpoints.filter { eligible.checkpoints.contains($0.id) }
+                    if !events.isEmpty {
+                        Section("保管する予定") {
+                            ForEach(events.sorted { ($0.end, $0.id) < ($1.end, $1.id) }) { event in
+                                toggle(event.title, at: event.end, id: event.id, selection: $chosenEvents)
+                            }
+                        }
+                    }
+                    if !tasks.isEmpty {
+                        Section("保管するタスク") {
+                            ForEach(tasks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }) { task in
+                                toggle(task.title, at: AutoDeleteRules.taskEnd(task), id: task.id, selection: $chosenTasks)
+                            }
+                        }
+                    }
+                    if !checkpoints.isEmpty {
+                        Section {
+                            ForEach(checkpoints) { point in
+                                toggle(point.title, at: point.at, id: point.id, selection: $chosenCheckpoints)
+                            }
+                        } header: { Text("削除するチェックポイント") }
+                        footer: { Text("選んだチェックポイントは完全に削除します。") }
+                    }
+                }
+                .navigationTitle("片づける対象")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("片づける") {
+                            if chosenCheckpoints.isEmpty { apply() } else { confirm = true }
+                        }
+                        .disabled(chosenEvents.isEmpty && chosenTasks.isEmpty && chosenCheckpoints.isEmpty)
+                    }
+                }
+                .confirmationDialog("チェックポイントを完全に削除しますか？", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("\(chosenCheckpoints.count)件を削除して片づける", role: .destructive, action: apply)
+                }
+            }
+        }
+        .onAppear {
+            guard !initialized else { return }
+            initialized = true
+            chosenEvents = Set(eligible.events)
+            chosenTasks = Set(eligible.tasks)
+        }
+    }
+
+    private func toggle(_ title: String, at: EpochMs?, id: String, selection: Binding<Set<String>>) -> some View {
+        Toggle(isOn: Binding(get: { selection.wrappedValue.contains(id) }, set: { value in
+            if value { selection.wrappedValue.insert(id) } else { selection.wrappedValue.remove(id) }
+        })) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title.isEmpty ? "（無題）" : title)
+                if let at { Text(model.time.dayLabel(at)).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    private func apply() {
+        let requested = AutoCleanup.Plan(events: Array(chosenEvents), tasks: Array(chosenTasks),
+                                         checkpoints: Array(chosenCheckpoints))
+        let applied = AutoCleanup.run(model: model, requested: requested)
+        if !applied.isEmpty { result = applied }
+    }
+}
+
+private struct ArchivedRecordsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var query = ""
+    @State private var filter = Filter.all
+    @State private var confirmRestore = false
+
+    private enum Filter: String, CaseIterable, Identifiable {
+        case all = "すべて", events = "予定", tasks = "タスク"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let events = filter == .tasks ? [] : model.archivedEvents
+            .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+            .sorted { (archiveDate($0.extra) ?? 0, $0.id) > (archiveDate($1.extra) ?? 0, $1.id) }
+        let tasks = filter == .events ? [] : model.archivedTasks
+            .filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+            .sorted { (archiveDate($0.extra) ?? 0, $0.id) > (archiveDate($1.extra) ?? 0, $1.id) }
+        List {
+            Section {
+                Picker("表示する記録", selection: $filter) {
+                    ForEach(Filter.allCases) { item in Text(item.rawValue).tag(item) }
+                }.pickerStyle(.segmented)
+            }
+            if events.isEmpty && tasks.isEmpty {
+                ContentUnavailableView("表示できる保管中の記録はありません", systemImage: "archivebox")
+            }
+            if !events.isEmpty {
+                Section("予定") {
+                    ForEach(events) { event in
+                        row(event.title, archived: archiveDate(event.extra)) {
+                            _ = AutoCleanup.restore(model: model, events: [event.id], tasks: [])
+                        }
+                    }
+                }
+            }
+            if !tasks.isEmpty {
+                Section("タスク") {
+                    ForEach(tasks) { task in
+                        row(task.title, archived: archiveDate(task.extra)) {
+                            _ = AutoCleanup.restore(model: model, events: [], tasks: [task.id])
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "保管中の記録を検索")
+        .navigationTitle("保管中")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !events.isEmpty || !tasks.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("表示中を戻す") { confirmRestore = true }
+                }
+            }
+        }
+        .confirmationDialog("表示中の\(events.count + tasks.count)件を元に戻しますか？", isPresented: $confirmRestore) {
+            Button("元に戻す") { _ = AutoCleanup.restore(model: model, events: events.map(\.id), tasks: tasks.map(\.id)) }
+        }
+    }
+
+    private func archiveDate(_ extra: JSONValue?) -> EpochMs? { extra?["archivedAt"]?.intValue }
+
+    private func row(_ title: String, archived: EpochMs?, restore: @escaping () -> Void) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let archived {
+                    Text("\(model.time.dayLabel(archived))に保管").font(.caption).foregroundStyle(.secondary)
+                    if model.autoDeletePrefs.enabled && model.autoDeletePrefs.purgeArchived {
+                        let expiry = archived + EpochMs(AutoDeleteRules.retentionDays) * DAY
+                        Text("\(model.time.dayLabel(expiry))以降に削除").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Spacer()
+            Button("戻す", systemImage: "arrow.uturn.backward", action: restore)
+                .buttonStyle(.bordered)
+        }
+    }
 }
