@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 import MyTimeCore
 
 /// 設定。表示・データの移行（Web 版と同じ「端末間移行ファイル」）・この端末の状態
@@ -76,10 +77,13 @@ struct SettingsView: View {
                                     steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻" : "\($0)分前" },
                                     tint: .pink, symbol: "bell.fill", title: "予定の通知")
                     }
+                    NavigationLink { NotificationPolicyView() } label: {
+                        Label("通知の種類と時間帯", systemImage: "bell.badge")
+                    }
                 } header: {
                     Text("通知")
                 } footer: {
-                    Text("予定（移動時間があるときは出発の時刻）、タスクを始める時刻、確認の時刻、締切の3時間前に、この iPhone から知らせます。7日先まで予約します。")
+                    Text("通知は、このiPhoneに7日先まで予約します。アラームとチェックポイントは、それぞれの画面で設定できます。")
                 }
                 Section {
                     Stepper("活動の始まり \(model.settings.suggestFromHour)時", value: Binding(get: { model.settings.suggestFromHour }, set: { v in model.updateSettings { $0.suggestFromHour = v } }), in: 0...12)
@@ -223,6 +227,133 @@ struct ImportConfirmView: View {
                 Text(result == 0 ? "新しく追加するデータはありませんでした（変更なし）。" : "\(result ?? 0)件を追加しました。")
             }
         }
+    }
+}
+
+private struct NotificationPolicyView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var policy = NotificationPolicy()
+    @State private var authorization: UNAuthorizationStatus?
+    @State private var scheduledCount = 0
+    @State private var nextDate: Date?
+    @State private var loaded = false
+    @State private var saving = false
+
+    var body: some View {
+        Form {
+            Section("通知の予約状況") {
+                LabeledContent("このiPhoneの許可", value: permissionLabel)
+                if authorization == .denied {
+                    Button("iPhoneの通知設定を開く", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                }
+                LabeledContent("予約済み", value: "\(scheduledCount)件")
+                if let nextDate {
+                    LabeledContent("次の通知", value: nextDate.formatted(date: .abbreviated, time: .shortened))
+                }
+                Button("予約状況を読み直す", systemImage: "arrow.clockwise") {
+                    Task { await refreshStatus() }
+                }
+            }
+            Section("通常通知") {
+                ForEach(NoticeKind.allCases) { kind in
+                    Toggle(kind.label, isOn: Binding(
+                        get: { !policy.mutedKinds.contains(kind) },
+                        set: { enabled in
+                            if enabled { policy.mutedKinds.remove(kind) }
+                            else { policy.mutedKinds.insert(kind) }
+                        }
+                    ))
+                }
+                if !policy.mutedKinds.contains(.taskStart) {
+                    Picker("タスクの開始前", selection: $policy.taskMinutes) {
+                        let choices = Set([0, 5, 10, 15, 30, 60, 120, policy.taskMinutes]).sorted()
+                        ForEach(choices, id: \.self) { value in Text(value == 0 ? "開始時刻" : "\(value)分前").tag(value) }
+                    }
+                }
+                if !policy.mutedKinds.contains(.deadline) {
+                    Picker("締切の通知", selection: $policy.deadlineMinutes) {
+                        ForEach([0, 15, 30, 60, 180, 720, 1_440], id: \.self) { value in
+                            Text(value == 0 ? "締切の時刻" : "\(formatDuration(EpochMs(value) * MINUTE))前").tag(value)
+                        }
+                    }
+                }
+                Toggle("通常通知で予定名やメモを隠す", isOn: $policy.hideDetails)
+            }
+            if model.calendars.count > 1 {
+                Section("カレンダーごとの通常通知") {
+                    ForEach(model.calendars) { calendar in
+                        Toggle(calendar.name, isOn: Binding(
+                            get: { !policy.mutedCalendars.contains(calendar.id) },
+                            set: { enabled in
+                                if enabled { policy.mutedCalendars.remove(calendar.id) }
+                                else { policy.mutedCalendars.insert(calendar.id) }
+                            }
+                        ))
+                    }
+                }
+            }
+            Section {
+                Toggle("通常通知を休む時間帯", isOn: $policy.quietHoursEnabled)
+                if policy.quietHoursEnabled {
+                    hourPicker("開始", value: $policy.quietStartHour)
+                    hourPicker("終了", value: $policy.quietEndHour)
+                    if policy.quietStartHour == policy.quietEndHour {
+                        Text("開始と終了に異なる時刻を設定してください。").foregroundStyle(.orange)
+                    }
+                }
+            } footer: {
+                Text("ここでの変更は通常通知に適用されます。個別に設定したアラームとチェックポイントは、それぞれの設定に従います。")
+            }
+        }
+        .navigationTitle("通知の種類と時間帯")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    saving = true
+                    defer { saving = false }
+                    if model.saveNotificationPolicy(policy) { dismiss() }
+                }
+                .disabled(!loaded || saving || policy == model.notificationPolicy
+                          || (policy.quietHoursEnabled && policy.quietStartHour == policy.quietEndHour))
+            }
+        }
+        .task {
+            if !loaded {
+                policy = model.notificationPolicy
+                loaded = true
+            }
+            await refreshStatus()
+        }
+        .refreshable { await refreshStatus() }
+    }
+
+    private func hourPicker(_ title: String, value: Binding<Int>) -> some View {
+        Picker(title, selection: value) {
+            ForEach(0..<24, id: \.self) { hour in Text("\(hour):00").tag(hour) }
+        }
+    }
+
+    private var permissionLabel: String {
+        switch authorization {
+        case .authorized, .ephemeral: return "許可済み"
+        case .provisional: return "目立たない形で配信"
+        case .denied: return "オフ"
+        case .notDetermined: return "未設定"
+        default: return "確認中"
+        }
+    }
+
+    private func refreshStatus() async {
+        let center = UNUserNotificationCenter.current()
+        authorization = await center.notificationSettings().authorizationStatus
+        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(NotificationScheduler.prefix) }
+        scheduledCount = pending.count
+        nextDate = pending.compactMap { NotificationScheduler.nextDate($0.trigger) }.min()
     }
 }
 

@@ -57,7 +57,7 @@ public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int
     tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled && $0.extra?["alarm"]?.boolValue != true }
         .flatMap { task -> [TaskStartReminder] in
             guard let start = task.plannedStart else { return [] }
-            let lead = max(0, min(60, task.notifyMinutesBefore ?? leadMinutes))
+            let lead = max(0, min(120, task.notifyMinutesBefore ?? leadMinutes))
             return [
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE, kind: .upcoming),
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart)

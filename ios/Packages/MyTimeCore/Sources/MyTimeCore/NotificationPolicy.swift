@@ -1,0 +1,129 @@
+import Foundation
+
+public enum NoticeKind: String, CaseIterable, Codable, Identifiable, Sendable {
+    case event, departure, taskStart, missedStart, check, deadline, quiz
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .event: return "予定の開始"
+        case .departure: return "出発時刻"
+        case .taskStart: return "タスクの開始予定"
+        case .missedStart: return "タスクの開始忘れ"
+        case .check: return "チェックタスク"
+        case .deadline: return "締切"
+        case .quiz: return "授業の小テスト"
+        }
+    }
+}
+
+public struct NoticeCandidate: Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var body: String
+    public var at: EpochMs
+    public var alarm: Bool
+    public var subtitle: String
+    public var calendarID: String?
+
+    public init(id: String, title: String, body: String, at: EpochMs, alarm: Bool = false,
+                subtitle: String = "", calendarID: String? = nil) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.at = at
+        self.alarm = alarm
+        self.subtitle = subtitle
+        self.calendarID = calendarID
+    }
+
+    public var kind: NoticeKind? {
+        switch id.split(separator: ":", maxSplits: 1).first {
+        case "event": return .event
+        case "leave": return .departure
+        case "task-reminder": return id.hasSuffix(".missingStart") ? .missedStart : .taskStart
+        case "check": return .check
+        case "due": return .deadline
+        case "quiz": return .quiz
+        default: return nil
+        }
+    }
+
+    private var priority: Int {
+        if alarm { return 0 }
+        if id.hasPrefix("cp:") { return 1 }
+        return kind == .quiz ? 2 : 3
+    }
+
+    public func link(scheme: String = "mytime") -> String? {
+        let pieces = id.split(separator: ":", maxSplits: 1)
+        guard pieces.count == 2 else { return nil }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        let identifier = String(pieces[1])
+        switch pieces[0] {
+        case "event", "leave", "quiz":
+            parts.host = "event"
+            parts.path = "/" + identifier
+        case "cp", "cpalarm":
+            parts.host = "checkpoint"
+            let key = parseOccurrenceId(identifier)?.masterId ?? identifier
+            parts.path = "/" + key
+        case "morning", "mnudge": parts.host = "morning"
+        case "bring": parts.host = "belongings"
+        case "task-reminder":
+            parts.host = "task"
+            let key = identifier.lastIndex(of: "@").map { String(identifier[..<$0]) } ?? identifier
+            parts.path = "/" + key
+        default:
+            parts.host = "task"
+            parts.path = "/" + identifier
+        }
+        return parts.string
+    }
+
+    public static func select(_ candidates: [Self], policy: NotificationPolicy, enabled: Bool,
+                              now: EpochMs, through end: EpochMs, limit: Int, time: DomainTime = .current) -> (chosen: [Self], dropped: Int) {
+        var seen = Set<String>()
+        let eligible = candidates.filter { $0.at > now && $0.at <= end && policy.allows($0, ordinaryEnabled: enabled, time: time) }
+            .sorted { ($0.priority, $0.at, $0.id) < ($1.priority, $1.at, $1.id) }
+            .filter { seen.insert($0.id).inserted }
+        let count = max(0, limit)
+        return (Array(eligible.prefix(count)).map(policy.displayCopy), max(0, eligible.count - count))
+    }
+}
+
+public struct NotificationPolicy: Codable, Equatable, Sendable {
+    public var mutedKinds: Set<NoticeKind> = []
+    public var mutedCalendars: Set<String> = []
+    public var quietHoursEnabled = false
+    public var quietStartHour = 22
+    public var quietEndHour = 7
+    public var hideDetails = false
+    public var taskMinutes = 10
+    public var deadlineMinutes = 180
+
+    public init() {}
+
+    public func allows(_ notice: NoticeCandidate, ordinaryEnabled: Bool, time: DomainTime) -> Bool {
+        if notice.alarm || notice.id.hasPrefix("cp:") { return true }
+        guard ordinaryEnabled else { return false }
+        if let kind = notice.kind, mutedKinds.contains(kind) { return false }
+        if let calendarID = notice.calendarID, mutedCalendars.contains(calendarID) { return false }
+        guard quietHoursEnabled, (0...23).contains(quietStartHour), (0...23).contains(quietEndHour),
+              quietStartHour != quietEndHour else { return true }
+        let hour = time.calendar.component(.hour, from: time.date(notice.at))
+        let quiet = quietStartHour < quietEndHour
+            ? (quietStartHour..<quietEndHour).contains(hour)
+            : hour >= quietStartHour || hour < quietEndHour
+        return !quiet
+    }
+
+    public func displayCopy(_ notice: NoticeCandidate) -> NoticeCandidate {
+        guard hideDetails, !notice.alarm, !notice.id.hasPrefix("cp:") else { return notice }
+        var notice = notice
+        notice.title = "My Time"
+        notice.subtitle = ""
+        notice.body = notice.kind?.label ?? "通知があります"
+        return notice
+    }
+}

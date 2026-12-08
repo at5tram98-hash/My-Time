@@ -294,9 +294,10 @@ struct WeekdayChips: View {
 
 @MainActor
 enum PayrollMath {
-    struct Payment {
+    struct Payment: Identifiable {
         var employer: MTEmployer; var period: PayPeriod; var amount: Int; var confirmed: Int?; var lines: [ShiftLine]
         var key: String { "\(employer.id)@\(period.closing)" }
+        var id: String { key }
     }
 
     static func lines(model: AppModel, from: EpochMs, to: EpochMs) -> [ShiftLine] {
