@@ -14,6 +14,10 @@ struct CalendarSearchView: View {
     /// 最近探した言葉（5つまで。この端末だけ）
     @AppStorage("calendar.recentSearches") private var recentRaw = ""
     private var recent: [String] { recentRaw.split(separator: "\n").map(String.init) }
+    /// 探す範囲（すべて・予定・タスク）。次に開いたときも同じ
+    @AppStorage("calendar.searchScope") private var scope = "all"
+    /// 終わった予定・済んだタスクも出すか
+    @AppStorage("calendar.searchPast") private var includePast = true
 
     private struct Hit: Identifiable {
         var id: String
@@ -24,6 +28,9 @@ struct CalendarSearchView: View {
         var route: SheetRoute
         var other: Bool
         var task: Bool
+        /// 日付のないタスク（作った日ではなく「日付なし」にまとめる）
+        var undated = false
+        var past = false
     }
 
     var body: some View {
@@ -46,14 +53,20 @@ struct CalendarSearchView: View {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
                 } else {
-                    let days = Dictionary(grouping: hits) { model.time.startOfDay($0.at) }
-                    ForEach(days.keys.sorted { abs($0 - model.now) < abs($1 - model.now) }, id: \.self) { d in
-                        Section(model.time.dayLabel(d) + (model.time.isSameDay(d, model.now) ? "（今日）" : "")) {
-                            ForEach(days[d]!.sorted { $0.at < $1.at }) { h in
+                    let dated = hits.filter { !$0.undated }
+                    let days = Dictionary(grouping: dated) { model.time.startOfDay($0.at) }
+                    // 日付のないタスクは最後に「日付なし」
+                    let undated = hits.filter(\.undated)
+                    let keys = days.keys.sorted { abs($0 - model.now) < abs($1 - model.now) } + (undated.isEmpty ? [] : [EpochMs.min])
+                    Section {} header: {
+                        Text("\(hits.count)件").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(nil)
+                    }
+                    ForEach(keys, id: \.self) { d in
+                        Section(d == .min ? "日付なし" : sectionTitle(d)) {
+                            ForEach(d == .min ? undated : days[d]!.sorted { $0.at < $1.at }) { h in
                                 Button {
                                     // 開いた検索の言葉を「最近の検索」に残す
-                                    let w = query.trimmingCharacters(in: .whitespaces)
-                                    recentRaw = ([w] + recent.filter { $0 != w }).prefix(5).joined(separator: "\n")
+                                    remember()
                                     dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { router.open(h.route) }
                                 } label: {
                                     HStack(spacing: 10) {
@@ -63,30 +76,47 @@ struct CalendarSearchView: View {
                                             RoundedRectangle(cornerRadius: 2).fill(h.other ? Color.secondary.opacity(0.4) : h.color).frame(width: 4, height: 30)
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(h.title).foregroundStyle(h.other ? .secondary : .primary).lineLimit(1)
+                                            // 探した言葉を太く、色を付けて
+                                            Text(highlighted(h.title)).foregroundStyle(h.other || h.past ? .secondary : .primary).lineLimit(1)
                                             Text(h.sub).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                                         }
                                     }
                                 }
                                 .tint(.primary)
                                 .appearIn(rise: 6)
+                                // 長押し：カレンダーのその日・時刻で見る
+                                .contextMenu {
+                                    Button("開く", systemImage: "arrow.up.forward.app") { remember(); dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { router.open(h.route) } }
+                                    if !h.undated {
+                                        Button("カレンダーで見る", systemImage: "calendar") { remember(); dismiss(); router.openCalendar(at: h.at, model: model) }
+                                    }
+                                }
                                 // 左右になぞって、その場で片づける（予定は取り消し、タスクは完了）
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     if h.task, let t = model.tasks.first(where: { "t" + $0.id == h.id }), !t.isDone {
-                                        Button { model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) { try model.repo.taskAction(t.id, t.kind == .check ? .finish : .finish) } } label: {
-                                            Label("完了", systemImage: "checkmark")
+                                        // 確認のタスクは「確認した」に（実行のタスクは完了）
+                                        Button {
+                                            if t.kind == .check {
+                                                model.perform("確認しました", undo: { try model.repo.toggleCheck(t.id) }) { try model.repo.toggleCheck(t.id) }
+                                            } else {
+                                                model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) { try model.repo.taskAction(t.id, .finish) }
+                                            }
+                                        } label: {
+                                            Label(t.kind == .check ? "確認した" : "完了", systemImage: "checkmark")
                                         }.tint(.green)
                                     }
                                 }
                                 .swipeActions(edge: .trailing) {
-                                    if !h.task, case .event(let oid) = h.route, let p = parseOccurrenceId(oid) {
+                                    // 中止（灰色と線だけ。振ると元に戻せる）
+                                    if !h.task, case .event(let oid) = h.route {
+                                        let p = parseOccurrenceId(oid)
+                                        let master = p?.masterId ?? oid
                                         Button {
-                                            model.perform("予定を取り消しました") { try model.repo.setStruck(eventId: p.masterId, originalStart: p.originalStart, struck: true) }
-                                        } label: { Label("取り消す", systemImage: "strikethrough") }.tint(.gray)
-                                    } else if !h.task, case .event(let oid) = h.route {
-                                        Button {
-                                            model.perform("予定を取り消しました") { try model.repo.setStruck(eventId: oid, originalStart: nil, struck: true) }
-                                        } label: { Label("取り消す", systemImage: "strikethrough") }.tint(.gray)
+                                            guard let snap = model.repo.event(master) else { return }
+                                            model.perform("予定を中止にしました", undo: { try model.repo.saveEvent(snap, isNew: false) }) {
+                                                try model.repo.setStruck(eventId: master, originalStart: p?.originalStart, struck: true)
+                                            }
+                                        } label: { Label("中止", systemImage: "strikethrough") }.tint(.gray)
                                     }
                                 }
                             }
@@ -95,7 +125,21 @@ struct CalendarSearchView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "予定・タスク")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: scope == "event" ? "予定" : scope == "task" ? "タスク" : "予定・タスク")
+            .searchScopes($scope, activation: .onSearchPresentation) {
+                Text("すべて").tag("all")
+                Text("予定").tag("event")
+                Text("タスク").tag("task")
+            }
+            // 改行で探したときも「最近の検索」に残す
+            .onSubmit(of: .search) { remember() }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Toggle(isOn: $includePast.animation()) { Label("終わったものも", systemImage: "clock.arrow.circlepath") }
+                        .toggleStyle(.button)
+                        .accessibilityLabel("終わった予定と済んだタスクも出す")
+                }
+            }
             .task(id: query) {
                 try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled else { return }
@@ -107,24 +151,54 @@ struct CalendarSearchView: View {
         }
     }
 
+    private func remember() {
+        let w = query.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty else { return }
+        recentRaw = ([w] + recent.filter { $0 != w }).prefix(5).joined(separator: "\n")
+    }
+
+    /// 日付の見出し：今日・明日・昨日は言葉を添える
+    private func sectionTitle(_ d: EpochMs) -> String {
+        let d0 = model.time.startOfDay(model.now)
+        let rel = d == d0 ? "（今日）" : d == model.time.addDays(d0, 1) ? "（明日）" : d == model.time.addDays(d0, -1) ? "（昨日）" : ""
+        return model.time.dayLabel(d) + rel
+    }
+
+    /// 名前の中の探した言葉に色を付ける（大文字・小文字は区別しない）
+    private func highlighted(_ title: String) -> AttributedString {
+        var a = AttributedString(title)
+        for w in settled.split(whereSeparator: { $0 == " " || $0 == "　" }) {
+            if let r = a.range(of: String(w), options: [.caseInsensitive, .widthInsensitive]) {
+                a[r].foregroundColor = .accentColor
+                a[r].font = .body.weight(.semibold)
+            }
+        }
+        return a
+    }
+
     private func results() -> [Hit] {
         let words = TasksScreen.normalize(settled).split(whereSeparator: { $0 == " " || $0 == "　" }).map(String.init)
         guard !words.isEmpty else { return [] }
         func match(_ s: String) -> Bool { let h = TasksScreen.normalize(s); return words.allSatisfy { h.contains($0) } }
         let t = model.time
         var out: [Hit] = []
-        for o in model.visibleEvents(from: t.addDays(model.now, -365), to: t.addDays(model.now, 365), includeStruck: true)
-        where match(o.title + " " + (o.event.placeName ?? "") + " " + o.event.notes) {
+        let now = model.now
+        for o in scope == "task" ? [] : model.visibleEvents(from: includePast ? t.addDays(now, -365) : t.startOfDay(now), to: t.addDays(now, 365), includeStruck: true)
+        where match(o.title + " " + (o.event.placeName ?? "") + " " + o.event.notes) && (includePast || o.end > now) {
             let place = o.event.placeName.map { "・\($0)" } ?? ""
             out.append(Hit(id: "e" + o.id, title: o.title, at: o.start,
                            sub: (o.event.allDay ? "終日" : "\(t.hm(o.start))〜\(t.hm(o.end))") + place,
-                           color: model.occurrenceColor(o), route: .event(o.id), other: model.isOtherPerson(o.event.calendarId), task: false))
+                           color: model.occurrenceColor(o), route: .event(o.id), other: model.isOtherPerson(o.event.calendarId), task: false,
+                           past: !o.event.allDay && o.end <= now))
             if out.count > 200 { break }
         }
-        for task in model.tasks where match(task.title + " " + task.notes) {
-            let at = taskAnchor(task) ?? task.onDay ?? task.deadline ?? task.createdAt
-            out.append(Hit(id: "t" + task.id, title: task.displayTitle(beta: beta), at: at, sub: task.isDone ? "済み" : taskAnchor(task).map { t.hm($0) } ?? "タスク",
-                           color: task.kind == .check ? .checkTask : .doTask, route: .task(task.id), other: false, task: true))
+        // タスクはカテゴリーでも探せる（タスクの一覧の検索と同じ）
+        for task in scope == "event" ? [] : model.tasks where match(task.title + " " + task.notes + " " + (task.category ?? "")) && (includePast || !task.isDone) {
+            let anchor = taskAnchor(task) ?? task.onDay ?? task.deadline
+            out.append(Hit(id: "t" + task.id, title: task.displayTitle(beta: beta), at: anchor ?? task.createdAt,
+                           sub: task.isDone ? "済み" : taskAnchor(task).map { t.hm($0) } ?? (task.onDay != nil ? "時刻なし" : task.deadline.map { "締切 " + t.hm($0) } ?? "タスク"),
+                           color: task.kind == .check ? .checkTask : .doTask, route: .task(task.id), other: false, task: true,
+                           undated: anchor == nil, past: task.isDone))
         }
         return out
     }

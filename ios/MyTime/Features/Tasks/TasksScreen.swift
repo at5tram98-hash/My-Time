@@ -24,12 +24,13 @@ struct TasksScreen: View {
     @Namespace private var filterNS
 
     enum Filter: String, CaseIterable, Identifiable {
-        case open = "未完了", today = "今日", inbox = "未割当", check = "確認", flagged = "フラグ", done = "完了"
+        case open = "未完了", today = "今日", late = "期限切れ", inbox = "未割当", check = "確認", flagged = "フラグ", done = "完了"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .open: return "tray.full"
             case .today: return "sun.max"
+            case .late: return "exclamationmark.circle"
             case .inbox: return "tray"
             case .check: return "checkmark.circle"
             case .flagged: return "flag"
@@ -104,7 +105,7 @@ struct TasksScreen: View {
                     // 検索の結果（件数を見出しに）
                     Section {
                         ForEach(list, id: \.id) { taskRow($0) }
-                    } header: { Text("検索結果 \(list.count)件").textCase(nil) }
+                    } header: { Text("すべてのタスクから \(list.count)件").textCase(nil) }
                 } else {
                     ForEach(list, id: \.id) { taskRow($0) }
                 }
@@ -255,7 +256,8 @@ struct TasksScreen: View {
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(Filter.allCases) { f in
+                // 「期限切れ」は、あるとき（または選んでいるとき）だけ出す
+                ForEach(Filter.allCases.filter { $0 != .late || filter == .late || count(.late) > 0 }) { f in
                     let on = filter == f
                     Button { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { filter = f } } label: {
                         HStack(spacing: 4) {
@@ -268,7 +270,7 @@ struct TasksScreen: View {
                             }
                         }
                         .font(.subheadline.weight(on ? .semibold : .regular))
-                        .foregroundStyle(on ? Color.accentColor : .primary)
+                        .foregroundStyle(on ? Color.accentColor : f == .late ? Color.red : .primary)
                         .fixedSize()
                         .padding(.horizontal, 12).frame(minHeight: 34)
                         .background {
@@ -467,6 +469,7 @@ struct TasksScreen: View {
         switch filter {
         case .open: return "やることはありません"
         case .today: return "今日のタスクはありません"
+        case .late: return "期限切れはありません"
         case .inbox: return "未割当はありません"
         case .check: return "確認することはありません"
         case .flagged: return "フラグはありません"
@@ -478,6 +481,7 @@ struct TasksScreen: View {
         switch filter {
         case .open, .inbox: return "下の＋で、すぐに追加できます。"
         case .today: return "一覧で長押しして「今日やる」を選ぶと、今日に入れられます。"
+        case .late: return "予定の時刻や締切を過ぎて終わっていないタスクがここに並びます。"
         case .flagged: return "一覧で左へなぞると、フラグを付けられます。"
         case .check: return "「確認する」タスクは、新しく追加するときに選べます。"
         case .done: return "一覧で右へなぞると、完了にできます。"
@@ -489,11 +493,21 @@ struct TasksScreen: View {
         case .open: return !t.isDone
         case .today: return tasksForDay([t], day: model.time.startOfDay(model.now), time: model.time).isEmpty == false || (!t.isDone && t.onDay.map { model.time.isSameDay($0, model.now) } == true)
         case .inbox: return t.kind == .do && !t.isDone && t.plannedStart == nil && t.onDay == nil
+        case .late: return isLate(t)
         case .check: return t.kind == .check && !t.checked
         case .flagged: return t.flagged && !t.isDone
         case .done: return t.isDone
         }
     }
+    /// 予定の終わり・確認の時刻・締切を過ぎて、まだ終わっていない（日付だけのものはその日の終わりまで待つ）
+    private func isLate(_ t: MTTask) -> Bool {
+        guard !t.isDone, !t.isCancelled else { return false }
+        let now = model.now
+        if let e = t.kind == .check ? t.checkAt : (t.plannedEnd ?? t.deadline), e < now { return true }
+        if let d = t.onDay, t.deadline == nil, model.time.addDays(d, 1) <= now { return true }
+        return false
+    }
+
     private func count(_ f: Filter) -> Int { model.tasks.filter { matches($0, f) }.count }
 
     /// 検索の文字をそろえる（全角・半角、大文字・小文字、ひらがな・カタカナを同じに）
@@ -505,11 +519,14 @@ struct TasksScreen: View {
     private var filtered: [MTTask] {
         // 空白で区切った語をすべて含むもの
         let words = Self.normalize(query).split(whereSeparator: { $0 == " " || $0 == "　" }).map(String.init)
+        // 検索中は絞り込みに関係なく、すべてのタスクから探す（済んだものも見つかる）
         return model.tasks
-            .filter { matches($0, filter) }
+            .filter { words.isEmpty ? matches($0, filter) : true }
             .filter { t in
                 guard !words.isEmpty else { return true }
-                let hay = Self.normalize(t.title + " " + t.notes + " " + (t.category ?? ""))
+                // サブタスクの名前でも見つかる
+                let subs = model.subtasks(of: t.id).map(\.title).joined(separator: " ")
+                let hay = Self.normalize(t.title + " " + t.notes + " " + (t.category ?? "") + " " + subs)
                 return words.allSatisfy { hay.contains($0) }
             }
             .sorted { a, b in

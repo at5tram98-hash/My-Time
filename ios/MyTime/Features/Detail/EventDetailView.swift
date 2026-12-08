@@ -136,6 +136,30 @@ struct EventDetailView: View {
                                 }
                             }
                         }
+                        // この予定のための準備のタスク（文章で追加などで作ったもの）。押すとそのタスク
+                        let prep = model.tasks.filter { $0.sourceEventId == ev.id && !$0.isCancelled }.sorted { (taskAnchor($0) ?? .max) < (taskAnchor($1) ?? .max) }
+                        if !prep.isEmpty {
+                            Section {
+                                ForEach(prep, id: \.id) { t in
+                                    Button { router.open(.task(t.id)) } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle").foregroundStyle(t.isDone ? .green : .secondary)
+                                            Text(t.title).strikethrough(t.isDone).foregroundStyle(t.isDone ? .secondary : .primary).lineLimit(1)
+                                            Spacer()
+                                            if let s = t.plannedStart { Text("\(model.time.dayLabel(s)) \(model.hm(s))").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                                        }
+                                    }
+                                }
+                            } header: {
+                                HStack { Text("準備"); Spacer(); Text("\(prep.filter(\.isDone).count)/\(prep.count)").monospacedDigit() }
+                            }
+                        }
+                        // カレンダーのその日・時刻で見る（検索や通知から開いたとき）
+                        Section {
+                            Button { router.openCalendar(at: start, model: model) } label: {
+                                Label("カレンダーで見る", systemImage: "calendar.day.timeline.left")
+                            }
+                        }
                         if !displayed.notes.isEmpty && !(cardCount >= 2 && !struckNow) {
                             Section("メモ") { Text(displayed.notes).textSelection(.enabled) }
                         }

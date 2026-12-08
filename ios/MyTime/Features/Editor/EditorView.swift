@@ -1008,7 +1008,9 @@ struct EditorView: View {
         }
         let ok: Bool
         if kind == .event {
-            var e = isNew ? MTEvent.make(title: name, calendarId: calendarId, start: 0, end: 0, now: now, id: model.repo.newId()) : event
+            // 開いている間に別の所で変わった内容（中止した回・取り込み元の情報など）を消さないよう、最新を土台にする
+            let before = isNew ? nil : (model.repo.event(event.id) ?? event)
+            var e = before ?? MTEvent.make(title: name, calendarId: calendarId, start: 0, end: 0, now: now, id: model.repo.newId())
             e.title = name
             e.notes = notes
             e.calendarId = calendarId
@@ -1029,11 +1031,17 @@ struct EditorView: View {
                 e.classInfo = .object(ci)
             }
             e.extra = mergeExtra(e.extra, dueAt: nil)
-            ok = model.perform { try model.repo.saveEvent(e, isNew: isNew, belongings: bring) }
+            // 保存は振って元に戻せる（追加は消す、変更は開く前の内容へ）
+            let newId = e.id
+            ok = model.perform(isNew ? "「\(name)」を追加しました" : "変更を保存しました", undo: {
+                if let before { try model.repo.saveEvent(before, isNew: false) } else { try model.repo.deleteEvent(newId) }
+            }) { try model.repo.saveEvent(e, isNew: isNew, belongings: bring) }
             // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる
             if ok, place != nil, travel == nil { model.fillTravel(eventId: e.id) }
         } else {
-            var t = isNew ? MTTask.make(title: name, kind: isCheck ? .check : .do, now: now, id: model.repo.newId()) : task
+            // 開いている間に進んだ状態（開始・完了・実績・確認）を、古い内容で上書きしない
+            let before = isNew ? nil : (model.tasks.first { $0.id == task.id } ?? task)
+            var t = before ?? MTTask.make(title: name, kind: isCheck ? .check : .do, now: now, id: model.repo.newId())
             t.title = name
             t.notes = notes
             t.kind = isCheck ? .check : .do
@@ -1062,7 +1070,10 @@ struct EditorView: View {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
             }
             if !hasDeadline, t.assignment != nil, var a = t.assignment?.objectValue { a["deadline"] = .null; t.assignment = .object(a) }
-            ok = model.perform { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
+            let newId = t.id
+            ok = model.perform(isNew ? "「\(name)」を追加しました" : "変更を保存しました", undo: {
+                if let before { try model.repo.saveTask(before, isNew: false) } else { try model.repo.deleteTask(newId) }
+            }) { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
         }
         if ok {
             rememberPlace()

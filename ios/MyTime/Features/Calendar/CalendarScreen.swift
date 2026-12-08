@@ -178,6 +178,17 @@ struct CalendarScreen: View {
             }
             .sensoryFeedback(.selection, trigger: mode)
             .sensoryFeedback(.impact(weight: .light), trigger: showYear)
+            // 開いたまま日付が変わったら、昨日（それまでの今日）を見ていた表示を新しい今日へ送る
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+                let today = model.time.startOfDay(model.time.ms(Date()))
+                let shown = model.time.startOfDay(model.time.ms(selected))
+                guard shown == model.time.addDays(today, -1) else { return }
+                withAnimation(reduceMotion ? nil : Motion.sheet) {
+                    selected = Date()
+                    if model.time.calendar.isDate(visibleMonth, equalTo: model.time.date(shown), toGranularity: .month) { visibleMonth = Date() }
+                }
+                todayTick += 1
+            }
         }
     }
 
