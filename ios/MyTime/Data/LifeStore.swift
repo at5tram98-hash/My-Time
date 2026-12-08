@@ -169,11 +169,12 @@ extension AppModel {
     // MARK: 確定した給与
 
     var confirmedPays: [ConfirmedPay] { lifeValue(.confirmedPay, as: [ConfirmedPay].self) ?? [] }
-    func confirmPay(_ p: ConfirmedPay?, removing id: String? = nil) {
+    @discardableResult
+    func confirmPay(_ p: ConfirmedPay?, removing id: String? = nil) -> Bool {
         var all = confirmedPays
         all.removeAll { $0.id == (id ?? p?.id) }
         if let p { all.append(p) }
-        setLifeValue(.confirmedPay, all)
+        return setLifeValue(.confirmedPay, all, message: p == nil ? "確定額を取り消しました" : "確定額を記録しました")
     }
 }
 

@@ -22,34 +22,41 @@ func overlaps(_ a: (EpochMs, EpochMs), _ b: (EpochMs, EpochMs)) -> Bool { a.0 < 
 
 /// 1日の活動時間帯の空き。after より前は使わない
 public func freeSlots(day: EpochMs, busy: [TimeSlot], opts: PlanOptions = .default, after: EpochMs = 0, minMinutes: Int = 15, time: DomainTime = .current) -> [TimeSlot] {
-    let d0 = time.startOfDay(day)
-    let step = EpochMs(opts.stepMin) * MINUTE
-    var from = max(time.at(day: d0, hour: opts.fromHour), after)
-    from = d0 + ((from - d0 + step - 1) / step) * step
-    let to = opts.toHour >= 24 ? time.addDays(d0, 1) : time.at(day: d0, hour: opts.toHour)
+    guard (0...23).contains(opts.fromHour), (1...24).contains(opts.toHour), opts.toHour > opts.fromHour,
+          (1...1_440).contains(opts.stepMin), (1...1_440).contains(minMinutes) else { return [] }
+    let dayStart = time.startOfDay(day)
+    let from = max(time.at(day: dayStart, hour: opts.fromHour), after)
+    let to = opts.toHour == 24 ? time.addDays(dayStart, 1) : time.at(day: dayStart, hour: opts.toHour)
     guard from < to else { return [] }
-    let xs = busy.filter { $0.end > from && $0.start < to }.sorted { $0.start < $1.start }
-    var out: [TimeSlot] = []
-    var cur = from
-    for b in xs {
-        if b.start > cur { out.append(TimeSlot(start: cur, end: b.start)) }
-        cur = max(cur, b.end)
+    let step = EpochMs(opts.stepMin) * MINUTE
+    let minimum = EpochMs(minMinutes) * MINUTE
+    func roundedStart(_ at: EpochMs) -> EpochMs {
+        dayStart + ((at - dayStart + step - 1) / step) * step
     }
-    if cur < to { out.append(TimeSlot(start: cur, end: to)) }
-    return out.filter { $0.end - $0.start >= EpochMs(minMinutes) * MINUTE }
+    let spans = busy.filter { $0.end > $0.start && $0.end > from && $0.start < to }.sorted { $0.start < $1.start }
+    var free: [TimeSlot] = []
+    var cursor = from
+    for span in spans {
+        let start = roundedStart(cursor)
+        if span.start - start >= minimum { free.append(TimeSlot(start: start, end: span.start)) }
+        cursor = max(cursor, span.end)
+    }
+    let start = roundedStart(cursor)
+    if to - start >= minimum { free.append(TimeSlot(start: start, end: to)) }
+    return free
 }
 
 /// 長さ minutes の空き枠を from 以降・until 以前に count 個まで探す（同じ空きに詰め込まず、次の空きへ）
 public func findSlots(minutes: Int, busy: [TimeSlot], from: EpochMs, until: EpochMs, count: Int = 1, opts: PlanOptions = .default, time: DomainTime = .current) -> [TimeSlot] {
+    guard from < until, count > 0, (1...1_440).contains(minutes) else { return [] }
     var out: [TimeSlot] = []
-    var taken = busy
     let dur = EpochMs(minutes) * MINUTE
     var day = time.startOfDay(from)
     while day < until && out.count < count {
-        for s in freeSlots(day: day, busy: taken, opts: opts, after: from, time: time) {
+        for s in freeSlots(day: day, busy: busy, opts: opts, after: from, minMinutes: minutes, time: time) {
             if s.start + dur <= s.end && s.start + dur <= until {
                 let slot = TimeSlot(start: s.start, end: s.start + dur)
-                out.append(slot); taken.append(slot)
+                out.append(slot)
             }
             if out.count >= count { break }
         }
@@ -117,11 +124,9 @@ func deadlineWarning(_ t: MTTask, _ end: EpochMs?, _ time: DomainTime) -> [Strin
 
 /// できなかったタスクを別の枠へ（期限は動かさない）。候補を複数返す
 public func postponeOptions(_ task: MTTask, busy: [BusyItem], now: EpochMs, opts: PlanOptions = .default, time: DomainTime = .current) -> [Proposal] {
-    let minutes: Int = {
-        if let s = task.plannedStart, let e = task.plannedEnd { return Int((e - s) / MINUTE) }
-        return task.estimateMinutes ?? 30
-    }()
-    let others = busy.filter { !($0.kind == .task && $0.refId == task.id) }.slots
+    guard task.kind == .do, task.status == .notStarted, !task.isCancelled, !task.isArchived else { return [] }
+    let minutes = planningMinutes(task)
+    let others = busy.filter { $0.calendarID == (task.calendarId ?? MTCalendar.selfId) && !($0.kind == .task && $0.refId == task.id) }.slots
     var out: [Proposal] = []
     let today0 = time.startOfDay(now)
     if let later = findSlots(minutes: minutes, busy: others, from: now, until: time.addDays(today0, 1), opts: opts, time: time).first {
@@ -130,18 +135,32 @@ public func postponeOptions(_ task: MTTask, busy: [BusyItem], now: EpochMs, opts
     let tomorrow = time.addDays(today0, 1)
     var sameTime: TimeSlot?
     if let ps = task.plannedStart {
-        let s = time.at(day: tomorrow, hour: 0, minute: time.minutesOfDay(ps))
+        let clock = time.calendar.dateComponents([.hour, .minute], from: time.date(ps))
+        let s = time.at(day: tomorrow, hour: clock.hour ?? 0, minute: clock.minute ?? 0)
         sameTime = TimeSlot(start: s, end: s + EpochMs(minutes) * MINUTE)
     }
     var tmr: TimeSlot?
     var tmrSame = false
-    if let st = sameTime, !others.contains(where: { overlaps(($0.start, $0.end), (st.start, st.end)) }) { tmr = st; tmrSame = true }
-    else { tmr = findSlots(minutes: minutes, busy: others, from: tomorrow, until: time.addDays(tomorrow, 1), opts: opts, time: time).first }
+    if let slot = sameTime,
+       freeSlots(day: tomorrow, busy: others, opts: opts, after: tomorrow, minMinutes: minutes, time: time)
+        .contains(where: { $0.start <= slot.start && slot.end <= $0.end }) {
+        tmr = slot
+        tmrSame = true
+    } else {
+        tmr = findSlots(minutes: minutes, busy: others, from: tomorrow, until: time.addDays(tomorrow, 1), opts: opts, time: time).first
+    }
     if let tmr {
         out.append(Proposal(id: "postpone:\(task.id):tomorrow", title: "明日の\(time.hm(tmr.start))から", reason: tmrSame ? "明日の同じ時刻が空いています" : "明日の空き時間のうち、いちばん早い枠です", changes: [taskChange(task, tmr.start, tmr.end)], warnings: deadlineWarning(task, tmr.end, time)))
     }
     out.append(Proposal(id: "postpone:\(task.id):inbox", title: "日時を外して「未割当」へ", reason: "いつやるかを後で決めます（期限はそのまま）", changes: [taskChange(task, nil, nil)]))
     return out
+}
+
+private func planningMinutes(_ task: MTTask) -> Int {
+    if let start = task.plannedStart, let end = task.plannedEnd, end > start {
+        return Int((end - start + MINUTE - 1) / MINUTE)
+    }
+    return max(1, task.estimateMinutes ?? 30)
 }
 
 /// 作業時間を複数の作業枠（日時付きサブタスク）に分けて、期限までの空きに置く
@@ -150,9 +169,10 @@ public func sessionsProposal(_ task: MTTask, totalMinutes: Int, sessionMinutes: 
     let n = max(1, Int(ceil(Double(totalMinutes) / Double(sessionMinutes))))
     let limit = until ?? time.addDays(time.startOfDay(now), 14)
     let per = Int(ceil(Double(totalMinutes) / Double(n) / 15)) * 15
-    let slots = findSlots(minutes: per, busy: busy.slots, from: now, until: limit, count: n, opts: opts, time: time)
+    let ownBusy = busy.filter { $0.calendarID == (task.calendarId ?? MTCalendar.selfId) }
+    let slots = findSlots(minutes: per, busy: ownBusy.slots, from: now, until: limit, count: n, opts: opts, time: time)
     guard !slots.isEmpty else { return nil }
-    let names = sessionNames(n)
+    let names = sessionNames(slots.count)
     return Proposal(
         id: "sessions:\(task.id)", title: "\(per)分×\(slots.count)回に分けて置く",
         reason: "残り\(totalMinutes)分を\(until.map { "期限（\(md($0, time))）までの" } ?? "2週間以内の")空き時間に、間を空けて置きます",
@@ -173,44 +193,63 @@ extension Array {
 /// 1日の再計画。終わっていない・過ぎた・重なったタスクを、今より後の空きに順番に置き直す（予定は固定）
 public func replanDay(_ day: EpochMs, events: [EventOccurrence], tasks: [MTTask], subtasks: [MTSubtask], now: EpochMs, filter: ((MTTask) -> Bool)? = nil, opts: PlanOptions = .default, time: DomainTime = .current) -> Proposal {
     let d0 = time.startOfDay(day), d1 = time.addDays(d0, 1)
-    let target = tasks
-        .filter { $0.kind == .do && $0.status == .notStarted && $0.plannedStart != nil && $0.plannedEnd != nil && $0.plannedStart! < d1 && $0.plannedEnd! > d0 }
-        .filter { filter?($0) ?? true }
-        .sorted { $0.plannedStart! < $1.plannedStart! }
+    let candidates = tasks.compactMap { task -> (task: MTTask, start: EpochMs, end: EpochMs)? in
+        guard task.kind == .do, task.status == .notStarted, !task.isArchived, !task.isCancelled, !task.isAutoMorning,
+              task.extra?["fixed"]?.boolValue != true, filter?(task) ?? true, let start = task.plannedStart,
+              let end = task.plannedEnd, end > start, start < d1, end > d0 else { return nil }
+        return (task, start, end)
+    }.sorted { ($0.start, $0.task.id) < ($1.start, $1.task.id) }
     let busy = busyItems(events: events, tasks: tasks, subtasks: subtasks)
-    let fixed = busy.filter(\.fixed)
-    let keep = busy.filter { b in !b.fixed && !target.contains { b.kind == .task && b.refId == $0.id } }
-    let need: (MTTask) -> Bool = { t in
-        t.plannedEnd! <= now || t.plannedStart! < now || fixed.contains { overlaps(($0.start, $0.end), (t.plannedStart!, t.plannedEnd!)) } || filter != nil
-    }
-    let moving = target.filter(need)
-    var placed = (fixed + keep).slots
-    var changes: [PlanChange] = []
-    var warnings: [String] = []
-    let startFrom = max(now, d0)
-    for t in moving {
-        let minutes = Int((t.plannedEnd! - t.plannedStart!) / MINUTE)
-        guard let slot = findSlots(minutes: minutes, busy: placed, from: startFrom, until: d1, opts: opts, time: time).first
-                ?? findSlots(minutes: minutes, busy: placed, from: d1, until: time.addDays(d1, 1), opts: opts, time: time).first else {
-            warnings.append("「\(t.title)」を置ける空きが今日・明日にありません"); continue
+    var reserved = busy.filter { $0.fixed || $0.kind != .task }
+    let candidateIDs = Set(candidates.map { $0.task.id })
+    reserved += busy.filter { !$0.fixed && $0.kind == .task && !candidateIDs.contains($0.refId) }
+    var moving: [MTTask] = []
+    for entry in candidates {
+        let conflict = reserved.contains { item in
+            item.calendarID == (entry.task.calendarId ?? MTCalendar.selfId) && item.refId != entry.task.id && overlaps((item.start, item.end), (entry.start, entry.end))
         }
-        placed.append(slot)
-        changes.append(taskChange(t, slot.start, slot.end))
-        warnings += deadlineWarning(t, slot.end, time)
-    }
-    var alts: [Proposal] = []
-    if !moving.isEmpty {
-        var p2 = (fixed + keep).slots
-        var ch: [PlanChange] = []
-        for t in moving {
-            let minutes = Int((t.plannedEnd! - t.plannedStart!) / MINUTE)
-            if let s = findSlots(minutes: minutes, busy: p2, from: d1, until: time.addDays(d1, 1), opts: opts, time: time).first { p2.append(s); ch.append(taskChange(t, s.start, s.end)) }
-        }
-        if !ch.isEmpty {
-            alts.append(Proposal(id: "replan:\(d0):tomorrow", title: "明日に回す", reason: "今日は予定どおりの時間を空けておき、明日の空きに置きます", changes: ch,
-                                 warnings: moving.flatMap { t in deadlineWarning(t, ch.first { $0.id == t.id }?.after.end, time) }))
+        if entry.start < now || conflict || filter != nil {
+            moving.append(entry.task)
+        } else if let item = busy.first(where: { $0.kind == .task && $0.refId == entry.task.id }) {
+            reserved.append(item)
         }
     }
+    let tomorrowEnd = time.addDays(d1, 1)
+    let movingIDs = Set(moving.map(\.id))
+    let existing = reserved + busy.filter { $0.kind == .task && movingIDs.contains($0.refId) }
+
+    func suggestions(from start: EpochMs, includeTomorrow: Bool) -> (changes: [PlanChange], warnings: [String]) {
+        var schedule = existing
+        var changes: [PlanChange] = []
+        var warnings: [String] = []
+        for task in moving {
+            let minutes = planningMinutes(task)
+            let calendarID = task.calendarId ?? MTCalendar.selfId
+            let slots = schedule.filter { $0.calendarID == calendarID && !($0.kind == .task && $0.refId == task.id) }.slots
+            let limit = includeTomorrow ? d1 : tomorrowEnd
+            let proposal = findSlots(minutes: minutes, busy: slots, from: start, until: limit, opts: opts, time: time).first
+            let tomorrow = includeTomorrow
+                ? findSlots(minutes: minutes, busy: slots, from: max(now, d1), until: tomorrowEnd, opts: opts, time: time).first
+                : nil
+            guard let slot = proposal ?? tomorrow else {
+                warnings.append("「\(task.title)」を置ける空きがありません")
+                continue
+            }
+            schedule.removeAll { $0.kind == .task && $0.refId == task.id }
+            schedule.append(BusyItem(id: "task:\(task.id)", title: task.title, start: slot.start, end: slot.end,
+                                     fixed: false, kind: .task, refId: task.id, calendarID: calendarID))
+            changes.append(taskChange(task, slot.start, slot.end))
+            warnings += deadlineWarning(task, slot.end, time)
+        }
+        return (changes, warnings)
+    }
+
+    let (changes, warnings) = suggestions(from: max(now, d0), includeTomorrow: true)
+    let alternate = moving.isEmpty ? ([], []) : suggestions(from: max(now, d1), includeTomorrow: false)
+    let alts = alternate.0.isEmpty || alternate.0 == changes ? [] : [
+        Proposal(id: "replan:\(d0):tomorrow", title: "明日に回す",
+                 reason: "今日は予定どおりの時間を空けておき、明日の空きに置きます", changes: alternate.0, warnings: alternate.1),
+    ]
     return Proposal(id: "replan:\(d0)", title: changes.isEmpty ? "置き直すタスクはありません" : "\(changes.count)件を空き時間に置き直す",
                     reason: "時間の決まった予定は動かさず、終わっていないタスクを今より後の空きに順番に置きます", changes: changes, warnings: warnings, alternatives: alts)
 }
@@ -220,8 +259,9 @@ public func shiftProposal(entity: PlanChange.Entity, id: String, title: String, 
     let d = EpochMs(deltaMin) * MINUTE
     var changes = [PlanChange(entity: entity, id: id, title: title, before: (start, end), after: (start + d, end + d))]
     if entity == .event {
-        for t in tasks where t.sourceEventId == id && t.plannedStart != nil && t.plannedEnd != nil && t.status == .notStarted {
-            changes.append(taskChange(t, t.plannedStart! + d, t.plannedEnd! + d))
+        for task in tasks where task.sourceEventId == id && task.status == .notStarted && !task.isCancelled && !task.isArchived {
+            guard let start = task.plannedStart, let end = task.plannedEnd, end > start else { continue }
+            changes.append(taskChange(task, start + d, end + d))
         }
     }
     let moved = Set(changes.map(\.id))
@@ -267,8 +307,12 @@ public struct PlanIssue: Sendable, Equatable, Identifiable {
 
 public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [MTSubtask], now: EpochMs, from: EpochMs, to: EpochMs, opts: PlanOptions = .default, time: DomainTime = .current) -> [PlanIssue] {
     var out: [PlanIssue] = []
+    guard from < to else { return [] }
+    let tasks = tasks.filter { !$0.isCancelled && !$0.isArchived }
     let busy = busyItems(events: events, tasks: tasks, subtasks: subtasks)
-    let evs = events.filter { !$0.event.allDay && $0.end > from && $0.start < to && $0.end > now - 6 * HOUR }.sorted { $0.start < $1.start }
+    let evs = events.filter { !$0.event.allDay && !$0.isStruck && !$0.event.isArchived && $0.end > $0.start
+        && $0.end > from && $0.start < to && $0.end > now - 6 * HOUR }
+        .sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
 
     // 二重登録
     var dupKeys = Set<String>()
@@ -276,10 +320,11 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         for j in (i + 1)..<evs.count {
             let a = evs[i], b = evs[j]
             if b.start > a.end { break }
+            guard a.event.calendarId == b.event.calendarId else { continue }
             let sameTime = a.start == b.start && a.end == b.end
             let shiftA = a.event.specType == .shift, shiftB = b.event.specType == .shift
             let wp = { (e: EventOccurrence) in e.event.employerId ?? e.event.extra?["spec"]?["details"]?["workplace"]?.stringValue }
-            let sameShift = shiftA && shiftB && overlaps((a.start, a.end), (b.start, b.end)) && wp(a) == wp(b)
+            let sameShift = shiftA && shiftB && overlaps((a.start, a.end), (b.start, b.end)) && wp(a).map { !$0.isEmpty && $0 == wp(b) } == true
             if (sameTime && a.title.trimmingCharacters(in: .whitespaces) == b.title.trimmingCharacters(in: .whitespaces)) || sameShift {
                 let k = [a.id, b.id].sorted().joined(separator: "|")
                 if dupKeys.contains(k) { continue }
@@ -295,6 +340,7 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         for j in (i + 1)..<evs.count {
             let a = evs[i], b = evs[j]
             if b.start >= a.end { break }
+            guard a.event.calendarId == b.event.calendarId else { continue }
             let k = [a.id, b.id].sorted().joined(separator: "|")
             if dupKeys.contains(k) { continue }
             out.append(PlanIssue(id: "ovl:\(k)", kind: .overlap, severity: .warn, title: "「\(a.title)」と「\(b.title)」が重なっています",
@@ -305,9 +351,12 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
     // タスクと予定の重なり → タスクだけを空きへ動かす提案
     for t in tasks where t.kind == .do && t.status == .notStarted {
         guard let s = t.plannedStart, let e = t.plannedEnd, e > now, s < to, e > from else { continue }
-        guard let hit = evs.first(where: { $0.id != t.eventId && overlaps(($0.start, $0.end), (s, e)) }) else { continue }
-        let minutes = Int((e - s) / MINUTE)
-        let others = busy.filter { !($0.kind == .task && $0.refId == t.id) }.slots
+        guard let hit = evs.first(where: {
+            $0.id != t.eventId && $0.masterId != t.eventId && $0.event.calendarId == (t.calendarId ?? MTCalendar.selfId)
+                && overlaps(($0.start, $0.end), (s, e))
+        }) else { continue }
+        let minutes = planningMinutes(t)
+        let others = busy.filter { $0.calendarID == (t.calendarId ?? MTCalendar.selfId) && !($0.kind == .task && $0.refId == t.id) }.slots
         let slots = findSlots(minutes: minutes, busy: others, from: max(now, time.startOfDay(s)), until: time.addDays(time.startOfDay(s), 2), count: 2, opts: opts, time: time)
         out.append(PlanIssue(id: "tovl:\(t.id)", kind: .overlap, severity: .warn, title: "「\(t.title)」が「\(hit.title)」と重なっています",
                              reason: "予定の時間にはタスクを進めにくいため、空き時間への移動を提案します", confident: true, taskIds: [t.id], eventIds: [hit.id],
@@ -317,20 +366,20 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
                              }))
     }
     // 移動時間の不足
-    if evs.count > 1 {
-        for i in 1..<evs.count {
-            let prev = evs[i - 1], next = evs[i]
-            if next.start <= now || next.start < prev.end { continue }
-            let gap = Int((next.start - prev.end) / MINUTE)
-            if gap > 180 { continue }
-            let pa = prev.event.placeName ?? "", pb = next.event.placeName ?? ""
-            if let travel = next.event.travelMinutes, travel > gap {
-                out.append(PlanIssue(id: "travel:\(prev.id):\(next.id)", kind: .travel, severity: .alert, title: "「\(next.title)」に間に合わない恐れ",
-                                     reason: "「\(prev.title)」の終了から\(gap)分しかありません（移動に\(travel)分）", confident: true, taskIds: [], eventIds: [prev.id, next.id], proposals: []))
-            } else if next.event.travelMinutes == nil, !pa.isEmpty, !pb.isEmpty, pa != pb, gap < 60 {
-                out.append(PlanIssue(id: "travel?:\(prev.id):\(next.id)", kind: .travel, severity: .info, title: "「\(next.title)」までの移動時間が未入力",
-                                     reason: "場所が「\(pa)」から「\(pb)」に変わり、間が\(gap)分です。経路が分からないため確かではありません", confident: false, taskIds: [], eventIds: [next.id], proposals: []))
-            }
+    var latestByCalendar: [String: EventOccurrence] = [:]
+    for next in evs {
+        let id = next.event.calendarId
+        let prior = latestByCalendar[id]
+        if prior.map({ next.end > $0.end }) ?? true { latestByCalendar[id] = next }
+        guard let prev = prior, next.start > now, next.start >= prev.end else { continue }
+        let gap = Int((next.start - prev.end) / MINUTE)
+        let pa = prev.event.placeName ?? "", pb = next.event.placeName ?? ""
+        if let travel = next.event.travelMinutes, travel > gap {
+            out.append(PlanIssue(id: "travel:\(prev.id):\(next.id)", kind: .travel, severity: .alert, title: "「\(next.title)」に間に合わない恐れ",
+                                 reason: "「\(prev.title)」の終了から\(gap)分しかありません（移動に\(travel)分）", confident: true, taskIds: [], eventIds: [prev.id, next.id], proposals: []))
+        } else if next.event.travelMinutes == nil, !pa.isEmpty, !pb.isEmpty, pa != pb, gap < 60 {
+            out.append(PlanIssue(id: "travel?:\(prev.id):\(next.id)", kind: .travel, severity: .info, title: "「\(next.title)」までの移動時間が未入力",
+                                 reason: "場所が「\(pa)」から「\(pb)」に変わり、間が\(gap)分です。経路が分からないため確かではありません", confident: false, taskIds: [], eventIds: [next.id], proposals: []))
         }
     }
     // 遅れているタスクが次の予定にかかる
@@ -340,7 +389,8 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         var end: EpochMs?
         if case .estimate(let at) = eta { end = at } else if delayInfo(t, now: now).delayed { end = now }
         guard let end else { continue }
-        if let next = evs.first(where: { $0.start > now && $0.start < end + EpochMs($0.event.travelMinutes ?? 0) * MINUTE }) {
+        if let next = evs.first(where: { $0.event.calendarId == (t.calendarId ?? MTCalendar.selfId) && $0.start > now
+            && $0.start < end + EpochMs($0.event.travelMinutes ?? 0) * MINUTE }) {
             let isEst: Bool = { if case .estimate = eta { return true }; return false }()
             out.append(PlanIssue(id: "late:\(t.id):\(next.id)", kind: .lateRisk, severity: .warn, title: "「\(t.title)」が「\(next.title)」にかかりそう",
                                  reason: isEst ? "実績から見た終了の見込みは\(time.hm(end))です" : "予定の終了を過ぎて続いています", confident: isEst, taskIds: [t.id], eventIds: [next.id], proposals: []))
@@ -351,14 +401,21 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         guard let dl = t.deadline, dl > now, dl <= to + 14 * DAY, let est = t.estimateMinutes else { continue }
         let rem = max(0, est - Int(workedMs(t, at: now) / MINUTE))
         if rem == 0 { continue }
-        var planned = 0
-        if let s = t.plannedStart, let e = t.plannedEnd, e > now { planned += Int((e - max(now, s)) / MINUTE) }
-        for s in subtasks where s.taskId == t.id && !s.done {
-            if let a = s.plannedStart, let b = s.plannedEnd, b > now { planned += Int((b - max(now, a)) / MINUTE) }
+        var scheduled: [(EpochMs, EpochMs)] = []
+        if let start = t.plannedStart, let end = t.plannedEnd { scheduled.append((start, end)) }
+        for subtask in subtasks where subtask.taskId == t.id && !subtask.done {
+            if let start = subtask.plannedStart, let end = subtask.plannedEnd { scheduled.append((start, end)) }
         }
-        let days = max(1, Int(ceil(Double(dl - time.startOfDay(now)) / Double(DAY))))
-        let free = (0..<days).flatMap { freeSlots(day: time.addDays(time.startOfDay(now), $0), busy: busy.slots, opts: opts, after: now, time: time) }
-            .filter { $0.start < dl }.reduce(0) { $0 + Int((min($1.end, dl) - $1.start) / MINUTE) }
+        let planned = Int(unionMilliseconds(scheduled, from: now, to: dl) / MINUTE)
+        let d0 = time.startOfDay(now)
+        let lastDay = time.startOfDay(dl - 1)
+        let distance = time.calendar.dateComponents([.day], from: time.date(d0), to: time.date(lastDay)).day ?? 0
+        let ownBusy = busy.filter { $0.calendarID == (t.calendarId ?? MTCalendar.selfId) }.slots
+        let free = (0...max(0, distance)).flatMap {
+            freeSlots(day: time.addDays(d0, $0), busy: ownBusy, opts: opts, after: now, minMinutes: 1, time: time)
+        }.reduce(0) { minutes, slot in
+            minutes + Int(max(0, min(slot.end, dl) - slot.start) / MINUTE)
+        }
         let needMore = rem - planned
         if needMore <= 0 { continue }
         let p = sessionsProposal(t, totalMinutes: needMore, sessionMinutes: min(60, needMore), busy: busy, now: now, until: dl, opts: opts, time: time)
@@ -373,7 +430,9 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
     // 前のタスクが終わっていない
     let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     for t in tasks where !t.isDone {
-        let deps = (t.extra?["dependsOn"]?.arrayValue ?? []).compactMap { $0.stringValue }.compactMap { byId[$0] }.filter { !$0.isDone }
+        var seen = Set([t.id])
+        let deps = (t.extra?["dependsOn"]?.arrayValue ?? []).compactMap(\.stringValue)
+            .filter { seen.insert($0).inserted }.compactMap { byId[$0] }.filter { !$0.isDone }
         guard !deps.isEmpty, let s = t.plannedStart, s < to, s >= from else { continue }
         out.append(PlanIssue(id: "dep:\(t.id)", kind: .dependency, severity: .info, title: "「\(t.title)」の前に終えるタスクがあります",
                              reason: deps.map { "「\($0.title)」" }.joined(separator: "、") + "が未完了です", confident: true, taskIds: [t.id] + deps.map(\.id), eventIds: [], proposals: []))
@@ -381,13 +440,12 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
     // 詰め込み（活動時間の85%超）
     var d = time.startOfDay(from)
     while d < to {
-        let win = (opts.toHour - opts.fromHour) * 60
-        let dayEnd = opts.toHour >= 24 ? time.addDays(d, 1) : time.at(day: d, hour: opts.toHour)
-        let used = unionMinutes(busy, from: time.at(day: d, hour: opts.fromHour), to: dayEnd)
-        if win > 0, Double(used) / Double(win) > 0.85 {
+        let valid = (0...23).contains(opts.fromHour) && (1...24).contains(opts.toHour) && opts.toHour > opts.fromHour
+        let filled = 1 - freeRatio(day: d, busy: busy.filter { $0.calendarID == MTCalendar.selfId }, fromHour: opts.fromHour, toHour: opts.toHour, time: time)
+        if valid, filled > 0.85 {
             let c = time.calendar.dateComponents([.month, .day], from: time.date(d))
             out.append(PlanIssue(id: "load:\(d)", kind: .overload, severity: .info, title: "\(c.month ?? 0)/\(c.day ?? 0)は予定が詰まっています",
-                                 reason: "\(opts.fromHour)〜\(opts.toHour)時の\(Int((Double(used) / Double(win) * 100).rounded()))%が埋まっています。休む時間も残しましょう", confident: true, taskIds: [], eventIds: [], proposals: []))
+                                 reason: "\(opts.fromHour)〜\(opts.toHour)時の\(Int((filled * 100).rounded()))%が埋まっています。休む時間も残しましょう", confident: true, taskIds: [], eventIds: [], proposals: []))
         }
         d = time.addDays(d, 1)
     }

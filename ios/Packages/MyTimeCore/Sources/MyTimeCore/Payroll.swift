@@ -184,28 +184,36 @@ public struct ShiftPayResult: Equatable, Sendable {
 public enum PayCalculator {
     /// 1回の勤務。breakOverride：その予定に休憩が入力されていればそれを使う
     public static func shift(start: EpochMs, end: EpochMs, profile p: PayProfile, breakOverride: Int? = nil, time: DomainTime = .current) -> ShiftPayResult? {
-        guard end > start else { return nil }
-        let scheduled = Int((end - start) / MINUTE)
-        let ruleBreak = p.breakRules.filter { $0.applies(scheduled) }.max { $0.overMinutes < $1.overMinutes }?.breakMinutes ?? 0
+        let (elapsed, overflow) = end.subtractingReportingOverflow(start)
+        guard !overflow, elapsed >= MINUTE else { return nil }
+        let scheduled = Int(elapsed / MINUTE)
+        let ruleBreak = p.breakRules.filter { $0.overMinutes >= 0 && $0.breakMinutes >= 0 && $0.applies(scheduled) }
+            .max { ($0.overMinutes, $0.breakMinutes) < ($1.overMinutes, $1.breakMinutes) }?.breakMinutes ?? 0
         let brk = min(scheduled, max(0, breakOverride ?? ruleBreak))
         let unit = max(1, p.unitMinutes)
-        let work = Int(p.unitRounding.apply(Double(scheduled - brk) / Double(unit))) * unit
+        guard let units = Int(exactly: p.unitRounding.apply(Double(scheduled - brk) / Double(unit))) else { return nil }
+        let (work, workOverflow) = units.multipliedReportingOverflow(by: unit)
+        guard !workOverflow else { return nil }
         let transport: Int
+        let fare = max(0, p.transportAmount)
         switch p.transportMode {
         case .none, .monthly: transport = 0
-        case .perShift, .oneWay: transport = p.transportAmount
-        case .roundTrip: transport = p.transportAmount * 2
+        case .perShift, .oneWay: transport = fare
+        case .roundTrip:
+            let (roundTrip, overflow) = fare.multipliedReportingOverflow(by: 2)
+            guard !overflow else { return nil }
+            transport = roundTrip
         }
-        guard let wage = p.hourlyWage, wage >= 0 else {
+        guard let wage = p.hourlyWage, wage.isFinite, wage >= 0 else {
             return ShiftPayResult(scheduledMinutes: scheduled, breakMinutes: brk, workMinutes: work, basePay: 0, premiumPay: 0, pay: 0, transport: transport, belowLegalBreak: brk < legalMinimumBreak(scheduledMinutes: scheduled))
         }
         let perMinute = wage / 60
         let base = perMinute * Double(work)
         var premium = 0.0
-        for r in p.premiums {
+        for r in p.premiums where r.rate.isFinite && r.rate >= 0 {
             switch r.kind {
             case .overtime:
-                premium += perMinute * Double(max(0, work - r.thresholdMinutes)) * r.rate
+                premium += perMinute * Double(max(0, work - max(0, r.thresholdMinutes))) * r.rate
             case .night:
                 // 深夜の時間帯と勤務の重なり（休憩はどこで取るか分からないため差し引かない）
                 premium += perMinute * Double(min(work, nightOverlap(start: start, end: end, from: r.fromMinute, to: r.toMinute, time: time))) * r.rate
@@ -213,21 +221,25 @@ public enum PayCalculator {
                 if r.weekdays.contains(time.weekday(start)) { premium += base * r.rate }
             }
         }
-        let pay = Int(p.yenRounding.apply(base + premium))
-        return ShiftPayResult(scheduledMinutes: scheduled, breakMinutes: brk, workMinutes: work, basePay: Int(p.yenRounding.apply(base)),
-                              premiumPay: pay - Int(p.yenRounding.apply(base)), pay: pay, transport: transport,
+        guard let basePay = Int(exactly: p.yenRounding.apply(base)),
+              let pay = Int(exactly: p.yenRounding.apply(base + premium)),
+              pay <= Int.max - transport else { return nil }
+        return ShiftPayResult(scheduledMinutes: scheduled, breakMinutes: brk, workMinutes: work, basePay: basePay,
+                              premiumPay: pay - basePay, pay: pay, transport: transport,
                               belowLegalBreak: brk < legalMinimumBreak(scheduledMinutes: scheduled))
     }
 
     /// 勤務と、毎日の時間帯（from〜to。from > to は日をまたぐ）が重なる分数
     static func nightOverlap(start: EpochMs, end: EpochMs, from: Int, to: Int, time: DomainTime) -> Int {
+        guard (0..<1_440).contains(from), (0...1_440).contains(to), from != to else { return 0 }
         var total: EpochMs = 0
         var day = time.addDays(time.startOfDay(start), -1)
         while day < end {
-            let s = day + EpochMs(from) * MINUTE
-            let e = from < to ? day + EpochMs(to) * MINUTE : time.addDays(day, 1) + EpochMs(to) * MINUTE
-            total += max(0, min(end, e) - max(start, s))
-            day = time.addDays(day, 1)
+            let nextDay = time.addDays(day, 1)
+            let windowStart = time.at(day: day, hour: from / 60, minute: from % 60)
+            let windowEnd = time.at(day: from < to ? day : nextDay, hour: to / 60, minute: to % 60)
+            total += max(0, min(end, windowEnd) - max(start, windowStart))
+            day = nextDay
         }
         return Int(total / MINUTE)
     }
@@ -261,17 +273,23 @@ public enum PaySchedule {
         var closing = dayOfMonth(day, p.closingDay, time: time)
         if day > closing { closing = dayOfMonth(time.addMonths(dayOfMonth(day, 1, time: time), 1), p.closingDay, time: time) }
         let prevClosing = dayOfMonth(time.addMonths(dayOfMonth(closing, 1, time: time), -1), p.closingDay, time: time)
-        let payMonth = time.addMonths(dayOfMonth(closing, 1, time: time), p.paydayMonthOffset)
         return PayPeriod(from: time.addDays(prevClosing, 1), to: time.addDays(closing, 1), closing: closing,
-                         payday: dayOfMonth(payMonth, p.paydayDay, time: time))
+                         payday: payday(forClosing: closing, profile: p, time: time))
+    }
+
+    public static func payday(forClosing closing: EpochMs, profile: PayProfile, time: DomainTime = .current) -> EpochMs {
+        let offset = min(12, max(0, profile.paydayMonthOffset))
+        let payMonth = time.addMonths(dayOfMonth(closing, 1, time: time), offset)
+        return dayOfMonth(payMonth, profile.paydayDay, time: time)
     }
 
     /// now 以降で最初の支給日の期間（今日が支給日なら今日）
     public static func nextPayPeriod(after now: EpochMs, profile p: PayProfile, time: DomainTime = .current) -> PayPeriod {
         let today = time.startOfDay(now)
         // 支給は締めの数か月後なので、何か月か前の期間から順に探す
-        var probe = time.addMonths(today, -(p.paydayMonthOffset + 1))
-        for _ in 0..<(p.paydayMonthOffset + 4) {
+        let offset = min(12, max(0, p.paydayMonthOffset))
+        var probe = time.addMonths(today, -(offset + 1))
+        for _ in 0..<(offset + 4) {
             let per = period(containing: probe, profile: p, time: time)
             if per.payday >= today { return per }
             probe = per.to
@@ -310,9 +328,11 @@ public struct PayrollSummary: Equatable, Sendable {
 public enum Payroll {
     /// 勤務先の勤務（予定）を計算する
     public static func lines(occurrences: [EventOccurrence], employers: [MTEmployer], time: DomainTime = .current) -> [ShiftLine] {
-        let byId = Dictionary(uniqueKeysWithValues: employers.map { ($0.id, $0) })
-        return occurrences.compactMap { o in
-            guard let eid = o.event.employerId, let emp = byId[eid] else { return nil }
+        let byId = Dictionary(employers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        return occurrences.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.compactMap { o in
+            guard !o.event.allDay, !o.isStruck, seen.insert(o.id).inserted,
+                  let eid = o.event.employerId, let emp = byId[eid] else { return nil }
             let p = emp.pay
             let brk = o.event.extra?["spec"]?["details"]?["breakMinutes"]?.intValue.map(Int.init)
             guard let planned = PayCalculator.shift(start: o.start, end: o.end, profile: p, breakOverride: brk, time: time) else { return nil }
@@ -321,18 +341,37 @@ public enum Payroll {
     }
 
     public static func summary(_ lines: [ShiftLine]) -> PayrollSummary {
-        PayrollSummary(total: lines.reduce(0) { $0 + $1.best.total },
-                              workMinutes: lines.reduce(0) { $0 + $1.best.workMinutes }, shifts: lines.count)
+        PayrollSummary(total: lines.reduce(0) { addNonnegative($0, $1.best.total) },
+                       workMinutes: lines.reduce(0) { addNonnegative($0, $1.best.workMinutes) }, shifts: lines.count)
     }
 
     /// 期間の合計。月ごとの定額の交通費は、期間に勤務が1回でもあれば1回だけ足す
     public static func periodTotal(_ lines: [ShiftLine], profile: PayProfile) -> Int {
         let s = summary(lines).total
-        return s + (profile.transportMode == .monthly && !lines.isEmpty ? profile.transportAmount : 0)
+        return addNonnegative(s, profile.transportMode == .monthly && !lines.isEmpty ? profile.transportAmount : 0)
+    }
+
+    private static func addNonnegative(_ total: Int, _ amount: Int) -> Int {
+        let (next, overflow) = total.addingReportingOverflow(max(0, amount))
+        return overflow ? Int.max : next
     }
 }
 
 // MARK: - MyMoney など外部へ渡すための形（いまは書き出しだけ。自動送信はしない）
+
+public func parsePayrollAmount(_ text: String) -> Int? {
+    let normalized = text.folding(options: .widthInsensitive, locale: Locale(identifier: "ja_JP"))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    var amount = normalized
+    if amount.hasPrefix("¥") { amount.removeFirst() }
+    if amount.hasSuffix("円") { amount.removeLast() }
+    let groups = amount.split(separator: ",", omittingEmptySubsequences: false)
+    guard groups.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (0x30...0x39).contains($0) } }) else { return nil }
+    if groups.count > 1 {
+        guard (1...3).contains(groups[0].count), groups.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
+    }
+    return Int(groups.joined())
+}
 
 public struct PayrollExport: Codable, Equatable, Sendable {
     public struct Employer: Codable, Equatable, Sendable {
@@ -360,5 +399,46 @@ public struct PayrollExport: Codable, Equatable, Sendable {
     public var periods: [Period]
     public init(exportedAt: EpochMs, employers: [Employer], shifts: [Shift], periods: [Period]) {
         self.exportedAt = exportedAt; self.employers = employers; self.shifts = shifts; self.periods = periods
+    }
+}
+
+public extension PayrollExport {
+    /// The selected dates bound which shifts are listed. Payment estimates use the full closing period.
+    static func selected(employers: [MTEmployer], lines: [ShiftLine], confirmed: [ConfirmedPay], from: EpochMs, to: EpochMs,
+                         now: EpochMs, includeShifts: Bool, time: DomainTime = .current) -> PayrollExport {
+        let employers = employers.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        let employees = Set(employers.map(\.id))
+        let eligibleLines = lines.filter { employees.contains($0.employerId) }
+        let selectedLines = eligibleLines.filter { $0.start >= from && $0.start < to }
+        let selectedShifts = includeShifts ? selectedLines.map {
+            Shift(id: $0.id, employerId: $0.employerId, start: $0.start, end: $0.end,
+                  workMinutes: $0.best.workMinutes, pay: $0.best.pay, transport: $0.best.transport)
+        } : []
+        let linesByEmployer = Dictionary(grouping: eligibleLines, by: \.employerId)
+        let selectedByEmployer = Dictionary(grouping: selectedLines, by: \.employerId)
+        let confirmedByEmployer = Dictionary(grouping: confirmed, by: \.employerId)
+        var periods: [Period] = []
+        for employer in employers {
+            let profile = employer.pay
+            let pay = Dictionary((confirmedByEmployer[employer.id] ?? []).map { ($0.closing, $0) }, uniquingKeysWith: {
+                $0.confirmedAt >= $1.confirmedAt ? $0 : $1
+            })
+            let represented = Set((selectedByEmployer[employer.id] ?? []).map {
+                PaySchedule.period(containing: $0.start, profile: profile, time: time).closing
+            })
+            let closings = represented.union(pay.keys.filter { $0 >= from && $0 < to })
+            let ownLines = linesByEmployer[employer.id] ?? []
+            for closing in closings.sorted() {
+                let period = PaySchedule.period(containing: closing, profile: profile, time: time)
+                let periodLines = period.closing == closing ? ownLines.filter { $0.start >= period.from && $0.start < period.to } : []
+                periods.append(.init(employerId: employer.id, closing: closing,
+                                     payday: PaySchedule.payday(forClosing: closing, profile: profile, time: time),
+                                     predicted: Payroll.periodTotal(periodLines, profile: profile),
+                                     confirmedAmount: pay[closing]?.amount))
+            }
+        }
+        return PayrollExport(exportedAt: now, employers: employers.map { .init(id: $0.id, name: $0.name) },
+                             shifts: selectedShifts.sorted { ($0.start, $0.id) < ($1.start, $1.id) },
+                             periods: periods.sorted { ($0.payday, $0.employerId) < ($1.payday, $1.employerId) })
     }
 }

@@ -13,8 +13,11 @@ public struct BusyItem: Sendable, Equatable {
     public var kind: Kind
     /// 元の予定・タスク・サブタスクの ID
     public var refId: String
-    public init(id: String, title: String, start: EpochMs, end: EpochMs, fixed: Bool, kind: Kind = .event, refId: String = "") {
-        self.id = id; self.title = title; self.start = start; self.end = end; self.fixed = fixed; self.kind = kind; self.refId = refId
+    public var calendarID: String
+    public init(id: String, title: String, start: EpochMs, end: EpochMs, fixed: Bool,
+                kind: Kind = .event, refId: String = "", calendarID: String = MTCalendar.selfId) {
+        self.id = id; self.title = title; self.start = start; self.end = end
+        self.fixed = fixed; self.kind = kind; self.refId = refId; self.calendarID = calendarID
     }
 }
 
@@ -22,16 +25,19 @@ public struct BusyItem: Sendable, Equatable {
 public func busyItems(events: [EventOccurrence], tasks: [MTTask], subtasks: [MTSubtask] = []) -> [BusyItem] {
     var out: [BusyItem] = []
     for e in events where !e.event.allDay && !e.isStruck && !e.event.isArchived && e.end > e.start {
-        out.append(BusyItem(id: "event:\(e.id)", title: e.title, start: e.start, end: e.end, fixed: true, kind: .event, refId: e.id))
-        if let tm = e.event.travelMinutes, tm > 0 { out.append(BusyItem(id: "buffer:\(e.id)", title: "\(e.title)への移動", start: e.start - EpochMs(tm) * MINUTE, end: e.start, fixed: true, kind: .buffer, refId: e.id)) }
+        out.append(BusyItem(id: "event:\(e.id)", title: e.title, start: e.start, end: e.end, fixed: true, kind: .event, refId: e.id, calendarID: e.event.calendarId))
+        if let tm = e.event.travelMinutes, tm > 0 { out.append(BusyItem(id: "buffer:\(e.id)", title: "\(e.title)への移動", start: e.start - EpochMs(tm) * MINUTE, end: e.start, fixed: true, kind: .buffer, refId: e.id, calendarID: e.event.calendarId)) }
     }
     let open = tasks.filter { $0.kind == .do && !$0.isDone && !$0.isArchived && !$0.isCancelled }
     for t in open {
-        if let s = t.plannedStart, let e = t.plannedEnd, e > s { out.append(BusyItem(id: "task:\(t.id)", title: t.title, start: s, end: e, fixed: false, kind: .task, refId: t.id)) }
+        if let s = t.plannedStart, let e = t.plannedEnd, e > s { out.append(BusyItem(id: "task:\(t.id)", title: t.title, start: s, end: e, fixed: false, kind: .task, refId: t.id, calendarID: t.calendarId ?? MTCalendar.selfId)) }
     }
-    let openIDs = Set(open.map(\.id))
-    for s in subtasks where !s.done && openIDs.contains(s.taskId) {
-        if let a = s.plannedStart, let b = s.plannedEnd, b > a { out.append(BusyItem(id: "session:\(s.id)", title: s.title, start: a, end: b, fixed: false, kind: .session, refId: s.id)) }
+    let parentCalendars = Dictionary(open.map { ($0.id, $0.calendarId ?? MTCalendar.selfId) }, uniquingKeysWith: { first, _ in first })
+    for subtask in subtasks where !subtask.done {
+        if let calendarID = parentCalendars[subtask.taskId], let start = subtask.plannedStart, let end = subtask.plannedEnd, end > start {
+            out.append(BusyItem(id: "session:\(subtask.id)", title: subtask.title, start: start, end: end,
+                                fixed: false, kind: .session, refId: subtask.id, calendarID: calendarID))
+        }
     }
     return out.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
 }
