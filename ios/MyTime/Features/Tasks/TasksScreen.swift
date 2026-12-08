@@ -25,6 +25,8 @@ struct TasksScreen: View {
     /// 複数を選んでまとめて操作する（完了・今日に・フラグ・削除）
     @State private var selecting = false
     @State private var picked: Set<String> = []
+    @State private var pendingDeletion: [MTTask] = []
+    @State private var confirmBatchDeletion = false
 
     enum Filter: String, CaseIterable, Identifiable {
         case open = "未完了", today = "今日", late = "期限切れ", inbox = "未割当", check = "確認", flagged = "フラグ", done = "完了"
@@ -125,7 +127,7 @@ struct TasksScreen: View {
                 if selecting { selectionBar(list).followsTabBar() } else { searchBar.followsTabBar() }
             }
             // 選んでいるときは、見出しに選んだ数
-            .navigationTitle(selecting ? (picked.isEmpty ? "項目を選択" : "\(picked.count)件を選択") : "タスク")
+            .navigationTitle(selectionTitle(list))
             .refreshable { await model.refreshAll() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -157,6 +159,14 @@ struct TasksScreen: View {
 
             }
             .sheet(isPresented: $showSettings) { TaskSettingsSheet().environment(model) }
+            .confirmationDialog("選択したタスクを削除しますか？", isPresented: $confirmBatchDeletion, titleVisibility: .visible) {
+                Button("\(pendingDeletion.count)件を削除", role: .destructive) {
+                    let visible = Set(list.map(\.id))
+                    bulkDelete(pendingDeletion.filter { visible.contains($0.id) })
+                    pendingDeletion = []
+                }
+                Button("キャンセル", role: .cancel) { pendingDeletion = [] }
+            }
             .animation(Motion.pop, value: filter)
             .animation(Motion.pop, value: showLife)
             .animation(Motion.pop, value: showNext)
@@ -174,17 +184,34 @@ struct TasksScreen: View {
 
     // MARK: 複数の選択
 
-    /// 選んでいるときの下の操作（すべて選ぶ・完了・今日に・フラグ・削除）。どれも振って元に戻せる
+    private func chosenTasks(_ list: [MTTask]) -> [MTTask] {
+        list.filter { picked.contains($0.id) }
+    }
+
+    private func selectionTitle(_ list: [MTTask]) -> String {
+        guard selecting else { return "タスク" }
+        let count = chosenTasks(list).count
+        return count == 0 ? "項目を選択" : "\(count)件を選択"
+    }
+
+    private func canCompleteInBatch(_ task: MTTask) -> Bool {
+        !task.isDone && !task.isCancelled && task.specType != .morning && task.specType != .cleaning
+    }
+
     private func selectionBar(_ list: [MTTask]) -> some View {
-        let chosen = model.tasks.filter { picked.contains($0.id) }
+        let chosen = chosenTasks(list)
+        let all = chosen.count == list.count
         return HStack(spacing: 4) {
-            barButton(picked.count == list.count && !list.isEmpty ? "すべて外す" : "すべて選ぶ", "checklist") {
-                withAnimation(.snappy) { picked = picked.count == list.count ? [] : Set(list.map(\.id)) }
-            }
-            barButton("完了", "checkmark.circle") { bulkFinish(chosen) }.disabled(chosen.allSatisfy(\.isDone))
-            barButton("今日に", "sun.max") { bulkToday(chosen) }.disabled(!chosen.contains { $0.kind == .do && !$0.isDone })
+            barButton(all && !list.isEmpty ? "すべて外す" : "すべて選ぶ", "checklist") {
+                withAnimation(.snappy) { picked = all ? [] : Set(list.map(\.id)) }
+            }.disabled(list.isEmpty)
+            barButton("完了", "checkmark.circle") { bulkFinish(chosen) }.disabled(!chosen.contains(where: canCompleteInBatch))
+            barButton("今日に", "sun.max") { bulkToday(chosen) }.disabled(!chosen.contains { $0.kind == .do && !$0.isDone && !$0.isCancelled })
             barButton("フラグ", "flag") { bulkFlag(chosen) }.disabled(chosen.isEmpty)
-            barButton("削除", "trash", tint: .red) { bulkDelete(chosen) }.disabled(chosen.isEmpty)
+            barButton("削除", "trash", tint: .red) {
+                pendingDeletion = chosen
+                confirmBatchDeletion = true
+            }.disabled(chosen.isEmpty)
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .glass(Capsule(), interactive: true)
@@ -206,49 +233,82 @@ struct TasksScreen: View {
 
     private func endSelecting() { withAnimation(.snappy) { selecting = false; picked = [] } }
 
-    private func bulkFinish(_ xs: [MTTask]) {
-        let targets = xs.filter { !$0.isDone }
-        let snaps = targets
-        model.perform("\(targets.count)件を完了しました", undo: { for t in snaps { try model.repo.saveTask(t, isNew: false) } }) {
-            for t in targets {
-                if t.kind == .check { try model.repo.toggleCheck(t.id); continue }
-                if t.status == .notStarted { try model.repo.taskAction(t.id, .start) }
-                try model.repo.taskAction(t.id, .finish)
+    private func bulkFinish(_ tasks: [MTTask]) {
+        let targets = tasks.filter(canCompleteInBatch)
+        updateBatch(targets, message: "\(targets.count)件を完了しました") { task in
+            if task.kind == .check {
+                try model.repo.toggleCheck(task.id)
+            } else {
+                if task.status == .notStarted { try model.repo.taskAction(task.id, .start) }
+                try model.repo.taskAction(task.id, .finish)
             }
         }
-        endSelecting()
     }
 
-    private func bulkToday(_ xs: [MTTask]) {
-        let targets = xs.filter { $0.kind == .do && !$0.isDone }
-        let d0 = model.time.startOfDay(model.now)
-        model.perform("\(targets.count)件を今日に入れました", undo: { for t in targets { try model.repo.saveTask(t, isNew: false) } }) {
-            for t in targets {
-                var x = t
-                // 時刻が今日でないものは時刻を外して、今日の日付だけに
-                if let s = x.plannedStart, model.time.isSameDay(s, model.now) { continue }
-                x.plannedStart = nil; x.plannedEnd = nil
-                x.extra = (x.extra ?? .object([:])).merging(.object(["onDay": .number(Double(d0))]))
-                try model.repo.saveTask(x, isNew: false)
+    private func bulkToday(_ tasks: [MTTask]) {
+        let today = model.time.startOfDay(model.now)
+        let targets = tasks.filter { task in
+            guard task.kind == .do, !task.isDone, !task.isCancelled else { return false }
+            guard let assigned = task.plannedStart ?? task.onDay else { return true }
+            return !model.time.isSameDay(assigned, today)
+        }
+        updateBatch(targets, message: "\(targets.count)件を今日に入れました") { task in
+            var task = task
+            task.plannedStart = nil
+            task.plannedEnd = nil
+            task.extra = (task.extra ?? .object([:])).merging(.object(["onDay": .number(Double(today))]))
+            try model.repo.saveTask(task, isNew: false)
+        }
+    }
+
+    private func bulkFlag(_ tasks: [MTTask]) {
+        let flag = tasks.contains { !$0.flagged }
+        updateBatch(tasks.filter { $0.flagged != flag }, message: flag ? "フラグを付けました" : "フラグを外しました") { task in
+            var task = task
+            task.flagged = flag
+            try model.repo.saveTask(task, isNew: false)
+        }
+    }
+
+    private func updateBatch(_ tasks: [MTTask], message: String, apply: (MTTask) throws -> Void) {
+        guard !tasks.isEmpty else { return }
+        let repo = model.repo
+        var applied: [String: JSONValue] = [:]
+        let saved = model.perform(message, undo: {
+            try repo.store.transaction {
+                guard tasks.allSatisfy({ repo.task($0.id)?.json == applied[$0.id] }) else {
+                    throw RepositoryError("このあとに変更があるため、まとめた操作を元に戻せません")
+                }
+                for task in tasks { try repo.saveTask(task, isNew: false) }
+            }
+        }) {
+            try repo.store.transaction {
+                for task in tasks {
+                    guard repo.task(task.id)?.json == task.json else { throw RepositoryError("選んだタスクが変わりました") }
+                    try apply(task)
+                    applied[task.id] = repo.task(task.id)?.json
+                }
             }
         }
-        endSelecting()
+        if saved { endSelecting() }
     }
 
-    private func bulkFlag(_ xs: [MTTask]) {
-        // ひとつでもフラグのないものがあれば付ける。全部付いていれば外す
-        let on = xs.contains { !$0.flagged }
-        model.perform(on ? "フラグを付けました" : "フラグを外しました", undo: { for t in xs { try model.repo.saveTask(t, isNew: false) } }) {
-            for t in xs where t.flagged != on { var x = t; x.flagged = on; try model.repo.saveTask(x, isNew: false) }
+    private func bulkDelete(_ tasks: [MTTask]) {
+        guard !tasks.isEmpty else { return }
+        let repo = model.repo
+        let saved = model.perform("\(tasks.count)件を削除しました", undo: {
+            try repo.store.transaction {
+                for task in tasks { try repo.restoreDeletedTask(task) }
+            }
+        }) {
+            try repo.store.transaction {
+                for task in tasks {
+                    guard repo.task(task.id)?.json == task.json else { throw RepositoryError("選んだタスクが変わりました") }
+                    try repo.deleteTask(task.id)
+                }
+            }
         }
-        endSelecting()
-    }
-
-    private func bulkDelete(_ xs: [MTTask]) {
-        model.perform("\(xs.count)件を削除しました", undo: { for t in xs { try model.repo.restoreDeletedTask(t) } }) {
-            for t in xs { try model.repo.deleteTask(t.id) }
-        }
-        endSelecting()
+        if saved { endSelecting() }
     }
 
     // MARK: 上の部品
