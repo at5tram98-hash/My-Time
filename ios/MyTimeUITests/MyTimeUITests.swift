@@ -182,7 +182,9 @@ final class MyTimeUITests: XCTestCase {
         let quiet = app.switches["通常通知を休む時間帯"]
         scrollTo(quiet)
         XCTAssertEqual(quiet.value as? String, "0")
-        quiet.tap()
+        // SwiftUI exposes the label and switch as a row-wide element. Tap the trailing switch.
+        quiet.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertEqual(quiet.value as? String, "1")
         XCTAssertTrue(save.isEnabled)
         capture("notification-policy")
         save.tap()
