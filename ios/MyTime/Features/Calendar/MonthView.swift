@@ -278,6 +278,8 @@ struct MonthView: View {
             } else if !items.isEmpty {
                 HStack(spacing: 2) {
                     ForEach(items.prefix(3)) { it in Circle().fill(dotColor(it)).frame(width: 5, height: 5) }
+                    // 4件以上は、点の横に小さな「+」（多い日が一目でわかる）
+                    if items.count > 3 { Image(systemName: "plus").font(.system(size: 6, weight: .heavy)).foregroundStyle(.secondary) }
                 }
                 .padding(.top, 2)
             }
@@ -295,13 +297,19 @@ struct MonthView: View {
         }
         .contextMenu {
             Button("この日を開く", systemImage: "calendar.day.timeline.left") { onOpenDay(d, .center) }
+            // 今日なら次のちょうどの時刻から（ほかの日は9時）
             Button("新しい予定", systemImage: "plus") {
-                let s = d + 9 * HOUR
+                let s = model.defaultStart(on: d)
                 router.open(.editor(EditorSeed(kind: .event, start: s, end: s + HOUR)))
             }
             Button("新しいタスク", systemImage: "checklist") {
-                let s = d + 9 * HOUR
+                let s = model.defaultStart(on: d)
                 router.open(.editor(EditorSeed(kind: .task, start: s, end: s + HOUR)))
+            }
+            // その日のタスクだけを一覧で（完了の丸を押せる）
+            let taskCount = items.filter { if case .task = $0 { return true } else { return false } }.count
+            if taskCount > 0 {
+                Button("この日のタスク（\(taskCount)件）", systemImage: "checklist.checked") { router.open(.dayTasks(d)) }
             }
             Button("チェックポイント", systemImage: "flag.checkered") {
                 router.open(.checkpoint(Checkpoint(id: model.repo.newId(), title: "", at: d + 8 * HOUR)))

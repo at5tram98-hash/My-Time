@@ -22,6 +22,9 @@ struct TasksScreen: View {
     /// 一番上の「次にやること」の行を出すか
     @AppStorage("tasks.showNext") private var showNext = true
     @Namespace private var filterNS
+    /// 複数を選んでまとめて操作する（完了・今日に・フラグ・削除）
+    @State private var selecting = false
+    @State private var picked: Set<String> = []
 
     enum Filter: String, CaseIterable, Identifiable {
         case open = "未完了", today = "今日", late = "期限切れ", inbox = "未割当", check = "確認", flagged = "フラグ", done = "完了"
@@ -82,6 +85,11 @@ struct TasksScreen: View {
                                 if est > 0 {
                                     Text("約\(lateText(est))").font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                                 }
+                                // 期限切れ：まとめて今日へ（日付だけ。振ると戻せる）
+                                if title == "期限切れ" && !selecting && items.contains(where: { $0.kind == .do && !(($0.plannedStart).map { model.time.isSameDay($0, model.now) } ?? false) }) {
+                                    Button("すべて今日に") { bulkToday(items) }
+                                        .font(.caption.weight(.semibold)).buttonStyle(.borderless)
+                                }
                                 GlassPill(text: "\(items.count)", tint: tint)
                             }
                             .textCase(nil)
@@ -113,8 +121,11 @@ struct TasksScreen: View {
             .listStyle(.insetGrouped)
             .dockTabBarOnScroll()
             // 下に浮かぶガラスの検索欄（右の＋で新しいタスク。書いた言葉をそのまま名前にして入力画面へ）
-            .safeAreaInset(edge: .bottom) { searchBar.followsTabBar() }
-            .navigationTitle("タスク")
+            .safeAreaInset(edge: .bottom) {
+                if selecting { selectionBar(list).followsTabBar() } else { searchBar.followsTabBar() }
+            }
+            // 選んでいるときは、見出しに選んだ数
+            .navigationTitle(selecting ? (picked.isEmpty ? "項目を選択" : "\(picked.count)件を選択") : "タスク")
             .refreshable { await model.refreshAll() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -125,6 +136,7 @@ struct TasksScreen: View {
                             Label("追加した順", systemImage: "plus.circle").tag("created")
                             Label("名前の順", systemImage: "textformat").tag("title")
                         }
+                        Button("選択", systemImage: "checkmark.circle") { withAnimation(.snappy) { selecting = true; picked = [] } }
                         Picker("まとめ方", selection: $grouping) {
                             Label("いつ（今日・明日…）", systemImage: "calendar").tag("when")
                             Label("カテゴリー", systemImage: "tray.full").tag("category")
@@ -135,9 +147,14 @@ struct TasksScreen: View {
                 }
                 // 右上：タスクの設定（並び・まとめ方・出す項目）。追加は下の検索欄の右の＋
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("タスクの設定")
+                    if selecting {
+                        Button("完了") { withAnimation(.snappy) { selecting = false; picked = [] } }.fontWeight(.semibold)
+                    } else {
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("タスクの設定")
+                    }
                 }
+
             }
             .sheet(isPresented: $showSettings) { TaskSettingsSheet().environment(model) }
             .animation(Motion.pop, value: filter)
@@ -153,6 +170,85 @@ struct TasksScreen: View {
                 }
             }
         }
+    }
+
+    // MARK: 複数の選択
+
+    /// 選んでいるときの下の操作（すべて選ぶ・完了・今日に・フラグ・削除）。どれも振って元に戻せる
+    private func selectionBar(_ list: [MTTask]) -> some View {
+        let chosen = model.tasks.filter { picked.contains($0.id) }
+        return HStack(spacing: 4) {
+            barButton(picked.count == list.count && !list.isEmpty ? "すべて外す" : "すべて選ぶ", "checklist") {
+                withAnimation(.snappy) { picked = picked.count == list.count ? [] : Set(list.map(\.id)) }
+            }
+            barButton("完了", "checkmark.circle") { bulkFinish(chosen) }.disabled(chosen.allSatisfy(\.isDone))
+            barButton("今日に", "sun.max") { bulkToday(chosen) }.disabled(!chosen.contains { $0.kind == .do && !$0.isDone })
+            barButton("フラグ", "flag") { bulkFlag(chosen) }.disabled(chosen.isEmpty)
+            barButton("削除", "trash", tint: .red) { bulkDelete(chosen) }.disabled(chosen.isEmpty)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .glass(Capsule(), interactive: true)
+        .padding(.horizontal).padding(.bottom, 6)
+    }
+
+    private func barButton(_ title: String, _ symbol: String, tint: Color = .accentColor, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: symbol).font(.body.weight(.semibold))
+                Text(title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func endSelecting() { withAnimation(.snappy) { selecting = false; picked = [] } }
+
+    private func bulkFinish(_ xs: [MTTask]) {
+        let targets = xs.filter { !$0.isDone }
+        let snaps = targets
+        model.perform("\(targets.count)件を完了しました", undo: { for t in snaps { try model.repo.saveTask(t, isNew: false) } }) {
+            for t in targets {
+                if t.kind == .check { try model.repo.toggleCheck(t.id); continue }
+                if t.status == .notStarted { try model.repo.taskAction(t.id, .start) }
+                try model.repo.taskAction(t.id, .finish)
+            }
+        }
+        endSelecting()
+    }
+
+    private func bulkToday(_ xs: [MTTask]) {
+        let targets = xs.filter { $0.kind == .do && !$0.isDone }
+        let d0 = model.time.startOfDay(model.now)
+        model.perform("\(targets.count)件を今日に入れました", undo: { for t in targets { try model.repo.saveTask(t, isNew: false) } }) {
+            for t in targets {
+                var x = t
+                // 時刻が今日でないものは時刻を外して、今日の日付だけに
+                if let s = x.plannedStart, model.time.isSameDay(s, model.now) { continue }
+                x.plannedStart = nil; x.plannedEnd = nil
+                x.extra = (x.extra ?? .object([:])).merging(.object(["onDay": .number(Double(d0))]))
+                try model.repo.saveTask(x, isNew: false)
+            }
+        }
+        endSelecting()
+    }
+
+    private func bulkFlag(_ xs: [MTTask]) {
+        // ひとつでもフラグのないものがあれば付ける。全部付いていれば外す
+        let on = xs.contains { !$0.flagged }
+        model.perform(on ? "フラグを付けました" : "フラグを外しました", undo: { for t in xs { try model.repo.saveTask(t, isNew: false) } }) {
+            for t in xs where t.flagged != on { var x = t; x.flagged = on; try model.repo.saveTask(x, isNew: false) }
+        }
+        endSelecting()
+    }
+
+    private func bulkDelete(_ xs: [MTTask]) {
+        model.perform("\(xs.count)件を削除しました", undo: { for t in xs { try model.repo.restoreDeletedTask(t) } }) {
+            for t in xs { try model.repo.deleteTask(t.id) }
+        }
+        endSelecting()
     }
 
     // MARK: 上の部品
@@ -349,6 +445,33 @@ struct TasksScreen: View {
 
     @ViewBuilder
     private func taskRow(_ t: MTTask) -> some View {
+        if selecting { selectRow(t) } else { normalRow(t) }
+    }
+
+    /// 選ぶときの行：左の丸を塗る（押すたびに選ぶ・外す）
+    private func selectRow(_ t: MTTask) -> some View {
+        let on = picked.contains(t.id)
+        return Button {
+            if on { picked.remove(t.id) } else { picked.insert(t.id) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.title2).foregroundStyle(on ? Color.accentColor : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.displayTitle(beta: beta)).strikethrough(t.isDone).foregroundStyle(t.isDone ? .secondary : .primary).lineLimit(2)
+                    if let s = t.plannedStart { Text("\(model.time.dayLabel(s)) \(model.hm(s))").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.selection, trigger: on)
+    }
+
+    @ViewBuilder
+    private func normalRow(_ t: MTTask) -> some View {
         TaskRow(task: t)
             .swipeActions(edge: .trailing) {
                 Button("削除", systemImage: "trash", role: .destructive) { delete(t) }

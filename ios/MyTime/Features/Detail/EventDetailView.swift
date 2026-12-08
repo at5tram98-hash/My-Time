@@ -466,7 +466,29 @@ struct EventDetailView: View {
             if let cal = model.calendar(ev.calendarId), model.calendars.count <= 1 {
                 LabeledContent("カレンダー") { PersonLabel(calendar: cal, size: 18) }
             }
-            if let r = ev.recurrence { LabeledContent("繰り返し", value: recurrenceText(r)) }
+            if let r = ev.recurrence {
+                LabeledContent("繰り返し", value: recurrenceText(r))
+                // この後の3回（中止した回は除く）。押すとその回を開く
+                let upcoming = model.visibleEvents(from: max(model.now, start + 1), to: model.time.addDays(model.now, 120))
+                    .filter { $0.masterId == ev.id && $0.start > start && !$0.isStruck }.prefix(3)
+                if !upcoming.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("この後の回").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(Array(upcoming)) { o in
+                            Button { router.open(.event(o.id)) } label: {
+                                HStack {
+                                    Text(model.time.dayLabel(o.start)).foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(ev.allDay ? "終日" : "\(model.hm(o.start))〜\(model.hm(o.end))").foregroundStyle(.secondary).monospacedDigit()
+                                }
+                                .font(.subheadline)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if let url = ev.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
                 Link(destination: u) { LabeledContent("会議") { Label("参加する", systemImage: "video.fill").foregroundStyle(Color.accentColor) } }
             }
