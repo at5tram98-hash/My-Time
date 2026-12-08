@@ -17,11 +17,9 @@ struct ChatGPTFileExchangeView: View {
     @State private var preview: ChatGPTTransfer.Preview?
     @State private var confirming = false
     @State private var message: String?
-    @State private var setupCode = ""
-    @State private var pairingCode: String?
     @State private var reviewing: ChatGPTLiveConnection.Proposal?
-    @State private var disconnecting = false
-    @State private var busy = false
+    @State private var handledInitial = false
+    @State private var confirmingReject = false
 
     var body: some View {
         Form {
@@ -57,19 +55,24 @@ struct ChatGPTFileExchangeView: View {
                     }
                     Button("変更を反映", systemImage: "checkmark.circle") { confirming = true }
                         .disabled(model.storeFailure != nil || (reviewing == nil && preview.changes.allSatisfy(\.skipped)))
-                    if let reviewing {
-                        Button("この依頼を却下", role: .destructive) { reject(reviewing) }
+                    if reviewing != nil {
+                        Button("この依頼を却下", role: .destructive) { confirmingReject = true }
                     }
                     Button("確認を閉じる", role: .cancel) { self.preview = nil; reviewing = nil }
                 }
-            } else if let reviewing {
+            } else if reviewing != nil {
                 Section("確認できなかった依頼") {
-                    Button("この依頼を却下", role: .destructive) { reject(reviewing) }
+                    Button("この依頼を却下", role: .destructive) { confirmingReject = true }
                 }
             }
         }
         .navigationTitle(initialProposal == nil ? "ファイルでやりとり" : "変更の確認")
-        .onAppear { if let p = initialProposal, preview == nil, reviewing == nil { read(p.payload.data, proposal: p) } }
+        .onAppear {
+            if let proposal = initialProposal, !handledInitial {
+                handledInitial = true
+                read(proposal.payload.data, proposal: proposal)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: from) { _, date in if through < date { through = date } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
@@ -79,39 +82,36 @@ struct ChatGPTFileExchangeView: View {
                 defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
-                read(try handle.read(upToCount: ChatGPTTransfer.maxBytes + 1) ?? Data())
+                var data = Data()
+                while data.count <= ChatGPTTransfer.maxBytes {
+                    let remaining = ChatGPTTransfer.maxBytes + 1 - data.count
+                    guard let chunk = try handle.read(upToCount: min(128 * 1_024, remaining)), !chunk.isEmpty else { break }
+                    data.append(chunk)
+                }
+                read(data)
             } catch {
-                preview = nil
-                message = error.localizedDescription
+                if (error as NSError).code != NSUserCancelledError {
+                    preview = nil
+                    message = error.localizedDescription
+                }
             }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "my-time-snapshot") { result in
             if case .failure(let error) = result { message = error.localizedDescription }
+            document = nil
         }
         .confirmationDialog("My Timeに変更を反映しますか？", isPresented: $confirming, titleVisibility: .visible) {
             let deletes = preview?.changes.contains { $0.action == .delete } == true
             Button("反映する", role: deletes ? .destructive : nil, action: apply)
             Button("キャンセル", role: .cancel) {}
         }
-        .confirmationDialog("自動連携を解除しますか？", isPresented: $disconnecting, titleVisibility: .visible) {
-            Button("連携を解除", role: .destructive) { run { try await model.chatGPT.disconnect(); pairingCode = nil; reviewing = nil; preview = nil } }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("同期サーバーのコピーと確認待ちの依頼を消去します。")
+        .confirmationDialog("この変更依頼を却下しますか？", isPresented: $confirmingReject, titleVisibility: .visible) {
+            Button("この依頼を却下", role: .destructive) { if let reviewing { reject(reviewing) } }
         }
         .alert("ChatGPT・TimeTree連携", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: {
             Text(message ?? "")
-        }
-    }
-
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        busy = true
-        Task {
-            defer { busy = false }
-            do { try await action() }
-            catch { message = (error as? RepositoryError)?.description ?? error.localizedDescription }
         }
     }
 
@@ -121,7 +121,12 @@ struct ChatGPTFileExchangeView: View {
                 model.chatGPT.recordResult(proposal.id, applied: false, repo: model.repo)
             }
         }
-        if saved { reviewing = nil; preview = nil; Task { await model.chatGPT.sync(model) } }
+        if saved {
+            model.chatGPT.acknowledgeLocally(proposal.id)
+            reviewing = nil
+            preview = nil
+            Task { await model.chatGPT.sync(model) }
+        }
     }
 
     private func export() {
@@ -143,21 +148,30 @@ struct ChatGPTFileExchangeView: View {
 
     private func apply() {
         guard let preview, model.storeFailure == nil else { return }
+        let repo = model.repo
         var count = 0
-        let saved = model.perform {
-            try model.repo.store.transaction {
-                count = try ChatGPTTransfer.apply(preview, to: model.repo)
+        var undo: ChatGPTTransfer.Undo?
+        let saved = model.perform("変更ファイルを反映しました", undo: {
+            if let undo { try ChatGPTTransfer.undo(undo, in: repo) }
+        }) {
+            try repo.store.transaction {
+                (count, undo) = try ChatGPTTransfer.applyWithUndo(preview, to: repo)
                 if let proposal = reviewing {
-                    model.chatGPT.recordResult(proposal.id, applied: true, repo: model.repo)
+                    model.chatGPT.recordResult(proposal.id, applied: true, repo: repo)
                 }
             }
         }
         if saved {
-            message = "\(count)件を反映しました"
-            if reviewing != nil { Task { await model.chatGPT.sync(model) } }
+            if count == 0 { model.toast = nil }
+            message = count == 0 ? "追加する変更はありません" : "\(count)件を反映しました"
+            if let reviewing {
+                if count > 0 { model.chatGPT.recordAppliedActivity(preview.changes) }
+                model.chatGPT.acknowledgeLocally(reviewing.id)
+                Task { await model.chatGPT.sync(model) }
+            }
             reviewing = nil
+            self.preview = nil
         }
-        self.preview = nil
     }
 
     private func changeRow(_ change: ChatGPTTransfer.Change) -> some View {

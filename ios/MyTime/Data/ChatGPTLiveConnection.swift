@@ -7,11 +7,7 @@ import MyTimeCore
 @MainActor
 @Observable
 final class ChatGPTLiveConnection {
-    struct Proposal: Identifiable {
-        let id: String
-        let created: EpochMs
-        let payload: JSONValue
-    }
+    typealias Proposal = ChatGPTTransfer.Pending
 
     private static let endpoint = URL(string: "https://mytime-chatgpt.at5tram98.workers.dev")!
     private static let keychain: [String: Any] = [
@@ -48,7 +44,9 @@ final class ChatGPTLiveConnection {
         set { UserDefaults.standard.set(newValue, forKey: "chatgpt.autoApply"); objectWillChangeTick += 1 }
     }
     private(set) var objectWillChangeTick = 0
-    private(set) var lastSent: Date?
+    private var lastSent: Date?
+    private(set) var lastChecked: Date?
+    var syncing: Bool { running }
     private(set) var failure: String?
     var connected: Bool { token != nil }
 
@@ -57,6 +55,7 @@ final class ChatGPTLiveConnection {
         LiveBackground.setChatGPTEnabled(connected)
         loop?.cancel()
         if !isActive {
+            update?.cancel()
             guard connected, backgroundSync == nil else { return }
             let application = UIApplication.shared
             let background = application.beginBackgroundTask(withName: "My Time sync") { [weak self] in
@@ -74,6 +73,7 @@ final class ChatGPTLiveConnection {
             }
             return
         }
+        backgroundSync?.cancel()
         loop = Task { [weak self, weak model] in
             while !Task.isCancelled {
                 if let self, let model { await self.sync(model) }
@@ -94,6 +94,7 @@ final class ChatGPTLiveConnection {
     }
 
     func connect(_ code: String, model: AppModel) async throws {
+        guard !connected else { throw RepositoryError("このiPhoneは接続済みです") }
         let key: String
         if let connectingKey {
             key = connectingKey
@@ -136,6 +137,7 @@ final class ChatGPTLiveConnection {
         proposals = []
         held = [:]
         lastSent = nil
+        lastChecked = nil
         sent = nil
         failure = nil
     }
@@ -149,82 +151,118 @@ final class ChatGPTLiveConnection {
         }
     }
 
+    private func queuedResults(_ repo: Repository) -> [String: JSONValue] {
+        repo.settings().raw[Self.resultsKey]?.objectValue ?? [:]
+    }
+
+    func pendingResultCount(_ repo: Repository) -> Int { queuedResults(repo).count }
+
+    func acknowledgeLocally(_ id: String) {
+        proposals.removeAll { $0.id == id }
+        held.removeValue(forKey: id)
+    }
+
     @discardableResult
     func sync(_ model: AppModel) async -> Bool {
-        guard connected, !running, !Task.isCancelled, model.storeFailure == nil else { return false }
+        guard let generation = token, !running, !Task.isCancelled, model.storeFailure == nil else { return false }
         running = true
         defer { running = false }
         do {
-            let snapshot = makeSnapshot(model)
-            let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
-            let generation = token
-            let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
-            guard token == generation, !Task.isCancelled else { return false }
-            if shouldSend {
-                sent = snapshot
-                lastSent = .now
-            }
-            let results = model.repo.settings().raw[Self.resultsKey]?.objectValue ?? [:]
-            var sentResults: [String] = []
-            for (id, status) in results {
-                _ = try await request("/device/result", data: .object(["id": .string(id), "status": status]))
-                sentResults.append(id)
-            }
-            if !sentResults.isEmpty {
-                try model.repo.store.transaction {
-                    model.repo.updateSettings { settings in
-                        var current = settings.raw[Self.resultsKey]?.objectValue ?? [:]
-                        for id in sentResults { current.removeValue(forKey: id) }
-                        settings.raw = settings.raw.merging(.object([Self.resultsKey: .object(current)]))
-                    }
+            // Bound one check so background time remains available for the next iOS refresh.
+            for round in 0...3 {
+                guard token == generation, !Task.isCancelled else { return false }
+                let snapshot = makeSnapshot(model)
+                let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
+                let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
+                guard token == generation, !Task.isCancelled else { return false }
+                let pending = try ChatGPTTransfer.pending(data, resolved: queuedResults(model.repo))
+                if shouldSend {
+                    sent = snapshot
+                    lastSent = .now
                 }
-            }
-            guard token == generation, !Task.isCancelled else { return false }
-            proposals = (data["pending"]?.arrayValue ?? []).compactMap { row in
-                guard let id = row["id"]?.stringValue, results[id] == nil,
-                      let created = row["created"]?.intValue, let payload = row["payload"] else { return nil }
-                return Proposal(id: id, created: created, payload: payload)
-            }
-            failure = nil
-            // 確認なしで反映して、結果をすぐ ChatGPT に返す
-            if autoApply, !proposals.isEmpty, applyPending(model) {
-                running = false
-                return await sync(model)
+                let confirmed = try await flushResults(model.repo, generation: generation)
+                guard token == generation, !Task.isCancelled else { return false }
+                let locallyResolved = queuedResults(model.repo)
+                proposals = pending.filter { confirmed[$0.id] == nil && locallyResolved[$0.id] == nil }
+                let ids = Set(pending.map(\.id))
+                held = held.filter { ids.contains($0.key) }
+                lastChecked = .now
+                failure = nil
+                if round == 3 || !autoApply || proposals.isEmpty || !applyPending(model) { return true }
             }
             return true
         } catch {
-            guard !Task.isCancelled else { return false }
+            guard token == generation, !Task.isCancelled else { return false }
             failure = (error as? RepositoryError)?.description ?? error.localizedDescription
             return false
         }
     }
 
-    /// 届いた依頼を順に反映する。1件でも反映したら true。
-    /// 反映できなかった依頼は「確認が必要」に残す（ほかの依頼は止めない）。まとめて「取り消す」で元に戻せる
-    @discardableResult
-    func applyPending(_ model: AppModel) -> Bool {
-        var any = false
-        for p in proposals where held[p.id] == nil {
-            let preview: ChatGPTTransfer.Preview
-            do { preview = try ChatGPTTransfer.preview(p.payload.data, in: model.repo) }
-            catch { held[p.id] = (error as? RepositoryError)?.description ?? error.localizedDescription; continue }
-            let restore = undoPoint(model.repo, changes: preview.changes)
-            var count = 0
-            let ok = model.perform(Self.toastText(preview.changes), undo: restore) {
-                try model.repo.store.transaction {
-                    count = try ChatGPTTransfer.apply(preview, to: model.repo)
-                    self.recordResult(p.id, applied: true, repo: model.repo)
+    private func flushResults(_ repo: Repository, generation: String) async throws -> [String: JSONValue] {
+        var confirmed: [String: JSONValue] = [:]
+        var sendError: Error?
+        for (id, status) in queuedResults(repo).sorted(by: { $0.key < $1.key }) {
+            guard token == generation, !Task.isCancelled else { break }
+            do {
+                let response = try await request("/device/result", data: .object(["id": .string(id), "status": status]))
+                guard token == generation, response["ok"]?.boolValue == true else {
+                    throw RepositoryError("変更の結果を確認できませんでした")
+                }
+                confirmed[id] = status
+            } catch {
+                sendError = error
+                break
+            }
+        }
+        if token == generation, !confirmed.isEmpty {
+            try repo.store.transaction {
+                repo.updateSettings { settings in
+                    let current = settings.raw[Self.resultsKey]?.objectValue ?? [:]
+                    let remaining = ChatGPTTransfer.remainingResults(current, acknowledged: confirmed)
+                    settings.raw = settings.raw.merging(.object([Self.resultsKey: .object(remaining)]))
                 }
             }
-            if ok {
+        }
+        if let sendError { throw sendError }
+        return confirmed
+    }
+
+    @discardableResult
+    private func applyPending(_ model: AppModel, only id: String? = nil) -> Bool {
+        var any = false
+        var undo: ChatGPTTransfer.Undo?
+        var applied: [ChatGPTTransfer.Change] = []
+        for proposal in proposals where held[proposal.id] == nil && (id == nil || proposal.id == id) {
+            let preview: ChatGPTTransfer.Preview
+            do { preview = try ChatGPTTransfer.preview(proposal.payload.data, in: model.repo) }
+            catch {
+                held[proposal.id] = (error as? RepositoryError)?.description ?? error.localizedDescription
+                continue
+            }
+            var currentUndo: ChatGPTTransfer.Undo?
+            let saved = model.perform {
+                try model.repo.store.transaction {
+                    currentUndo = try ChatGPTTransfer.applyWithUndo(preview, to: model.repo).undo
+                    recordResult(proposal.id, applied: true, repo: model.repo)
+                }
+            }
+            if saved {
                 any = true
-                log(preview.changes.filter { !$0.skipped })
-                proposals.removeAll { $0.id == p.id }
-                _ = count
+                let changes = preview.changes.filter { !$0.skipped }
+                applied += changes
+                log(changes)
+                acknowledgeLocally(proposal.id)
+                if let currentUndo { undo = undo.map { $0.followed(by: currentUndo) } ?? currentUndo }
             } else {
-                held[p.id] = model.errorMessage ?? "反映できませんでした"
+                held[proposal.id] = model.errorMessage ?? "反映できませんでした"
                 model.errorMessage = nil
             }
+        }
+        if let undo, !undo.isEmpty {
+            model.toast = AppModel.Toast(text: Self.toastText(applied), undo: { [weak model] in
+                guard let model else { return }
+                model.perform { try ChatGPTTransfer.undo(undo, in: model.repo) }
+            })
         }
         return any
     }
@@ -247,40 +285,12 @@ final class ChatGPTLiveConnection {
         }
     }
 
-    /// 反映する前の状態を覚え、元に戻す手順を返す
-    private func undoPoint(_ repo: Repository, changes: [ChatGPTTransfer.Change]) -> () throws -> Void {
-        let store = repo.store
-        var records: [(EntityName, String, JSONValue?)] = []
-        var tasks = Set<String>()
-        for c in changes where !c.skipped {
-            switch c.kind {
-            case .event: records.append((.event, c.id, store.get(.event, id: c.id)))
-            case .task: records.append((.task, c.id, store.get(.task, id: c.id))); tasks.insert(c.id)
-            case .checkpoint: break
-            }
-        }
-        let subtasks = store.all(.subtask).filter { tasks.contains($0["taskId"]?.stringValue ?? "") }
-        let checkpoints = repo.settings().raw[ChatGPTTransfer.checkpointsKey]
-        let hasCheckpoints = changes.contains { $0.kind == .checkpoint }
-        return {
-            try store.transaction {
-                for (e, id, old) in records {
-                    if let old { store.put(e, id: id, json: old) } else { store.delete(e, id: id) }
-                }
-                if !tasks.isEmpty {
-                    for s in store.all(.subtask) where tasks.contains(s["taskId"]?.stringValue ?? "") {
-                        if let sid = s["id"]?.stringValue { store.delete(.subtask, id: sid) }
-                    }
-                    for s in subtasks { if let sid = s["id"]?.stringValue { store.put(.subtask, id: sid, json: s) } }
-                }
-                if hasCheckpoints {
-                    repo.updateSettings { st in st.raw = st.raw.merging(.object([ChatGPTTransfer.checkpointsKey: checkpoints ?? .array([])])) }
-                }
-            }
-        }
+    func recordAppliedActivity(_ changes: [ChatGPTTransfer.Change]) {
+        log(changes.filter { !$0.skipped })
     }
 
     private func log(_ changes: [ChatGPTTransfer.Change]) {
+        guard !changes.isEmpty else { return }
         let now = Date()
         let rows = changes.map { c in
             Activity(at: now, kind: c.kind.rawValue, action: c.action.rawValue,
@@ -293,7 +303,7 @@ final class ChatGPTLiveConnection {
     /// 反映できなかった依頼を、もう一度反映してみる
     func retry(_ id: String, model: AppModel) {
         held.removeValue(forKey: id)
-        if applyPending(model) { Task { await sync(model) } }
+        if applyPending(model, only: id) { Task { await sync(model) } }
     }
 
     func removeActivity(_ id: String) {
@@ -356,11 +366,17 @@ final class ChatGPTLiveConnection {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (bytes, response) = try await URLSession.shared.data(for: req)
-        let decoded = try JSONValue.parse(bytes)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw RepositoryError(decoded["error"]?.stringValue ?? "連携サーバーに接続できませんでした")
+        guard let http = response as? HTTPURLResponse else {
+            throw RepositoryError("連携サーバーに接続できませんでした")
         }
-        return decoded
+        if http.statusCode == 413 {
+            throw RepositoryError("同期データが上限を超えています。期間を指定してファイルに書き出せます。")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let decoded = try? JSONValue.parse(bytes)
+            throw RepositoryError(decoded?["error"]?.stringValue ?? "連携サーバーに接続できませんでした")
+        }
+        return try JSONValue.parse(bytes)
     }
 
     private static func loadToken() -> String? {

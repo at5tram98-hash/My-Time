@@ -208,6 +208,79 @@ final class ChatGPTTransferTests: XCTestCase {
         return .object(entry)
     }
 
+    func testSyncPendingResponseDeduplicatesOrdersAndExcludesResolvedChanges() throws {
+        let change: JSONValue = .object([:])
+        func row(_ id: String, _ created: Int64, payload: JSONValue = .object([:])) -> JSONValue {
+            .object(["id": .string(id), "created": created.json, "payload": payload])
+        }
+        let response: JSONValue = .object(["pending": .array([
+            row("later", 9), row("earlier", 3), row("later", 11),
+            row("answered", 2), row("invalid", 1, payload: .bool(false)), row("", 0, payload: change),
+        ])])
+        let pending = try ChatGPTTransfer.pending(response, resolved: ["answered": .string("applied")])
+        XCTAssertEqual(pending.map(\.id), ["earlier", "later"])
+        XCTAssertEqual(pending.map(\.created), [3, 9])
+        XCTAssertThrowsError(try ChatGPTTransfer.pending(.object(["pending": .bool(true)]), resolved: [:]))
+    }
+
+    func testAcknowledgementClearsOnlyTheVersionThatWasSent() {
+        let results: [String: JSONValue] = ["keep": .string("rejected"), "remove": .string("applied"), "new": .string("applied")]
+        XCTAssertEqual(ChatGPTTransfer.remainingResults(results, acknowledged: ["keep": .string("applied"), "remove": .string("applied")]),
+                       ["keep": .string("rejected"), "new": .string("applied")])
+    }
+
+    func testUndoPreservesAnotherCheckpointAndRemovesOnlyTheAppliedCheckpointFields() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.now })
+        let original: JSONValue = .object(["id": .string(pointID), "title": .string("当初"), "at": now.json])
+        repo.updateSettings { ChatGPTTransfer.updateCheckpoint(original, id: pointID, settings: &$0) }
+        let snapshot = ChatGPTTransfer.snapshot(repo, kinds: [.checkpoint], from: now - HOUR, to: now + HOUR)
+        let pending = try ChatGPTTransfer.preview(file([
+            change("edit", "checkpoint", pointID, ["title": .string("変更"), "notes": .string("新規")],
+                   revision: token(snapshot, "checkpoint")),
+        ]), in: repo)
+        let result = try ChatGPTTransfer.applyWithUndo(pending, to: repo)
+        let other: JSONValue = .object(["id": .string("other"), "title": .string("別の変更"), "at": now.json])
+        repo.updateSettings { ChatGPTTransfer.updateCheckpoint(other, id: "other", settings: &$0) }
+        try ChatGPTTransfer.undo(result.undo, in: repo)
+        let points = repo.settings().raw[ChatGPTTransfer.checkpointsKey]?.arrayValue ?? []
+        XCTAssertTrue(points.contains(original))
+        XCTAssertTrue(points.contains(other))
+        XCTAssertNil(points.first(where: { $0["id"]?.stringValue == pointID })?["notes"])
+    }
+
+    func testUndoAfterLaterEditDoesNotPartiallyRevertAnotherRecord() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.now })
+        try repo.ensureDefaults()
+        let pending = try ChatGPTTransfer.preview(file([
+            change("add", "event", eventID, ["title": .string("予定"), "start": now.json, "end": (now + HOUR).json]),
+            change("add", "checkpoint", pointID, ["title": .string("確認"), "at": now.json]),
+        ]), in: repo)
+        let result = try ChatGPTTransfer.applyWithUndo(pending, to: repo)
+        var changed = try XCTUnwrap(repo.event(eventID))
+        changed.title = "後から編集"
+        try repo.saveEvent(changed, isNew: false)
+        XCTAssertThrowsError(try ChatGPTTransfer.undo(result.undo, in: repo))
+        XCTAssertEqual(repo.event(eventID)?.title, "後から編集")
+        XCTAssertEqual(repo.settings().raw[ChatGPTTransfer.checkpointsKey]?.arrayValue?.count, 1)
+    }
+
+    func testCombinedUndoRestoresMultipleChangesAndWritesTheirOutboxOperations() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.now })
+        try repo.ensureDefaults()
+        let a = try ChatGPTTransfer.preview(file([
+            change("add", "event", eventID, ["title": .string("予定"), "start": now.json, "end": (now + HOUR).json]),
+        ]), in: repo)
+        let first = try ChatGPTTransfer.applyWithUndo(a, to: repo)
+        let b = try ChatGPTTransfer.preview(file([
+            change("add", "checkpoint", pointID, ["title": .string("確認"), "at": now.json]),
+        ]), in: repo)
+        let second = try ChatGPTTransfer.applyWithUndo(b, to: repo)
+        try ChatGPTTransfer.undo(first.undo.followed(by: second.undo), in: repo)
+        XCTAssertNil(repo.event(eventID))
+        XCTAssertEqual(repo.settings().raw[ChatGPTTransfer.checkpointsKey]?.arrayValue, [])
+        XCTAssertEqual(repo.store.outbox().last?["op"]?.stringValue, "delete")
+    }
+
     private func file(_ entries: [JSONValue]) -> Data {
         JSONValue.object(["format": "my-time-changes-v1".json, "changes": .array(entries)]).data
     }

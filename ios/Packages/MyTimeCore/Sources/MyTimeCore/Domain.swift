@@ -66,14 +66,9 @@ public func idealProgress(_ t: MTTask, now: EpochMs) -> Double? {
 }
 
 /// 累積作業時間（実行中の区間は now まで）
-public func workedMs(_ t: MTTask, at: EpochMs) -> EpochMs {
-    var sum: EpochMs = 0
-    for iv in t.intervals {
-        let end = iv.end ?? at
-        let s = min(iv.start, at), e = min(end, at)
-        if e > s { sum += e - s }
-    }
-    return sum
+public func workedMs(_ task: MTTask, at: EpochMs) -> EpochMs {
+    let intervals = task.intervals.map { ($0.start, $0.end ?? at) }
+    return unionMilliseconds(intervals, from: .min, to: at)
 }
 
 public enum ProgressSource: String, Sendable { case subtasks, manual, none }
@@ -92,11 +87,15 @@ public func actualProgress(_ t: MTTask, subtasks: [MTSubtask]) -> ActualProgress
         let last = done.compactMap(\.completedAt).max()
         return ActualProgress(value: Double(done.count) / Double(subtasks.count), source: .subtasks, sampleAt: last)
     }
-    if let m = t.manualProgress { return ActualProgress(value: m.value, source: .manual, sampleAt: m.at) }
+    if let sample = t.manualProgress, sample.value.isFinite {
+        return ActualProgress(value: clamp01(sample.value), source: .manual, sampleAt: sample.at)
+    }
     return ActualProgress(value: nil, source: .none, sampleAt: nil)
 }
 
-public func canScrubProgress(_ t: MTTask, subtasks: [MTSubtask]) -> Bool { t.kind == .do && t.status != .done && subtasks.isEmpty }
+public func canScrubProgress(_ t: MTTask, subtasks: [MTSubtask]) -> Bool {
+    t.kind == .do && t.status != .done && !t.isArchived && !t.isCancelled && subtasks.isEmpty
+}
 
 public enum Eta: Equatable, Sendable {
     case estimate(EpochMs)
@@ -105,23 +104,25 @@ public enum Eta: Equatable, Sendable {
 
 /// 実績の根拠が十分にあるときだけ予測終了を返す（値を作らない）
 public func estimateEnd(_ t: MTTask, subtasks: [MTSubtask], now: EpochMs) -> Eta {
-    guard t.kind == .do else { return .unavailable("未算出") }
+    guard t.kind == .do, !t.isCancelled, !t.isArchived else { return .unavailable("未算出") }
     if t.status == .done { return .unavailable("—") }
     guard t.status == .running else { return .unavailable("未算出") }
     let ap = actualProgress(t, subtasks: subtasks)
-    guard let v = ap.value, let at = ap.sampleAt, v > 0 else { return .unavailable("未算出") }
+    guard let v = ap.value, let at = ap.sampleAt, at <= now, v.isFinite, v > 0 else { return .unavailable("未算出") }
     if v >= 1 { return .unavailable("—") }
-    let workedAtSample = ap.source == .manual && t.manualProgress != nil ? EpochMs(t.manualProgress!.workedMsAtSample) : workedMs(t, at: at)
-    if workedAtSample < 2 * MINUTE { return .unavailable("算出中") }
-    let remaining = Double(workedAtSample) / v - Double(workedMs(t, at: now))
-    if remaining <= 0 { return .unavailable("算出中") }
-    return .estimate(now + EpochMs(remaining))
+    let worked = ap.source == .manual ? t.manualProgress?.workedMsAtSample : nil
+    let workedAtSample = worked ?? Double(workedMs(t, at: at))
+    guard workedAtSample.isFinite, workedAtSample >= Double(2 * MINUTE) else { return .unavailable("算出中") }
+    let remaining = workedAtSample / v - Double(workedMs(t, at: now))
+    guard remaining > 0, let duration = EpochMs(exactly: remaining.rounded(.up)) else { return .unavailable("算出中") }
+    let (finish, overflow) = now.addingReportingOverflow(duration)
+    return overflow ? .unavailable("算出中") : .estimate(finish)
 }
 
 public struct DelayInfo: Equatable, Sendable { public var delayed: Bool; public var overMinutes: Int }
 
 public func delayInfo(_ t: MTTask, now: EpochMs) -> DelayInfo {
-    guard t.kind == .do, t.status != .done, let e = t.plannedEnd, now > e else { return DelayInfo(delayed: false, overMinutes: 0) }
+    guard t.kind == .do, t.status != .done, !t.isCancelled, !t.isArchived, let e = t.plannedEnd, now > e else { return DelayInfo(delayed: false, overMinutes: 0) }
     return DelayInfo(delayed: true, overMinutes: max(1, Int((now - e) / MINUTE)))
 }
 
@@ -145,7 +146,7 @@ public struct TaskTransition: Sendable {
 }
 
 public func availableActions(_ t: MTTask) -> [TaskAction] {
-    guard t.kind == .do else { return [] }
+    guard t.kind == .do, !t.isCancelled, !t.isArchived else { return [] }
     switch t.status {
     case .notStarted: return [.start]
     case .running:
@@ -165,15 +166,19 @@ private func closeOpen(_ t: MTTask, _ at: EpochMs) -> [WorkInterval] {
 public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) throws -> TaskTransition {
     guard t.kind == .do, availableActions(t).contains(action) else { throw TaskTransitionError(action: action.rawValue, status: t.status) }
     var n = t
+    let lastElapsed = t.intervals.flatMap { interval in
+        interval.end.map { [interval.start, $0] } ?? [interval.start]
+    }.max() ?? t.actualStart ?? at
+    let effectiveTime = max(at, lastElapsed)
     switch action {
     case .start:
         n.status = .running; n.intervals.append(WorkInterval(start: at, end: nil)); n.actualStart = t.actualStart ?? at; n.actualEnd = nil
     case .pause:
         n.status = .paused; n.intervals = closeOpen(t, at); n.pausedEver = true
     case .resume:
-        n.status = .running; n.intervals.append(WorkInterval(start: at, end: nil))
+        n.status = .running; n.intervals.append(WorkInterval(start: effectiveTime, end: nil))
     case .finish:
-        n.status = .done; n.intervals = closeOpen(t, at); n.actualEnd = at
+        n.status = .done; n.intervals = closeOpen(t, effectiveTime); n.actualEnd = effectiveTime
     case .undoFinish:
         n.status = .paused; n.actualEnd = nil
     case .undoResume:
@@ -186,7 +191,7 @@ public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) thro
 }
 
 public func recordManualProgress(_ t: MTTask, subtasks: [MTSubtask], value: Double, at: EpochMs) throws -> TaskTransition {
-    guard t.kind == .do, t.status != .done, subtasks.isEmpty else { throw TaskTransitionError(action: "progress", status: t.status) }
+    guard value.isFinite, canScrubProgress(t, subtasks: subtasks) else { throw TaskTransitionError(action: "progress", status: t.status) }
     let v = (clamp01(value) * 100).rounded() / 100
     var n = t
     n.manualProgress = ProgressSample(value: v, at: at, workedMsAtSample: Double(workedMs(t, at: at)))
@@ -195,7 +200,7 @@ public func recordManualProgress(_ t: MTTask, subtasks: [MTSubtask], value: Doub
 }
 
 public func toggleCheck(_ t: MTTask, at: EpochMs) throws -> TaskTransition {
-    guard t.kind == .check else { throw TaskTransitionError(action: "check", status: t.status) }
+    guard t.kind == .check, !t.isCancelled, !t.isArchived else { throw TaskTransitionError(action: "check", status: t.status) }
     var n = t
     n.checked = !t.checked; n.checkedAt = n.checked ? at : nil; n.status = n.checked ? .done : .notStarted; n.updatedAt = at
     return TaskTransition(task: n, action: n.checked ? "check" : "uncheck", from: t.status, to: n.status, at: at, detail: [:])
@@ -211,10 +216,11 @@ public func taskAnchor(_ t: MTTask) -> EpochMs? { t.kind == .check ? t.checkAt :
 public func tasksForDay(_ tasks: [MTTask], day: EpochMs, time: DomainTime = .current) -> [MTTask] {
     let d0 = time.startOfDay(day), d1 = time.addDays(d0, 1)
     return tasks.filter { t in
+        guard !t.isArchived else { return false }
         if t.kind == .check { guard let c = t.checkAt else { return false }; return c >= d0 && c < d1 }
         guard let s = t.plannedStart else { return false }
         return time.overlapsDay(s, t.plannedEnd ?? s, day: d0)
-    }.sorted { (taskAnchor($0) ?? 0, $0.createdAt) < (taskAnchor($1) ?? 0, $1.createdAt) }
+    }.sorted { (taskAnchor($0) ?? 0, $0.createdAt, $0.id) < (taskAnchor($1) ?? 0, $1.createdAt, $1.id) }
 }
 
 /// 今日の一覧の並び（実行中→一時停止→これから→過ぎた未着手→完了）
