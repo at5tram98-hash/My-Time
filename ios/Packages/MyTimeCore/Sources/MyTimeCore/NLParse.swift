@@ -315,7 +315,11 @@ public func parseInput(_ raw: String, ctx: ParseContext) -> ParseResult {
     // 変更：〜を1時間遅らせて / 30分早めて
     if let m = Rx("^(.+?)を\\s*(\\d+(?:\\.\\d+)?|[一二三四五])\\s*(時間|分)(半)?\\s*(遅ら|後ろ|後に|ずら|早め|前に|繰り上)").match(text) {
         let n = Double(m[2]!) ?? Double(KANJI_NUM[m[2]!] ?? 1)
-        let minutes = Int(m[3] == "時間" ? n * 60 : n) + (m[4] != nil ? 30 : 0)
+        let duration = (m[3] == "時間" ? n * 60 : n) + (m[4] != nil ? 30 : 0)
+        guard duration.isFinite, duration >= 1, duration <= Double(7 * 24 * 60) else {
+            return .create(candidates: [], notes: ["移動する時間は1分から7日までで指定してください。"])
+        }
+        let minutes = Int(duration.rounded(.towardZero))
         let sign = Rx("早め|前に|繰り上").test(m[5]!) ? -1 : 1
         return .shift(target: query(rangeFor(m[1]!, now: now, time: time), label: m[1]!), deltaMin: sign * minutes)
     }
@@ -491,33 +495,46 @@ public struct SearchHit: Sendable, Equatable, Identifiable {
 }
 
 public func searchItems(_ q: SearchQuery, events: [EventOccurrence], tasks: [MTTask]) -> [SearchHit] {
-    let words = q.words.map { $0.lowercased() }
-    let okWords = { (title: String) in words.isEmpty || words.contains { title.lowercased().contains($0) } }
+    func normalized(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ja_JP"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let words = q.words.map(normalized).filter { !$0.isEmpty }
+    func matchesTitle(_ title: String) -> Bool {
+        guard !words.isEmpty else { return true }
+        let title = normalized(title)
+        return words.contains { title.contains($0) }
+    }
+    let from = q.from ?? .min
+    let to = q.to ?? .max
+    guard from < to else { return [] }
     let ranged = q.from != nil || q.to != nil
+    let activeEvents = events.filter { !$0.isStruck && !$0.event.isArchived }
     var hits: [SearchHit] = []
-    for e in events {
-        let s = e.event.specType
-        if let qs = q.spec, s != qs { continue }
-        if !okWords(e.title) { continue }
-        if ranged && !(e.start < (q.to ?? .max) && e.end > (q.from ?? .min)) { continue }
-        hits.append(SearchHit(entity: .event, id: e.id, title: e.title, at: e.start, spec: s))
+    for event in activeEvents {
+        let spec = event.event.specType
+        guard q.spec == nil || q.spec == spec, matchesTitle(event.title) else { continue }
+        guard !ranged || (event.start < to && event.end > from) else { continue }
+        hits.append(SearchHit(entity: .event, id: event.id, title: event.title, at: event.start, spec: spec))
     }
-    for t in tasks {
-        let s = t.specType
-        if let qs = q.spec, s != qs { continue }
-        if !okWords(t.title) { continue }
-        let at = t.plannedStart ?? t.checkAt ?? t.deadline
+    for task in tasks where !task.isArchived && !task.isCancelled {
+        let spec = task.specType
+        guard q.spec == nil || q.spec == spec, matchesTitle(task.title) else { continue }
+        let at = task.plannedStart ?? task.checkAt ?? task.onDay ?? task.deadline
         if ranged {
-            guard let at, at >= (q.from ?? .min), at < (q.to ?? .max) else { continue }
+            guard let at, at < to,
+                  at >= from || (task.plannedStart != nil && (task.plannedEnd ?? at) > from) else { continue }
         }
-        hits.append(SearchHit(entity: .task, id: t.id, title: t.title, at: at, spec: s))
+        hits.append(SearchHit(entity: .task, id: task.id, title: task.title, at: at, spec: spec))
     }
-    var out = hits.sorted { ($0.at ?? .max) < ($1.at ?? .max) }
     if let before = q.before {
-        let bs = detectSpec(before)
-        if let ref = events.first(where: { (bs != nil ? $0.event.specType == bs : $0.title.contains(before)) && (q.from == nil || $0.start >= q.from!) && (q.to == nil || $0.start < q.to!) }) {
-            out = out.filter { $0.id != ref.id && $0.at != nil && $0.at! < ref.start }
-        }
+        let spec = detectSpec(before)
+        let reference = activeEvents.filter { event in
+            guard event.start >= from, event.start < to else { return false }
+            return spec.map { event.event.specType == $0 } ?? normalized(event.title).contains(normalized(before))
+        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+        guard let reference else { return [] }
+        hits = hits.filter { $0.at.map { $0 < reference.start } ?? false }
     }
-    return out
+    return hits.sorted { ($0.at ?? .max, $0.entity.rawValue, $0.id) < ($1.at ?? .max, $1.entity.rawValue, $1.id) }
 }

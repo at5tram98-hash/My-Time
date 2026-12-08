@@ -1,46 +1,108 @@
 import Foundation
 
-// ICS（iCalendar）書き出し。Apple・Google カレンダーなどに読み込める形式。
-// 予定（繰り返しは RRULE、取り消した回は EXDATE）と、時刻を決めたタスクを書き出す。読み込みは行わない。
+// ICS（iCalendar）書き出し。予定と時刻を決めたタスクを他のカレンダーに渡す。
 
-public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs) -> String {
+public struct CalendarExportSelection: Sendable {
+    public var calendars: Set<String>
+    public var includeEvents: Bool
+    public var includeTasks: Bool
+    public var includeCompletedTasks: Bool
+    public var includeDetails: Bool
+
+    public init(calendars: Set<String>, includeEvents: Bool = true, includeTasks: Bool = true,
+                includeCompletedTasks: Bool = true, includeDetails: Bool = true) {
+        self.calendars = calendars
+        self.includeEvents = includeEvents
+        self.includeTasks = includeTasks
+        self.includeCompletedTasks = includeCompletedTasks
+        self.includeDetails = includeDetails
+    }
+
+    public func contents(events: [MTEvent], tasks: [MTTask]) -> (events: [MTEvent], tasks: [MTTask]) {
+        let events = includeEvents ? events.filter { calendars.contains($0.calendarId) && canExport($0) } : []
+        let tasks = includeTasks ? tasks.filter { task in
+            calendars.contains(task.calendarId ?? MTCalendar.selfId)
+                && (includeCompletedTasks || !task.isDone) && canExport(task)
+        } : []
+        return (events, tasks)
+    }
+}
+
+private func canExport(_ event: MTEvent) -> Bool {
+    !event.isArchived && !event.isStruckAll && event.end > event.start
+}
+
+private func canExport(_ task: MTTask) -> Bool {
+    guard task.kind == .do, !task.isArchived, !task.isCancelled,
+          let start = task.plannedStart, let end = task.plannedEnd else { return false }
+    return end > start
+}
+
+public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs, includeDetails: Bool = true) -> String {
     var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//My Time//iOS//JA", "CALSCALE:GREGORIAN", "X-WR-CALNAME:My Time"]
     let stamp = icsUTC(now)
-    for e in events.sorted(by: { $0.start < $1.start }) {
-        lines.append("BEGIN:VEVENT")
-        lines.append("UID:\(e.id)@mytime")
-        lines.append("DTSTAMP:\(stamp)")
-        if e.allDay {
-            lines.append("DTSTART;VALUE=DATE:\(icsDate(e.start, e.timeZone))")
-            lines.append("DTEND;VALUE=DATE:\(icsDate(e.end, e.timeZone))")
-        } else {
-            lines.append("DTSTART:\(icsUTC(e.start))")
-            lines.append("DTEND:\(icsUTC(e.end))")
+    for event in events.sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
+        guard canExport(event) else { continue }
+        let uid = icsEscape(event.id) + "@mytime"
+        appendEvent(event, start: event.start, end: event.end, uid: uid, stamp: stamp, includeDetails: includeDetails, to: &lines)
+        guard let rule = event.recurrence else {
+            lines.append("END:VEVENT")
+            continue
         }
-        lines.append("SUMMARY:\(icsEscape(e.title))")
-        if !e.notes.isEmpty { lines.append("DESCRIPTION:\(icsEscape(e.notes))") }
-        if let place = e.placeName, !place.isEmpty { lines.append("LOCATION:\(icsEscape(place))") }
-        if let r = e.recurrence {
-            var rule = "RRULE:FREQ=\(r.freq.rawValue.uppercased());INTERVAL=\(max(1, r.interval))"
-            if r.freq == .weekly, let wd = r.byWeekday, !wd.isEmpty { rule += ";BYDAY=" + wd.sorted().map { ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][($0 % 7 + 7) % 7] }.joined(separator: ",") }
-            if let u = r.until { rule += ";UNTIL=\(icsUTC(u))" }
-            lines.append(rule)
-            for x in e.exceptions where x.kind == .cancelled { lines.append("EXDATE:\(icsUTC(x.originalStart))") }
+        var recurrence = "RRULE:FREQ=\(rule.freq.rawValue.uppercased());INTERVAL=\(max(1, rule.interval))"
+        if rule.freq == .weekly {
+            let weekdays = Array(Set(rule.byWeekday ?? [])).filter { (0..<7).contains($0) }.sorted()
+            if !weekdays.isEmpty {
+                let names = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+                recurrence += ";BYDAY=" + weekdays.map { names[$0] }.joined(separator: ",")
+            }
+            recurrence += ";WKST=SU"
+        }
+        if let until = rule.until {
+            recurrence += ";UNTIL=" + (event.allDay ? icsDate(until, event.timeZone) : icsUTC(until))
+        }
+        lines.append(recurrence)
+        let exceptions = Dictionary(event.exceptions.map { ($0.originalStart, $0) }, uniquingKeysWith: { _, latest in latest })
+        let sorted = exceptions.values.sorted { $0.originalStart < $1.originalStart }
+        for exception in sorted where exception.kind != .override || exception.raw["struck"]?.boolValue == true {
+            lines.append(icsTime("EXDATE", exception.originalStart, event: event))
         }
         lines.append("END:VEVENT")
+        for exception in sorted where exception.kind == .override && exception.raw["struck"]?.boolValue != true {
+            let start = exception.start ?? exception.originalStart
+            let end = exception.end ?? (exception.originalStart + (event.end - event.start))
+            guard end > start else { continue }
+            appendEvent(event.applyingOccurrence(exception), start: start, end: end, uid: uid, stamp: stamp, includeDetails: includeDetails, to: &lines)
+            lines.append(icsTime("RECURRENCE-ID", exception.originalStart, event: event))
+            lines.append("END:VEVENT")
+        }
     }
-    for t in tasks where t.kind == .do && t.plannedStart != nil && t.plannedEnd != nil {
-        lines.append("BEGIN:VEVENT")
-        lines.append("UID:task-\(t.id)@mytime")
-        lines.append("DTSTAMP:\(stamp)")
-        lines.append("DTSTART:\(icsUTC(t.plannedStart!))")
-        lines.append("DTEND:\(icsUTC(t.plannedEnd!))")
-        lines.append("SUMMARY:\(icsEscape((t.isDone ? "✓ " : "") + t.title))")
-        lines.append("CATEGORIES:タスク")
-        lines.append("END:VEVENT")
+    for task in tasks.sorted(by: { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }) {
+        guard canExport(task), let start = task.plannedStart, let end = task.plannedEnd else { continue }
+        lines.append(contentsOf: [
+            "BEGIN:VEVENT", "UID:task-\(icsEscape(task.id))@mytime", "DTSTAMP:\(stamp)",
+            "DTSTART:\(icsUTC(start))", "DTEND:\(icsUTC(end))",
+            "SUMMARY:\(icsEscape((task.isDone ? "✓ " : "") + task.title))",
+            "CATEGORIES:タスク", "END:VEVENT",
+        ])
     }
     lines.append("END:VCALENDAR")
     return lines.map(icsFold).joined(separator: "\r\n") + "\r\n"
+}
+
+private func appendEvent(_ event: MTEvent, start: EpochMs, end: EpochMs, uid: String, stamp: String, includeDetails: Bool, to lines: inout [String]) {
+    lines.append(contentsOf: [
+        "BEGIN:VEVENT", "UID:\(uid)", "DTSTAMP:\(stamp)",
+        icsTime("DTSTART", start, event: event), icsTime("DTEND", end, event: event),
+        "SUMMARY:\(icsEscape(event.title))",
+    ])
+    guard includeDetails else { return }
+    if !event.notes.isEmpty { lines.append("DESCRIPTION:\(icsEscape(event.notes))") }
+    if let place = event.placeName, !place.isEmpty { lines.append("LOCATION:\(icsEscape(place))") }
+}
+
+private func icsTime(_ property: String, _ timestamp: EpochMs, event: MTEvent) -> String {
+    event.allDay ? "\(property);VALUE=DATE:\(icsDate(timestamp, event.timeZone))" : "\(property):\(icsUTC(timestamp))"
 }
 
 func icsUTC(_ t: EpochMs) -> String {
@@ -60,19 +122,26 @@ func icsDate(_ t: EpochMs, _ tz: String) -> String {
 }
 
 func icsEscape(_ s: String) -> String {
-    s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: ";", with: "\\;").replacingOccurrences(of: ",", with: "\\,").replacingOccurrences(of: "\n", with: "\\n")
+    s.replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: ";", with: "\\;")
+        .replacingOccurrences(of: ",", with: "\\,")
+        .replacingOccurrences(of: "\r\n", with: "\\n")
+        .replacingOccurrences(of: "\r", with: "\\n")
+        .replacingOccurrences(of: "\n", with: "\\n")
 }
 
-/// 75バイトを超える行は折り返す（UTF-8 の文字の途中では切らない）
+/// 75バイトを超える行は折り返す（UTF-8 のコードポイントは分割しない）。
 func icsFold(_ line: String) -> String {
-    var out: [String] = []
-    var cur = ""
+    var folded = ""
     var bytes = 0
-    for ch in line {
-        let n = String(ch).utf8.count
-        if bytes + n > (out.isEmpty ? 75 : 74) { out.append(cur); cur = ""; bytes = 0 }
-        cur.append(ch); bytes += n
+    for scalar in line.unicodeScalars {
+        let length = scalar.utf8.count
+        if bytes + length > 75 {
+            folded += "\r\n "
+            bytes = 1
+        }
+        folded.unicodeScalars.append(scalar)
+        bytes += length
     }
-    out.append(cur)
-    return out.enumerated().map { $0.offset == 0 ? $0.element : " " + $0.element }.joined(separator: "\r\n")
+    return folded
 }

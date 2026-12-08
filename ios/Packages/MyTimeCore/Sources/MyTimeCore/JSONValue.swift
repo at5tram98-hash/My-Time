@@ -137,12 +137,14 @@ public enum JSONError: Error, Equatable, CustomStringConvertible {
     case trailing(Int)
     case encoding
     case number(Int)
+    case depth(Int)
     public var description: String {
         switch self {
         case .unexpected(let i): return "JSON の形式が正しくありません（\(i)文字目）"
         case .trailing(let i): return "JSON の後ろに余分な文字があります（\(i)文字目）"
         case .encoding: return "UTF-8 として読めません"
         case .number(let i): return "数値が正しくありません（\(i)文字目）"
+        case .depth(let i): return "データの入れ子が深すぎます（\(i)文字目）"
         }
     }
 }
@@ -155,11 +157,12 @@ private struct Parser {
         while i < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 }
     }
 
-    mutating func value() throws -> JSONValue {
+    mutating func value(depth: Int = 0) throws -> JSONValue {
+        guard depth < 256 else { throw JSONError.depth(i) }
         guard i < bytes.count else { throw JSONError.unexpected(i) }
         switch bytes[i] {
-        case UInt8(ascii: "{"): return try object()
-        case UInt8(ascii: "["): return try array()
+        case UInt8(ascii: "{"): return try object(depth: depth)
+        case UInt8(ascii: "["): return try array(depth: depth)
         case UInt8(ascii: "\""): return .string(try string())
         case UInt8(ascii: "t"): try literal("true"); return .bool(true)
         case UInt8(ascii: "f"): try literal("false"); return .bool(false)
@@ -174,7 +177,7 @@ private struct Parser {
         i += b.count
     }
 
-    mutating func object() throws -> JSONValue {
+    mutating func object(depth: Int) throws -> JSONValue {
         i += 1
         var o: [String: JSONValue] = [:]
         skipWS()
@@ -187,7 +190,7 @@ private struct Parser {
             guard i < bytes.count, bytes[i] == UInt8(ascii: ":") else { throw JSONError.unexpected(i) }
             i += 1
             skipWS()
-            o[k] = try value()
+            o[k] = try value(depth: depth + 1)
             skipWS()
             guard i < bytes.count else { throw JSONError.unexpected(i) }
             if bytes[i] == UInt8(ascii: ",") { i += 1; continue }
@@ -196,14 +199,14 @@ private struct Parser {
         }
     }
 
-    mutating func array() throws -> JSONValue {
+    mutating func array(depth: Int) throws -> JSONValue {
         i += 1
         var a: [JSONValue] = []
         skipWS()
         if i < bytes.count, bytes[i] == UInt8(ascii: "]") { i += 1; return .array(a) }
         while true {
             skipWS()
-            a.append(try value())
+            a.append(try value(depth: depth + 1))
             skipWS()
             guard i < bytes.count else { throw JSONError.unexpected(i) }
             if bytes[i] == UInt8(ascii: ",") { i += 1; continue }
@@ -213,7 +216,10 @@ private struct Parser {
     }
 
     mutating func hex4() throws -> UInt32 {
-        guard i + 4 <= bytes.count, let v = UInt32(String(decoding: bytes[i..<(i + 4)], as: UTF8.self), radix: 16) else { throw JSONError.unexpected(i) }
+        guard i + 4 <= bytes.count else { throw JSONError.unexpected(i) }
+        let hex = bytes[i..<(i + 4)]
+        guard hex.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) }),
+              let v = UInt32(String(decoding: hex, as: UTF8.self), radix: 16) else { throw JSONError.unexpected(i) }
         i += 4
         return v
     }
@@ -251,6 +257,7 @@ private struct Parser {
                 }
                 continue
             }
+            guard c >= 0x20 else { throw JSONError.unexpected(i) }
             buf.append(c)
             i += 1
         }
@@ -259,10 +266,33 @@ private struct Parser {
 
     mutating func number() throws -> Double {
         let start = i
-        while i < bytes.count, "+-0123456789.eE".utf8.contains(bytes[i]) { i += 1 }
-        guard i > start, let d = Double(String(decoding: bytes[start..<i], as: UTF8.self)) else { throw JSONError.number(start) }
-        return d
+        _ = consume(0x2D) // -
+        if !consume(0x30) {
+            guard digits() else { throw JSONError.number(start) }
+        }
+        if consume(0x2E), !digits() { throw JSONError.number(start) } // .
+        if consume(0x65) || consume(0x45) { // e, E
+            if !consume(0x2B) { _ = consume(0x2D) } // +, -
+            guard digits() else { throw JSONError.number(start) }
+        }
+        guard let value = Double(String(decoding: bytes[start..<i], as: UTF8.self)), value.isFinite else {
+            throw JSONError.number(start)
+        }
+        return value
     }
+
+    private mutating func consume(_ byte: UInt8) -> Bool {
+        guard i < bytes.count, bytes[i] == byte else { return false }
+        i += 1
+        return true
+    }
+
+    private mutating func digits() -> Bool {
+        let start = i
+        while i < bytes.count, (0x30...0x39).contains(bytes[i]) { i += 1 }
+        return i > start
+    }
+
 }
 
 // MARK: - Codable との橋渡し

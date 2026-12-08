@@ -21,38 +21,45 @@ public struct BusyItem: Sendable, Equatable {
 /// 時間を使うもの（予定・時刻のあるタスク・作業枠・移動のバッファ）。完了したタスクは含めない
 public func busyItems(events: [EventOccurrence], tasks: [MTTask], subtasks: [MTSubtask] = []) -> [BusyItem] {
     var out: [BusyItem] = []
-    for e in events where !e.event.allDay {
+    for e in events where !e.event.allDay && !e.isStruck && !e.event.isArchived && e.end > e.start {
         out.append(BusyItem(id: "event:\(e.id)", title: e.title, start: e.start, end: e.end, fixed: true, kind: .event, refId: e.id))
         if let tm = e.event.travelMinutes, tm > 0 { out.append(BusyItem(id: "buffer:\(e.id)", title: "\(e.title)への移動", start: e.start - EpochMs(tm) * MINUTE, end: e.start, fixed: true, kind: .buffer, refId: e.id)) }
     }
-    for t in tasks where t.kind == .do && t.status != .done {
-        if let s = t.plannedStart, let e = t.plannedEnd { out.append(BusyItem(id: "task:\(t.id)", title: t.title, start: s, end: e, fixed: false, kind: .task, refId: t.id)) }
+    let open = tasks.filter { $0.kind == .do && !$0.isDone && !$0.isArchived && !$0.isCancelled }
+    for t in open {
+        if let s = t.plannedStart, let e = t.plannedEnd, e > s { out.append(BusyItem(id: "task:\(t.id)", title: t.title, start: s, end: e, fixed: false, kind: .task, refId: t.id)) }
     }
-    let open = Set(tasks.filter { $0.status != .done }.map(\.id))
-    for s in subtasks where !s.done && open.contains(s.taskId) {
-        if let a = s.plannedStart, let b = s.plannedEnd { out.append(BusyItem(id: "session:\(s.id)", title: s.title, start: a, end: b, fixed: false, kind: .session, refId: s.id)) }
+    let openIDs = Set(open.map(\.id))
+    for s in subtasks where !s.done && openIDs.contains(s.taskId) {
+        if let a = s.plannedStart, let b = s.plannedEnd, b > a { out.append(BusyItem(id: "session:\(s.id)", title: s.title, start: a, end: b, fixed: false, kind: .session, refId: s.id)) }
     }
-    return out.sorted { $0.start < $1.start }
+    return out.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
 }
 
 /// 区間の和（重なりを二重に数えない）。分で返す
 public func unionMinutes(_ items: [BusyItem], from: EpochMs, to: EpochMs) -> Int {
-    let xs = items.map { (max(from, $0.start), min(to, $0.end)) }.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
+    Int(unionMilliseconds(items.map { ($0.start, $0.end) }, from: from, to: to) / MINUTE)
+}
+
+func unionMilliseconds(_ intervals: [(EpochMs, EpochMs)], from: EpochMs, to: EpochMs) -> EpochMs {
+    let xs = intervals.map { (max(from, $0.0), min(to, $0.1)) }.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
     var total: EpochMs = 0
     var cur: (EpochMs, EpochMs)?
     for x in xs {
         if let c = cur, x.0 <= c.1 { cur = (c.0, max(c.1, x.1)) } else { if let c = cur { total += c.1 - c.0 }; cur = x }
     }
     if let c = cur { total += c.1 - c.0 }
-    return Int(total / MINUTE)
+    return total
 }
 
 /// 活動時間帯（既定7〜23時）の余白
 public func freeRatio(day: EpochMs, busy: [BusyItem], fromHour: Int = 7, toHour: Int = 23, time: DomainTime = .current) -> Double {
-    let win = (toHour - fromHour) * 60
-    guard win > 0 else { return 0 }
-    let used = unionMinutes(busy, from: time.at(day: day, hour: fromHour), to: time.at(day: day, hour: toHour))
-    return Double(win - used) / Double(win)
+    guard (0...23).contains(fromHour), (1...24).contains(toHour), toHour > fromHour else { return 0 }
+    let start = time.at(day: day, hour: fromHour)
+    let end = time.at(day: day, hour: toHour)
+    let total = Int((end - start) / MINUTE)
+    guard total > 0 else { return 0 }
+    return Double(total - unionMinutes(busy, from: start, to: end)) / Double(total)
 }
 
 public struct NextAction: Equatable, Sendable {
@@ -67,8 +74,8 @@ public struct NextAction: Equatable, Sendable {
 
 /// 今やること（Web 版 nextAction と同じ優先順位）
 public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs, time: DomainTime = .current) -> NextAction {
-    let tasks = tasks.filter { !$0.isArchived }
-    let events = events.filter { !$0.isStruck }
+    let tasks = tasks.filter { !$0.isArchived && !$0.isCancelled }
+    let events = events.filter { !$0.isStruck && !$0.event.isArchived && !$0.event.allDay && $0.end > $0.start }
     if let r = tasks.filter({ $0.kind == .do && $0.status == .running }).min(by: {
         ($0.actualStart ?? $0.createdAt, $0.id) < ($1.actualStart ?? $1.createdAt, $1.id)
     }) {
@@ -79,18 +86,25 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
         guard t.kind == .do, t.status == .notStarted, let start = t.plannedStart else { return false }
         return start <= now + 30 * MINUTE && (start >= today || (t.plannedEnd ?? start) > today)
     }.min { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }
-    let ev = events.filter { !$0.event.allDay && $0.start > now && $0.start < now + 3 * HOUR }.min { ($0.start, $0.id) < ($1.start, $1.id) }
-    if let ev, let tm = ev.event.travelMinutes, tm > 0 {
-        let leave = ev.start - EpochMs(tm) * MINUTE
-        if leave - now <= 30 * MINUTE && (due == nil || leave <= due!.plannedStart!) {
-            return NextAction(kind: .leave, title: ev.title, detail: leave <= now ? "出発の時刻です" : "\(time.hm(leave))に出発（移動\(tm)分）", eventId: ev.id, at: leave)
-        }
+    let departures: [(event: EventOccurrence, minutes: Int, at: EpochMs)] = events.compactMap { event in
+        guard event.start > now, let minutes = event.event.travelMinutes, minutes > 0 else { return nil }
+        let departure = event.start - EpochMs(minutes) * MINUTE
+        guard departure <= now + 30 * MINUTE else { return nil }
+        return (event, minutes, departure)
     }
-    if let due { return NextAction(kind: .start, title: due.title, detail: due.plannedStart! <= now ? "\(time.hm(due.plannedStart!))開始の予定" : "\(time.hm(due.plannedStart!))から", taskId: due.id, at: due.plannedStart) }
+    if let first = departures.min(by: { ($0.at, $0.event.start, $0.event.id) < ($1.at, $1.event.start, $1.event.id) }),
+       first.at <= (due?.plannedStart ?? .max) {
+        let detail = first.at <= now ? "出発の時刻です" : "\(time.hm(first.at))に出発（移動\(first.minutes)分）"
+        return NextAction(kind: .leave, title: first.event.title, detail: detail, eventId: first.event.id, at: first.at)
+    }
+    if let due, let start = due.plannedStart {
+        let detail = start <= now ? "\(time.hm(start))開始の予定" : "\(time.hm(start))から"
+        return NextAction(kind: .start, title: due.title, detail: detail, taskId: due.id, at: start)
+    }
     if let paused = tasks.filter({ $0.kind == .do && $0.status == .paused }).min(by: { ($0.actualStart ?? $0.createdAt, $0.id) < ($1.actualStart ?? $1.createdAt, $1.id) }) {
         return NextAction(kind: .start, title: paused.title, detail: "一時停止中・再開できます", taskId: paused.id)
     }
-    if let cur = events.filter({ !$0.event.allDay && $0.start <= now && $0.end > now }).min(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
+    if let cur = events.filter({ $0.start <= now && $0.end > now }).min(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
         return NextAction(kind: .event, title: cur.title, detail: "\(time.hm(cur.end))まで", eventId: cur.id, at: cur.end)
     }
     let dayEnd = time.addDays(time.startOfDay(now), 1)
@@ -98,7 +112,8 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
     var cands: [NextAction] = []
     if let upTask { cands.append(NextAction(kind: .start, title: upTask.title, detail: "\(time.hm(upTask.plannedStart!))から", taskId: upTask.id, at: upTask.plannedStart)) }
     // 3時間より先でも、今日この後に予定があれば「空いています」にしない（その予定を次として出す）
-    let laterEv = ev ?? events.filter { !$0.event.allDay && $0.start > now && $0.start < dayEnd }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+    let horizon = max(dayEnd, now + 3 * HOUR)
+    let laterEv = events.filter { $0.start > now && $0.start < horizon }.min { ($0.start, $0.id) < ($1.start, $1.id) }
     if let ev = laterEv { cands.append(NextAction(kind: .event, title: ev.title, detail: "\(time.hm(ev.start))から", eventId: ev.id, at: ev.start)) }
     let firstCandidate = cands.min { (a: NextAction, b: NextAction) -> Bool in
         let leftTime: EpochMs = a.at ?? 0

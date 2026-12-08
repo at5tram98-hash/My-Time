@@ -115,10 +115,18 @@ final class AppModel {
 
     /// 7日分。固定された朝はその開始を尊重し、生成分は同じ planning の開始で鳴らす。
     /// 実際に鳴らす起床アラーム（自動の計算に「この回だけ」の補正を重ねたもの。画面・アラーム・代わりの通知で共通）
-    var autoWakeAlarms: [WakeAlarm] { WakeOverrides.apply(autoWakeAlarmsComputed, now: now) }
+    var autoWakeAlarms: [WakeAlarm] { WakeOverrides.apply(wakeCandidates, now: now, time: time) }
 
-    /// 自動で計算した起床アラーム（補正の前。編集の画面で自動の値を見せるため）
+    /// 編集に出すのは、残っている自動の回か、時刻を後へ動かした回。
     var autoWakeAlarmsComputed: [WakeAlarm] {
+        let now = now
+        let candidates = wakeCandidates
+        let adjusted = Set(WakeOverrides.apply(candidates, now: now, time: time).map(\.stableKey))
+        return candidates.filter { $0.at > now || adjusted.contains($0.stableKey) }
+    }
+
+    /// 補正の時刻が自動の時刻より後になることがあるため、候補は当日の過去分を保持する。
+    private var wakeCandidates: [WakeAlarm] {
         guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
         let beta = BetaSettings.isEnabled
         let rules = SmartWakeSettings.read()
@@ -128,7 +136,7 @@ final class AppModel {
             if beta && !rules.allows(day, time: time) { continue }
             guard !repo.isAutoMorningSkipped(day: day, time: time) else { continue }
             let dayMornings = tasks.filter {
-                $0.specType == .morning && !$0.isArchived && $0.plannedStart.map { time.isSameDay($0, day) } == true
+                $0.specType == .morning && !$0.isArchived && !$0.isCancelled && $0.plannedStart.map { time.isSameDay($0, day) } == true
             }
             if dayMornings.contains(where: { $0.isDone || $0.status == .running || $0.status == .paused }) { continue }
             let fixed = dayMornings.filter { !$0.isAutoMorning || !MorningAuto.canReposition($0) }
@@ -149,7 +157,7 @@ final class AppModel {
             }
             if let plan { plans.append(plan) }
         }
-        let wakes = MorningAuto.wakeAlarms(plans: plans, now: now, time: time,
+        let wakes = MorningAuto.wakeAlarms(plans: plans, now: .min, time: time,
                                            leadMinutes: beta ? rules.leadMinutes : nil)
         guard beta else { return wakes }
         // At the same minute the manually configured alarm takes priority.

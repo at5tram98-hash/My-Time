@@ -68,6 +68,10 @@ struct BelongingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedContext: BelongingsCheckContext?
     @State private var onlyLeft = false
+    @State private var query = ""
+    @State private var searchVisible = false
+    @State private var confirmReset = false
+    @State private var historyShown = false
     @State private var catalog = false
     @State private var everyday = false
     @State private var customizing = false
@@ -101,7 +105,11 @@ struct BelongingsView: View {
     /// 右へなぞって確認・左へなぞってまだ・スライドしてまとめて確認。並びと出し方は右上で選べる
     private var original: some View {
         let left = items.count - checkedCount
-        let shown = items.filter { !onlyLeft || !$0.done }
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = items.filter {
+            (!onlyLeft || !$0.done) && (search.isEmpty || $0.name.localizedStandardContains(search)
+                || $0.sources.contains { $0.localizedStandardContains(search) })
+        }
         return List {
             Section {
                 hero(left: left)
@@ -111,6 +119,18 @@ struct BelongingsView: View {
                 if checkContext == nil { whichPicker.textCase(nil).padding(.horizontal, -16) }
             }
 
+            if searchVisible {
+                Section {
+                    HStack {
+                        TextField("名前・予定で検索", text: $query)
+                        if !query.isEmpty {
+                            Button("消去", systemImage: "xmark.circle.fill") { query = "" }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if items.isEmpty {
                 Section {
                     ContentUnavailableView {
@@ -122,6 +142,13 @@ struct BelongingsView: View {
                     }
                 }
             } else {
+                if shown.isEmpty {
+                    Section {
+                        Label(search.isEmpty ? "未確認の持ち物はありません" : "検索に一致する持ち物はありません",
+                              systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(sections(shown), id: \.0) { title, list in
                     Section {
                         ForEach(list) { item in
@@ -143,18 +170,18 @@ struct BelongingsView: View {
                 Section {
                     if left > 0 && items.count > 1 {
                         SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
-                            if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
-                                _ = model.completeBelongings(context)
-                                feedback += 1; celebrate += 1
+                            if model.checkAllBelongings(context) {
+                                feedback += 1
+                                celebrate += 1
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                         .transition(.opacity)
                         // なぞるのが難しいとき・縦のスクロールとぶつかるときのための、押すだけのボタン
                         Button("すべて確認（\(left)個）", systemImage: "checkmark.circle") {
-                            if model.checkBelongings(items.filter { !$0.done }.map(\.id), on: true, context: context) {
-                                _ = model.completeBelongings(context)
-                                feedback += 1; celebrate += 1
+                            if model.checkAllBelongings(context) {
+                                feedback += 1
+                                celebrate += 1
                             }
                         }
                         .font(.subheadline.weight(.semibold))
@@ -164,12 +191,20 @@ struct BelongingsView: View {
                             Label("すべてそろいました", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
                                 .symbolEffect(.bounce, value: celebrate)
                             Spacer()
-                            Button("やり直す") { withAnimation(Motion.pop) { _ = model.checkBelongings(items.map(\.id), on: false, context: context) } }
+                            Button("やり直す") { confirmReset = true }
                                 .font(.subheadline)
                         }
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
-                        .onAppear { if !completed { _ = model.completeBelongings(context); celebrate += 1 } }
+                        .onAppear {
+                            if !completed, model.completeBelongings(context) { celebrate += 1 }
+                        }
                     }
+                }
+            }
+
+            if checkContext == nil && model.belongingsBook.checks.values.contains(where: { $0.completedAt != nil }) {
+                Section {
+                    Button("確認の履歴", systemImage: "clock.arrow.circlepath") { historyShown = true }
                 }
             }
 
@@ -190,6 +225,10 @@ struct BelongingsView: View {
         .navigationTitle("持ち物センター")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button(searchVisible ? "検索を閉じる" : "持ち物を検索", systemImage: "magnifyingglass") {
+                    searchVisible.toggle()
+                    if !searchVisible { query = "" }
+                }.labelStyle(.iconOnly)
                 Toggle(isOn: $onlyLeft.animation(Motion.pop)) {
                     Label("まだの物だけ", systemImage: onlyLeft ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
@@ -201,6 +240,18 @@ struct BelongingsView: View {
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
         .sheet(isPresented: $everyday) { EverydayBringEditor().environment(model) }
         .sheet(isPresented: $customizing) { customizeSheet }
+        .sheet(isPresented: $historyShown) {
+            NavigationStack {
+                BelongingsHistoryView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { historyShown = false } } }
+            }
+        }
+        .confirmationDialog("この出発の確認をやり直しますか？", isPresented: $confirmReset) {
+            Button("すべて未確認にする", role: .destructive) {
+                if model.checkBelongings(items.map(\.id), on: false, context: context) { feedback += 1 }
+            }
+        }
+        .onChange(of: context.id) { _, _ in query = "" }
         .onAppear { _ = model.ensureBelongingsCatalog() }
         .sensoryFeedback(.selection, trigger: feedback)
         .sensoryFeedback(.success, trigger: celebrate)
@@ -635,5 +686,38 @@ struct CheckFlash: View {
                 withAnimation(.easeOut(duration: 0.12)) { flash = true }
                 withAnimation(.easeIn(duration: 0.5).delay(0.15)) { flash = false }
             }
+    }
+}
+
+private struct BelongingsHistoryView: View {
+    @Environment(AppModel.self) private var model
+    @State private var latestOnly = true
+
+    var body: some View {
+        let completed = model.belongingsBook.checks.values.filter { $0.completedAt != nil }
+            .sorted { ($0.completedAt ?? 0, $0.context.id) > ($1.completedAt ?? 0, $1.context.id) }
+        let sessions = latestOnly ? Array(completed.prefix(30)) : completed
+        List {
+            ForEach(sessions, id: \.context.id) { session in
+                DisclosureGroup {
+                    ForEach(session.checkedIDs.sorted { (session.names[$0] ?? "", $0) < (session.names[$1] ?? "", $1) }, id: \.self) { id in
+                        Label(session.names[id] ?? "持ち物", systemImage: "checkmark")
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(session.context.title)
+                        if let completedAt = session.completedAt {
+                            Text(model.time.date(completedAt).formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if latestOnly && completed.count > 30 {
+                Button("以前の確認も表示") { latestOnly = false }
+            }
+        }
+        .navigationTitle("持ち物の確認履歴")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

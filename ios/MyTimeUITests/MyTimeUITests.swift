@@ -120,6 +120,47 @@ final class MyTimeUITests: XCTestCase {
         }
     }
 
+    func testCalendarExportStartsWithOnlyPersonalCalendarAndGuardsEmptyOutput() {
+        app.tabBars.buttons["その他"].tap()
+        let settings = app.navigationBars["その他"].buttons["設定"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let export = app.staticTexts["カレンダー（.ics）に書き出す"]
+        for _ in 0..<6 where !export.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(export.isHittable)
+        export.tap()
+        XCTAssertTrue(app.navigationBars["カレンダーを書き出す"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.switches["自分"].value as? String, "1")
+        XCTAssertEqual(app.switches["みお"].value as? String, "0")
+        let save = app.buttons["ファイルに書き出す"]
+        for _ in 0..<3 where !save.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(save.exists)
+        XCTAssertFalse(save.isEnabled)
+        capture("calendar-export")
+    }
+
+    func testReviewChangesPeriodAndReturnsToCurrentDates() {
+        app.tabBars.buttons["その他"].tap()
+        let entry = app.staticTexts["くわしい振り返り"]
+        for _ in 0..<5 where !entry.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["振り返り"].waitForExistence(timeout: 5))
+        let month = app.buttons["30日"]
+        XCTAssertTrue(month.exists)
+        month.tap()
+        XCTAssertTrue(month.isSelected)
+        let previous = app.buttons["前の期間"]
+        XCTAssertTrue(previous.exists)
+        previous.tap()
+        let reset = app.buttons["今日を含む期間に戻る"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        reset.tap()
+        XCTAssertFalse(reset.exists)
+        XCTAssertFalse(app.buttons["次の期間"].isEnabled)
+        capture("time-review")
+    }
+
     /// ロック画面の表示の見本（9種類）に行ける
     func testLivePreviewReachable() {
         app.tabBars.buttons["その他"].tap()

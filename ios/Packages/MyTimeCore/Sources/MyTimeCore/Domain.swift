@@ -283,49 +283,90 @@ public func overlaps(_ a: TimedItem, _ b: TimedItem) -> Bool { a.start < b.end &
 // MARK: - 繰り返し（Web 版 recurrence.ts と同じ展開・同じ ID）
 
 public func ruleStarts(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EpochMs] {
-    guard let r = ev.recurrence else { return ev.start < to && ev.end > from ? [ev.start] : [] }
-    let dur = ev.end - ev.start
-    var out: [EpochMs] = []
-    let interval = max(1, r.interval)
-    func push(_ s: EpochMs) -> Bool {
-        if let u = r.until, s > u { return false }
-        if s + dur > from && s < to { out.append(s) }
-        return s < to
+    guard from < to, ev.end > ev.start, ev.start < to else { return [] }
+    guard let rule = ev.recurrence else { return ev.end > from ? [ev.start] : [] }
+    let duration = ev.end - ev.start
+    let (threshold, overflow) = from.subtractingReportingOverflow(duration + (ev.allDay ? DAY : 0))
+    let firstDate = time.date(overflow ? ev.start : max(ev.start, threshold))
+    let lastDate = time.date(min(to, rule.until ?? to))
+    guard lastDate >= firstDate else { return [] }
+    let step = max(1, rule.interval)
+    let calendar = time.calendar
+
+    // Find the first matching period in the requested range before producing dates.
+    // Counting from the series origin on every request grows with the age of the event.
+    let unit: Calendar.Component
+    let origin: Date
+    let offsets: [Int]
+    switch rule.freq {
+    case .daily:
+        unit = .day
+        origin = time.date(ev.start)
+        offsets = [0]
+    case .weekly:
+        unit = .weekOfYear
+        let weekday = time.weekday(ev.start)
+        origin = time.date(time.addDays(ev.start, -weekday))
+        let chosen = Set(rule.byWeekday ?? []).filter { (0..<7).contains($0) }
+        offsets = chosen.isEmpty ? [weekday] : chosen.sorted()
+    case .monthly:
+        unit = .month
+        origin = time.date(ev.start)
+        offsets = [0]
     }
-    if r.freq == .weekly {
-        let baseWd = time.weekday(ev.start)
-        let days = ((r.byWeekday?.isEmpty == false) ? r.byWeekday! : [baseWd]).sorted()
-        let weekStart = time.addDays(ev.start, -baseWd)
-        var w = 0
-        outer: while w < 3660 {
-            for wd in days {
-                let s = time.addDays(weekStart, w * 7 + wd)
-                if s < ev.start { continue }
-                if !push(s) { break outer }
+    func calendarDistance(to date: Date) -> Int {
+        let startOfUnit: (Date) -> Date = { date in
+            if unit == .month {
+                return calendar.dateInterval(of: .month, for: date)?.start ?? date
             }
-            if let u = r.until, time.addDays(weekStart, w * 7) > u { break }
-            w += interval
+            return calendar.startOfDay(for: date)
         }
-        return out
+        let base = startOfUnit(origin)
+        let target = startOfUnit(date)
+        return calendar.dateComponents([unit], from: base, to: target).value(for: unit) ?? 0
     }
-    for i in 0..<3660 {
-        let s = r.freq == .daily ? time.addDays(ev.start, i * interval) : time.addMonths(ev.start, i * interval)
-        if !push(s) { break }
+    // Look one period back for offsets and months whose last valid day is shorter.
+    let first = max(0, calendarDistance(to: firstDate) / step - 1)
+    let last = max(0, calendarDistance(to: lastDate))
+    let lastIndex = last / step + (last % step == 0 ? 0 : 1)
+    guard lastIndex >= first else { return [] }
+    var starts: [EpochMs] = []
+    for index in first...min(lastIndex, first + 3_659) {
+        let (amount, overflow) = index.multipliedReportingOverflow(by: step)
+        guard !overflow, amount <= last + 1,
+              let date = calendar.date(byAdding: unit, value: amount, to: origin) else { break }
+        for offset in offsets {
+            let start = offset == 0 ? time.ms(date) : time.addDays(time.ms(date), offset)
+            guard start >= ev.start, start < to, start <= (rule.until ?? .max) else { continue }
+            if recurrenceEnd(ev, start: start, time: time) > from { starts.append(start) }
+        }
     }
-    return out
+    return starts
+}
+
+private func recurrenceEnd(_ event: MTEvent, start: EpochMs, time: DomainTime) -> EpochMs {
+    if event.allDay {
+        let calendar = time.calendar
+        let from = calendar.startOfDay(for: time.date(event.start))
+        let to = calendar.startOfDay(for: time.date(event.end))
+        if let days = calendar.dateComponents([.day], from: from, to: to).day, days > 0 {
+            return time.addDays(start, days)
+        }
+    }
+    return start + (event.end - event.start)
 }
 
 public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EventOccurrence] {
+    guard from < to else { return [] }
     guard ev.recurrence != nil else {
         return ev.start < to && ev.end > from ? [EventOccurrence(id: ev.id, masterId: ev.id, originalStart: nil, event: ev, start: ev.start, end: ev.end, title: ev.title)] : []
     }
     var byStart: [EpochMs: RecurrenceException] = [:]
     for x in ev.exceptions { byStart[x.originalStart] = x }
-    let dur = ev.end - ev.start
     var starts = Set(ruleStarts(ev, from: from, to: to, time: time))
-    for exception in ev.exceptions where exception.kind == .override {
+    for exception in byStart.values where exception.kind == .override {
         let start = exception.start ?? exception.originalStart
-        let end = exception.end ?? exception.originalStart + dur
+        let end = exception.end ?? recurrenceEnd(ev, start: exception.originalStart, time: time)
         if start < to && end > from, !starts.contains(exception.originalStart),
            ruleStarts(ev, from: exception.originalStart, to: exception.originalStart + 1, time: time).contains(exception.originalStart) {
             starts.insert(exception.originalStart)
@@ -334,7 +375,7 @@ public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainT
     return starts.sorted().compactMap { s in
         let x = byStart[s]
         if let x, x.kind == .cancelled || x.kind == .archived { return nil }
-        let start = x?.start ?? s, end = x?.end ?? s + dur
+        let start = x?.start ?? s, end = x?.end ?? recurrenceEnd(ev, start: s, time: time)
         guard start < to && end > from else { return nil }
         let effective = ev.applyingOccurrence(x)
         return EventOccurrence(id: "\(ev.id)@\(s)", masterId: ev.id, originalStart: s, event: effective, start: start, end: end, title: effective.title)
@@ -370,7 +411,7 @@ public extension MTEvent {
 }
 
 public func expandAll(_ events: [MTEvent], from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EventOccurrence] {
-    events.flatMap { expandEvent($0, from: from, to: to, time: time) }.sorted { $0.start < $1.start }
+    events.flatMap { expandEvent($0, from: from, to: to, time: time) }.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
 }
 
 public func parseOccurrenceId(_ id: String) -> (masterId: String, originalStart: EpochMs)? {
@@ -392,6 +433,6 @@ public extension EventOccurrence {
     var isStruck: Bool {
         if event.isStruckAll { return true }
         guard let s = originalStart else { return false }
-        return event.exceptions.first { $0.originalStart == s }?.raw["struck"]?.boolValue == true
+        return event.exceptions.last { $0.originalStart == s }?.raw["struck"]?.boolValue == true
     }
 }

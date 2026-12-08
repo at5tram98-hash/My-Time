@@ -38,11 +38,12 @@ extension AppModel {
             d1 = max(d1, time.addDays(time.startOfDay(anchor), 1))
         }
         let book = belongingsBook
-        let occurrences = visibleEvents(from: d0, to: d1)
+        let occurrences = context.sourceKeys == nil
+            ? myEvents(from: d0, to: d1)
+            : expandAll(events, from: d0, to: d1, time: time)
         for occurrence in occurrences where !occurrence.isStruck && (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
             if let key = context.occurrenceKey, key != (occurrence.originalStart.map(String.init) ?? "one") { continue }
-            // A morning/outgoing check does not include appointments which have already ended.
-            if context.sourceKeys == nil && occurrence.end < context.at { continue }
+            if context.sourceKeys == nil && occurrence.end <= context.at { continue }
             let source = book.eventSource(masterID: occurrence.masterId, key: occurrence.originalStart.map(String.init))
             sources.append((source, occurrence.title))
             if occurrence.event.extra?["includeWorkplaceBelongings"]?.boolValue != false,
@@ -50,10 +51,12 @@ extension AppModel {
                 sources.append(("workplace:\(employer.id)", "\(employer.name)の持ち物"))
             }
         }
-        for task in tasks where !task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true {
+        for task in tasks where !task.isCancelled && (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
             let key = "task:\(task.id)"
             if let wanted = context.sourceKeys { guard wanted.contains(key) else { continue } }
             else {
+                guard (task.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId,
+                      task.plannedEnd.map({ $0 > context.at }) ?? true else { continue }
                 let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? task.deadline
                 guard at.map({ $0 >= d0 && $0 < d1 }) ?? (task.specType == .belongings && time.isSameDay(d0, now)) else { continue }
             }
@@ -67,10 +70,16 @@ extension AppModel {
         let book = belongingsBook, sources = belongingsSources(for: context)
         let ids = book.combinedIDs(sources: sources.map(\.key))
         let checked = book.checks[context.id]?.checkedIDs ?? []
+        var titlesByID: [String: [String]] = [:]
+        for source in sources {
+            for id in book.links[source.key] ?? [] where !titlesByID[id, default: []].contains(source.title) {
+                titlesByID[id, default: []].append(source.title)
+            }
+        }
+        let candidates = Dictionary(book.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return ids.compactMap { id in
-            guard let item = book.item(id) else { return nil }
-            return BelongingDisplayItem(id: id, name: item.name, done: checked.contains(id),
-                sources: sources.filter { (book.links[$0.key] ?? []).contains(id) }.map(\.title))
+            guard let item = candidates[id] else { return nil }
+            return BelongingDisplayItem(id: id, name: item.name, done: checked.contains(id), sources: titlesByID[id, default: []])
         }
     }
 
@@ -87,6 +96,19 @@ extension AppModel {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.setBelongingsChecked(ids, on: on, context: context)
+            }
+        }
+    }
+
+    @discardableResult
+    func checkAllBelongings(_ context: BelongingsCheckContext) -> Bool {
+        let ids = belongingsItems(for: context).map(\.id)
+        guard !ids.isEmpty else { return false }
+        return perform {
+            try repo.store.transaction {
+                try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
+                try repo.setBelongingsChecked(ids, on: true, context: context)
+                try repo.completeBelongings(context: context, requiredIDs: ids)
             }
         }
     }
