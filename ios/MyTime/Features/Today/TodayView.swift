@@ -436,13 +436,16 @@ struct NowCard: View {
                     .accessibilityLabel(p.label)
                     .accessibilityValue("\(Int(p.value * 100))%")
             } else if let p = progress(task) {
+                // 予定の終わりを過ぎて続けているときは、橙で知らせる
+                let over = task.map { $0.status == .running && ($0.plannedEnd ?? .max) < now } ?? false
                 ProgressView(value: p.value)
-                    .tint(tint)
+                    .tint(over ? .orange : tint)
                     .accessibilityLabel(p.label)
                 HStack {
                     Text(p.left).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     Spacer()
-                    Text(p.right).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                    Text(p.right).font(.caption2.weight(.semibold)).foregroundStyle(over ? Color.orange : .secondary).monospacedDigit()
+                        .contentTransition(.numericText())
                 }
                 .accessibilityHidden(true)
             }
@@ -589,11 +592,11 @@ struct NowCard: View {
         if let o = occurrence, isOngoing {
             let v = Double(now - o.start) / Double(max(1, o.end - o.start))
             let left = Int((o.end - now) / MINUTE)
-            return (min(1, max(0, v)), "\(model.hm(o.start))〜\(model.hm(o.end))", "あと\(left < 60 ? "\(left)分" : "\(left / 60)時間\(left % 60)分")", "予定の進み具合")
+            return (min(1, max(0, v)), "\(model.hm(o.start))〜\(model.hm(o.end))", "あと\(lateText(max(1, left + 1)))", "予定の進み具合")
         }
         if let task, task.status == .running, let s = task.plannedStart, let e = task.plannedEnd, e > s {
             let v = Double(now - s) / Double(e - s)
-            return (min(1, max(0, v)), model.hm(s), now < e ? "あと\(Int((e - now) / MINUTE))分" : "+\(Int((now - e) / MINUTE))分", "予定の時間の進み具合")
+            return (min(1, max(0, v)), model.hm(s), now < e ? "あと\(lateText(Int((e - now) / MINUTE) + 1))" : "予定を\(lateText(max(1, Int((now - e) / MINUTE))))超過", "予定の時間の進み具合")
         }
         return nil
     }

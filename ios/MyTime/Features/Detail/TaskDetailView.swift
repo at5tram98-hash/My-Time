@@ -14,6 +14,7 @@ struct TaskDetailView: View {
     @State private var confirmDelete = false
     @State private var feedback = 0
     @State private var editActualStart = false
+    @FocusState private var subFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -98,7 +99,7 @@ struct TaskDetailView: View {
         if let d = task.deadline {
             let left = Int((d - now) / MINUTE)
             out.append(TimeCard(title: "締切", symbol: "flag.fill", tint: .orange, value: "\(model.time.dayLabel(d)) \(model.hm(d))",
-                                sub: left > 0 ? "あと\(left >= 1440 ? "\(left / 1440)日" : left >= 60 ? "\(left / 60)時間" : "\(left)分")" : "締切を過ぎています"))
+                                sub: left > 0 ? "あと\(lateText(left))" : "\(lateText(max(1, -left)))過ぎています"))
         }
         return out
     }
@@ -300,10 +301,22 @@ struct TaskDetailView: View {
                     }
                     HStack(spacing: 12) {
                         Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(tint)
-                        TextField("サブタスクを追加", text: $newSubtask).submitLabel(.done).onSubmit(addSubtask)
+                        // 続けて入れられるよう、追加したあとも入力欄に残る
+                        TextField("サブタスクを追加", text: $newSubtask).submitLabel(.next).onSubmit(addSubtask)
+                            .focused($subFocused)
                     }
                 } header: {
-                    HStack { Text("サブタスク"); Spacer(); if !subs.isEmpty { Text("\(subs.filter(\.done).count)/\(subs.count)").monospacedDigit() } }
+                    HStack {
+                        Text("サブタスク"); Spacer()
+                        if !subs.isEmpty {
+                            // すべて済んだら緑のしるし
+                            let allDone = subs.allSatisfy(\.done)
+                            Label("\(subs.filter(\.done).count)/\(subs.count)", systemImage: allDone ? "checkmark.circle.fill" : "circle.dashed")
+                                .labelStyle(CompactLabel()).monospacedDigit()
+                                .foregroundStyle(allDone ? Color.green : .secondary)
+                                .contentTransition(.numericText())
+                        }
+                    }
                 }
             }
 
@@ -434,7 +447,7 @@ struct TaskDetailView: View {
         let t = newSubtask.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         let ok = model.perform { try model.repo.addSubtask(taskId: taskId, title: t) }
-        if ok { newSubtask = "" }
+        if ok { newSubtask = ""; subFocused = true }
     }
 
     private func label(_ a: TaskAction) -> String {
@@ -450,9 +463,20 @@ struct TaskDetailView: View {
     }
 
     private func when(_ t: MTTask) -> String {
-        if t.kind == .check, let c = t.checkAt { return "\(model.time.dayLabel(c)) \(model.hm(c))" }
-        if let s = t.plannedStart, let e = t.plannedEnd { return "\(model.time.dayLabel(s)) \(model.hm(s))〜\(model.hm(e))" }
+        if t.kind == .check, let c = t.checkAt { return "\(relDay(c)) \(model.hm(c))" }
+        if let s = t.plannedStart, let e = t.plannedEnd { return "\(relDay(s)) \(model.hm(s))〜\(model.hm(e))" }
+        // 日付だけ決めたもの
+        if let d = t.onDay { return "\(relDay(d))・時刻は未定" }
         return "時間は未定"
+    }
+
+    /// 今日・明日・昨日は言葉で（それ以外は日付）
+    private func relDay(_ t: EpochMs) -> String {
+        let d0 = model.time.startOfDay(model.now), d = model.time.startOfDay(t)
+        if d == d0 { return "今日 " + model.time.dayLabel(t) }
+        if d == model.time.addDays(d0, 1) { return "明日 " + model.time.dayLabel(t) }
+        if d == model.time.addDays(d0, -1) { return "昨日 " + model.time.dayLabel(t) }
+        return model.time.dayLabel(t)
     }
 }
 
@@ -552,7 +576,11 @@ struct TaskRow: View {
                     if let v = scrub {
                         Text("実績 \(Int((v * 100).rounded()))%（離すと記録）").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).monospacedDigit()
                     } else if let sub = subtitle {
-                        Text(sub).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        // 予定の時刻を過ぎても終わっていなければ、時刻を赤く
+                        Text(sub).font(.caption).foregroundStyle(isLate ? Color.red : .secondary).monospacedDigit()
+                    } else if !task.isDone, let n = notePreview {
+                        // メモの1行目を薄く（時刻のないタスクの手がかり）
+                        Text(n).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
                     }
                     if scrub == nil && !chips.isEmpty {
                         // 締切までの残り・見積・サブタスク・カテゴリーなど
@@ -651,7 +679,7 @@ struct TaskRow: View {
         if task.status == .running { out.append(Chip(text: formatDuration(workedMs(task, at: model.now)), symbol: "timer", tint: .green)) }
         if let d = task.deadline, !task.isDone {
             let m = Int((d - model.now) / MINUTE)
-            let text = m < 0 ? "締切を過ぎました" : m < 60 ? "締切まであと\(m)分" : m < 24 * 60 ? "締切まであと\(m / 60)時間" : "締切まであと\(m / 60 / 24)日"
+            let text = m < 0 ? "締切から\(lateText(-m))過ぎ" : m < 60 ? "締切まであと\(m)分" : m < 24 * 60 ? "締切まであと\(m / 60)時間" : "締切まであと\(m / 60 / 24)日"
             out.append(Chip(text: text, symbol: "flag.fill", tint: m < 24 * 60 ? .red : .orange))
         }
         let subs = model.subtasks(of: task.id)
@@ -663,10 +691,32 @@ struct TaskRow: View {
 
     private var subtitle: String? {
         var p: [String] = []
-        if task.kind == .check, let c = task.checkAt { p.append("\(model.time.dayLabel(c)) \(model.hm(c))") }
-        if let s = task.plannedStart, let e = task.plannedEnd { p.append("\(model.time.dayLabel(s)) \(model.hm(s))〜\(model.hm(e))") }
-
+        if task.kind == .check, let c = task.checkAt { p.append("\(relDay(c)) \(model.hm(c))") }
+        if let s = task.plannedStart, let e = task.plannedEnd { p.append("\(relDay(s)) \(model.hm(s))〜\(model.hm(e))") }
+        else if let d = task.onDay { p.append("\(relDay(d))・時刻なし") }
+        // 完了したものは、いつ終えたか
+        if task.isDone, let at = task.actualEnd ?? task.checkedAt { p = ["\(relDay(at)) \(model.hm(at)) に完了"] }
         return p.isEmpty ? nil : p.joined(separator: "・")
+    }
+
+    /// 今日・明日・昨日は言葉で、それ以外は日付
+    private func relDay(_ t: EpochMs) -> String {
+        let d0 = model.time.startOfDay(model.now), d = model.time.startOfDay(t)
+        if d == d0 { return "今日" }
+        if d == model.time.addDays(d0, 1) { return "明日" }
+        if d == model.time.addDays(d0, -1) { return "昨日" }
+        return model.time.dayLabel(t)
+    }
+
+    private var isLate: Bool {
+        guard !task.isDone else { return false }
+        if let e = task.kind == .check ? task.checkAt : task.plannedEnd { return e < model.now }
+        return false
+    }
+
+    private var notePreview: String? {
+        let line = task.notes.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return line.isEmpty ? nil : line
     }
 }
 

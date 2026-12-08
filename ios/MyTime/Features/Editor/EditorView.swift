@@ -444,6 +444,15 @@ struct EditorView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("タップすると時刻を細かく選べます")
+                // よく使う長さを1回で（終わりの時刻を合わせる）
+                lengthChips
+                // 新しく作るものが今より前の時刻なら、そっと知らせる
+                if isNew && model.time.ms(end) <= model.now && model.time.isSameDay(model.time.ms(start), model.now) {
+                    Label("今より前の時刻です", systemImage: "clock.arrow.circlepath")
+                        .font(.caption).foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -750,6 +759,28 @@ struct EditorView: View {
     }
 
     private func hm(_ d: Date) -> String { model.hm(model.time.ms(d)) }
+
+    /// 15分・30分・1時間・1時間30分・2時間の長さのチップ（今の長さは塗る）
+    private var lengthChips: some View {
+        let now = Int(end.timeIntervalSince(start) / 60)
+        return HStack(spacing: 6) {
+            ForEach([15, 30, 60, 90, 120], id: \.self) { m in
+                let on = now == m
+                Button {
+                    withAnimation(.snappy) { end = start.addingTimeInterval(TimeInterval(m * 60)) }
+                } label: {
+                    Text(Self.span(m)).font(.caption.weight(on ? .semibold : .regular)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .foregroundStyle(on ? Color.white : .primary)
+                        .background(Capsule().fill(on ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(Color(.tertiarySystemFill))))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: now)
+    }
 
     private var lengthText: String { durationLabel(max(0, Int(end.timeIntervalSince(start) / 60))) }
 

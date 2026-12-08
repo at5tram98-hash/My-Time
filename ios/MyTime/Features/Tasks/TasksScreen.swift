@@ -76,7 +76,26 @@ struct TasksScreen: View {
                             HStack {
                                 Text(title).font(.subheadline.weight(.bold)).foregroundStyle(tint)
                                 Spacer()
+                                // そのまとまりの見積もりの合計
+                                let est = items.compactMap(\.estimateMinutes).reduce(0, +)
+                                if est > 0 {
+                                    Text("約\(lateText(est))").font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
+                                }
                                 GlassPill(text: "\(items.count)", tint: tint)
+                            }
+                            .textCase(nil)
+                        }
+                    }
+                } else if filter == .done && query.isEmpty {
+                    // 完了：終えた日ごと（新しい順）
+                    ForEach(doneGroups(list), id: \.0) { title, items in
+                        Section {
+                            ForEach(items, id: \.id) { taskRow($0) }
+                        } header: {
+                            HStack {
+                                Text(title).font(.subheadline.weight(.bold))
+                                Spacer()
+                                GlassPill(text: "\(items.count)", tint: .green)
                             }
                             .textCase(nil)
                         }
@@ -162,8 +181,12 @@ struct TasksScreen: View {
                     Text(t.status == .running ? "実行中" : "次にやること").font(.caption.weight(.semibold)).foregroundStyle(t.status == .running ? .green : .secondary)
                     Text(t.displayTitle(beta: beta)).font(.body.weight(.semibold)).lineLimit(1)
                     if let s = t.plannedStart {
-                        Text((model.time.isSameDay(s, model.now) ? "" : model.time.dayLabel(s) + " ") + "\(model.hm(s))〜\(t.plannedEnd.map(model.hm) ?? "")")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        HStack(spacing: 6) {
+                            Text((model.time.isSameDay(s, model.now) ? "" : model.time.dayLabel(s) + " ") + "\(model.hm(s))〜\(t.plannedEnd.map(model.hm) ?? "")")
+                            // 始まるまで／終わりまでの残り
+                            if let rest = nextRemain(t) { Text(rest).foregroundStyle(t.status == .running ? .green : Color.accentColor) }
+                        }
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                 } else {
                     Text("今日").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -203,6 +226,25 @@ struct TasksScreen: View {
         .onTapGesture { if let t = next { router.open(.task(t.id)) } }
     }
 
+    /// 次のタスクの「あと○分で開始」「終わりまで○分」
+    private func nextRemain(_ t: MTTask) -> String? {
+        let now = model.now
+        if t.status == .running, let e = t.plannedEnd, e > now { return "残り\(lateText(Int((e - now) / MINUTE) + 1))" }
+        if let s = t.plannedStart, s > now, s - now < 6 * 60 * MINUTE { return "あと\(lateText(Int((s - now) / MINUTE) + 1))" }
+        return nil
+    }
+
+    /// 完了したタスクを、終えた日ごとに（新しい日から）
+    private func doneGroups(_ list: [MTTask]) -> [(String, [MTTask])] {
+        func at(_ t: MTTask) -> EpochMs { t.actualEnd ?? t.checkedAt ?? t.updatedAt }
+        let d0 = model.time.startOfDay(model.now)
+        let dict = Dictionary(grouping: list) { model.time.startOfDay(at($0)) }
+        return dict.keys.sorted(by: >).map { d in
+            let title = d == d0 ? "今日" : d == model.time.addDays(d0, -1) ? "昨日" : model.time.dayLabel(d)
+            return (title, dict[d]!.sorted { at($0) > at($1) })
+        }
+    }
+
     /// カテゴリーごと（なしは最後）
     private func categoryGroups(_ list: [MTTask]) -> [(String, [MTTask], Color)] {
         let dict = Dictionary(grouping: list) { $0.category?.isEmpty == false ? $0.category! : "" }
@@ -219,7 +261,11 @@ struct TasksScreen: View {
                         HStack(spacing: 4) {
                             Image(systemName: f.symbol).imageScale(.small)
                             Text(f.rawValue).lineLimit(1).fixedSize()
-                            Text("\(count(f))").monospacedDigit().foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary)
+                            // 0件の数は選んでいるときだけ出す（並びを静かに）
+                            if on || count(f) > 0 {
+                                Text("\(count(f))").monospacedDigit().foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary)
+                                    .contentTransition(.numericText())
+                            }
                         }
                         .font(.subheadline.weight(on ? .semibold : .regular))
                         .foregroundStyle(on ? Color.accentColor : .primary)
@@ -324,6 +370,14 @@ struct TasksScreen: View {
                         model.perform("今日に入れました", undo: { try model.repo.saveTask(t, isNew: false) }) { try model.repo.saveTask(x, isNew: false) }
                     }.tint(.orange)
                 }
+                // 今日入れたものは、右へなぞって明日へ送る（日付だけ）
+                if t.plannedStart == nil && t.kind == .do && t.onDay.map({ model.time.isSameDay($0, model.now) }) == true && !t.isDone {
+                    Button("明日に", systemImage: "sunrise") {
+                        var x = t
+                        x.extra = (x.extra ?? .object([:])).merging(.object(["onDay": .number(Double(model.time.addDays(model.time.startOfDay(model.now), 1)))]))
+                        model.perform("明日に送りました", undo: { try model.repo.saveTask(t, isNew: false) }) { try model.repo.saveTask(x, isNew: false) }
+                    }.tint(.indigo)
+                }
             }
             // 長押しのメニュー（純正リマインダーと同じく、よく使う操作をまとめる）
             .contextMenu {
@@ -340,6 +394,7 @@ struct TasksScreen: View {
                     }
                 }
                 Button(t.flagged ? "フラグを外す" : "フラグ", systemImage: t.flagged ? "flag.slash" : "flag") { toggleFlag(t) }
+                Button("複製", systemImage: "plus.square.on.square") { duplicate(t) }
                 Divider()
                 Button("削除", systemImage: "trash", role: .destructive) { delete(t) }
             }
@@ -359,6 +414,14 @@ struct TasksScreen: View {
     private func delete(_ t: MTTask) {
         let snap = t
         model.perform("削除しました", undo: { try model.repo.restoreDeletedTask(snap) }) { try model.repo.deleteTask(t.id) }
+    }
+
+    /// 同じ名前・見積もり・メモ・カテゴリーで、未着手の新しいタスクを作る（時刻は付けない）
+    private func duplicate(_ t: MTTask) {
+        var c = MTTask.make(title: t.title, kind: t.kind, now: model.now, id: model.repo.newId())
+        c.estimateMinutes = t.estimateMinutes; c.notes = t.notes; c.category = t.category; c.icon = t.icon; c.flagged = t.flagged
+        let id = c.id
+        model.perform("「\(t.title)」を複製しました", undo: { try model.repo.deleteTask(id) }) { try model.repo.saveTask(c, isNew: true) }
     }
 
     private func toggleFlag(_ t: MTTask) {

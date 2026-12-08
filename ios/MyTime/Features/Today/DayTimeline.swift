@@ -286,6 +286,14 @@ struct DayTimeline: View {
                     Rectangle().fill(Color(.separator).opacity(0.6)).frame(height: 0.5)
                 }
                 .frame(height: hourHeight, alignment: .top)
+                // 広げたときは30分の目盛りをうすく（時刻を読み取りやすく）
+                .overlay(alignment: .leading) {
+                    if hourHeight >= 80 {
+                        Rectangle().fill(Color(.separator).opacity(0.25)).frame(height: 0.5)
+                            .padding(.leading, Self.gutter - 2)
+                            .transition(.opacity)
+                    }
+                }
                 .id(beta ? "h\(h)" : "grid-\(h)")
                 .id("h\(h)")
             }
@@ -870,7 +878,7 @@ struct TimelineBlock: View {
                 }
                 .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                 if !compact {
-                    Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : ""))
+                    Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : "") + runningLeft)
                         .font(.caption2).monospacedDigit().lineLimit(beta && h < 50 ? 1 : nil).minimumScaleFactor(beta ? 0.82 : 1).foregroundStyle(block.late ? Color.red : sub)
                 }
                 // 場所・持ち物・メモ（入る分だけ）
@@ -936,6 +944,12 @@ struct TimelineBlock: View {
         .onChange(of: drag.active) { _, a in onDragging(a) }
         .sensoryFeedback(.impact(weight: .medium), trigger: pickedUp)
         .sensoryFeedback(.selection, trigger: snapped)
+    }
+
+    /// 実行中のタスクは、終わりまでの残りを添える
+    private var runningLeft: String {
+        guard block.running, !drag.active, block.end > model.now else { return "" }
+        return "・あと\(lateText(Int((block.end - model.now) / MINUTE) + 1))"
     }
 
     /// 状態が一目で分かる印（実行中・遅れ・完了・確認）
