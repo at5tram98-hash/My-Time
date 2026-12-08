@@ -121,10 +121,7 @@ final class MyTimeUITests: XCTestCase {
     }
 
     func testCalendarExportStartsWithOnlyPersonalCalendarAndGuardsEmptyOutput() {
-        app.tabBars.buttons["その他"].tap()
-        let settings = app.navigationBars["その他"].buttons["設定"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 8))
-        settings.tap()
+        openTestRoute("settings")
         let export = app.staticTexts["カレンダー（.ics）に書き出す"]
         for _ in 0..<6 where !export.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(export.isHittable)
@@ -159,6 +156,84 @@ final class MyTimeUITests: XCTestCase {
         XCTAssertFalse(reset.exists)
         XCTAssertFalse(app.buttons["次の期間"].isEnabled)
         capture("time-review")
+    }
+
+    func testPlanningSwitchesRangeAndDay() {
+        openTestRoute("planAssist")
+        XCTAssertTrue(app.navigationBars["計画の支援"].waitForExistence(timeout: 8))
+        let horizon = app.segmentedControls.buttons["14日間"]
+        XCTAssertTrue(horizon.exists)
+        horizon.tap()
+        XCTAssertTrue(horizon.isSelected)
+        let tomorrow = app.segmentedControls.buttons["明日"]
+        tomorrow.tap()
+        XCTAssertTrue(tomorrow.isSelected)
+        capture("planning-options")
+    }
+
+    func testNotificationQuietHoursEnableSave() {
+        openTestRoute("settings")
+        let entry = app.staticTexts["通知の種類と時間帯"]
+        scrollTo(entry)
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["通知の種類と時間帯"].waitForExistence(timeout: 5))
+        let save = app.navigationBars.buttons["保存"]
+        XCTAssertFalse(save.isEnabled)
+        let quiet = app.switches["通常通知を休む時間帯"]
+        scrollTo(quiet)
+        XCTAssertEqual(quiet.value as? String, "0")
+        quiet.tap()
+        XCTAssertTrue(save.isEnabled)
+        capture("notification-policy")
+        save.tap()
+        XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 5))
+    }
+
+    func testAutoCleanupShowsEmptyArchiveAndDisablesEmptyCleanup() {
+        app.tabBars.buttons["その他"].tap()
+        let entry = app.staticTexts["自動削除"]
+        scrollTo(entry)
+        entry.tap()
+        XCTAssertTrue(app.navigationBars["自動削除"].waitForExistence(timeout: 5))
+        let preview = app.buttons["対象を確認して片づける"]
+        scrollTo(preview)
+        XCTAssertFalse(preview.isEnabled)
+        let archive = app.staticTexts["保管中の予定とタスク"]
+        scrollTo(archive)
+        archive.tap()
+        XCTAssertTrue(app.navigationBars["保管中"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["表示できる保管中の記録はありません"].exists)
+        capture("archive-empty")
+    }
+
+    func testPayrollChangesMonthAndReturnsToCurrentMonth() {
+        app.tabBars.buttons["その他"].tap()
+        let employers = app.staticTexts["勤務先と給与"]
+        scrollTo(employers)
+        employers.tap()
+        let payroll = app.staticTexts["給与の見込み"]
+        scrollTo(payroll)
+        payroll.tap()
+        XCTAssertTrue(app.navigationBars["給与の見込み"].waitForExistence(timeout: 5))
+        let previous = app.buttons["前の月"]
+        XCTAssertTrue(previous.isHittable)
+        previous.tap()
+        let reset = app.buttons["今月に戻る"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        capture("payroll-month")
+        reset.tap()
+        XCTAssertFalse(reset.exists)
+    }
+
+    private func openTestRoute(_ route: String) {
+        app.terminate()
+        app.launchArguments += ["-route", route]
+        app.launch()
+    }
+
+    private func scrollTo(_ element: XCUIElement) {
+        for _ in 0..<8 where !element.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(element.isHittable, "対象の行が表示される")
     }
 
     /// ロック画面の表示の見本（9種類）に行ける
