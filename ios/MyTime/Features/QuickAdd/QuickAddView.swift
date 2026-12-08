@@ -65,7 +65,19 @@ struct QuickAddView: View {
             } else {
                 Section {
                     ForEach(cs) { c in CandidateRow(candidate: c, selected: selected.contains(c.id)) { toggle(c.id) } }
-                } header: { Text("読み取った内容（\(cs.count)件）") } footer: { Text("時刻に「候補」と付いたものは推定です。保存した後でも変更できます。") }
+                } header: {
+                    HStack {
+                        Text("読み取った内容（\(cs.count)件）")
+                        Spacer()
+                        // まとめて選ぶ・外す
+                        if cs.count > 1 {
+                            Button(selected.count == cs.count ? "すべて外す" : "すべて選ぶ") {
+                                withAnimation(.snappy) { selected = selected.count == cs.count ? [] : Set(cs.map(\.id)) }
+                            }
+                            .font(.caption.weight(.semibold)).textCase(nil)
+                        }
+                    }
+                } footer: { Text("時刻に「候補」と付いたものは推定です。保存した後でも変更できます。") }
             }
         case .search(let q):
             Section("「\(q.label)」の検索結果") {
@@ -147,7 +159,7 @@ struct QuickAddView: View {
         guard case .create(let cs, _)? = result else { return }
         let chosen = cs.filter { selected.contains($0.id) }
         var made = 0
-        if model.perform(nil, { made = try model.repo.createFromCandidates(chosen) }) {
+        if model.perform("\(chosen.count)件を追加しました", { made = try model.repo.createFromCandidates(chosen) }) {
             dismiss()
         }
     }
@@ -177,6 +189,7 @@ private struct CandidateRow: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.title3).foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Image(systemName: def?.symbol ?? (c.entity == .event ? "calendar" : "checklist")).foregroundStyle(def?.tint ?? .secondary)
@@ -198,18 +211,21 @@ private struct CandidateRow: View {
             }
         }
         .buttonStyle(.plain)
+        // 選ばなかった候補は薄く（保存されないことが一目でわかる）
+        .opacity(selected ? 1 : 0.5)
+        .animation(.snappy, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func md(_ t: EpochMs) -> String { model.time.dayLabel(t) + " " + model.hm(t) }
+    private func md(_ t: EpochMs) -> String { model.relativeDayLabel(t) + " " + model.hm(t) }
 
     private func whenText(_ c: Candidate) -> String {
         var parts: [String] = []
-        if c.allDay, let s = c.start { parts.append("\(model.time.dayLabel(s))・終日") }
-        else if let s = c.start, let e = c.end { parts.append("\(model.time.dayLabel(s)) \(model.hm(s))〜\(model.hm(e))" + (c.timeCertain ? "" : "（候補）")) }
+        if c.allDay, let s = c.start { parts.append("\(model.relativeDayLabel(s))・終日") }
+        else if let s = c.start, let e = c.end { parts.append("\(model.relativeDayLabel(s)) \(model.hm(s))〜\(model.hm(e))" + (c.timeCertain ? "" : "（候補）")) }
         else { parts.append("時刻を決めない（未割当）") }
-        if let d = c.due { parts.append("締切 \(model.time.dayLabel(d)) \(model.hm(d))") }
-        if let m = c.estimateMinutes { parts.append("見積 \(m)分") }
+        if let d = c.due { parts.append("締切 \(model.relativeDayLabel(d)) \(model.hm(d))") }
+        if let m = c.estimateMinutes { parts.append("見積 \(lateText(m))") }
         if let w = c.details["hourlyWage"]?.doubleValue, let s = c.start, let e = c.end, let pay = shiftPay(start: s, end: e, hourlyWage: w, breakMinutes: Int(c.details["breakMinutes"]?.doubleValue ?? 0)) {
             parts.append("給与見込み \(yen(pay.pay))（税引前）")
         }
@@ -256,6 +272,6 @@ struct ProposalSection: View {
 
     private func range(_ s: EpochMs?, _ e: EpochMs?) -> String {
         guard let s, let e else { return "未割当" }
-        return "\(model.time.dayLabel(s)) \(model.hm(s))〜\(model.hm(e))"
+        return "\(model.relativeDayLabel(s)) \(model.hm(s))〜\(model.hm(e))"
     }
 }

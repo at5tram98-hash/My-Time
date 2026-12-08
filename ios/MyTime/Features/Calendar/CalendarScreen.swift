@@ -681,7 +681,9 @@ struct AgendaList: View {
                         Section {
                             if items.isEmpty {
                                 // 空の日：その日に予定を追加できる
-                                Button { router.open(.editor(EditorSeed(kind: .event, start: d + 9 * HOUR, end: d + 10 * HOUR))) } label: {
+                                // 今日なら次のちょうどの時刻から、それ以外の日は9時から
+                                let st = model.time.isSameDay(d, now) ? min(model.time.addDays(d, 1) - HOUR, (now / HOUR + 1) * HOUR) : d + 9 * HOUR
+                                Button { router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) } label: {
                                     HStack {
                                         Text("予定はありません").foregroundStyle(.tertiary)
                                         Spacer()
@@ -701,6 +703,7 @@ struct AgendaList: View {
                                     Text(model.time.dayLabel(d)).font(.subheadline.weight(.semibold))
                                         .foregroundStyle(model.time.isSameDay(d, now) ? Color.red : .primary)
                                     if model.time.isSameDay(d, now) { Text("今日").font(.caption.weight(.bold)).foregroundStyle(Color.red) }
+                                    else if model.time.isSameDay(d, model.time.addDays(model.time.startOfDay(now), 1)) { Text("明日").font(.caption.weight(.bold)).foregroundStyle(.secondary) }
                                 }
                             }
                             .buttonStyle(.plain)
@@ -749,11 +752,24 @@ struct AgendaList: View {
                     PersonAvatar(calendar: model.calendar(o.event.calendarId), size: other ? 18 : 24)
                         .saturation(o.isStruck || other ? 0.2 : 1).opacity(o.isStruck ? 0.5 : other ? 0.6 : 1)
                         .frame(width: 24)
+                    // 終わった予定は少し引っ込める（純正と同じ）
+                    let past = !o.event.allDay && o.end <= now
+                    let live = !o.event.allDay && o.start <= now && o.end > now && !o.isStruck
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(o.title).strikethrough(o.isStruck).foregroundStyle(o.isStruck || model.dimOther(o.event.calendarId) ? .secondary : .primary).lineLimit(1)
-                            .font(model.dimOther(o.event.calendarId) ? .subheadline : .body)
+                        HStack(spacing: 6) {
+                            Text(o.title).strikethrough(o.isStruck).foregroundStyle(o.isStruck || past || model.dimOther(o.event.calendarId) ? .secondary : .primary).lineLimit(1)
+                                .font(model.dimOther(o.event.calendarId) ? .subheadline : .body)
+                            // 今まさに行われている予定
+                            if live {
+                                Text("いま").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.red))
+                            }
+                        }
                         HStack(spacing: 6) {
                             Text(o.event.allDay ? "終日" : "\(model.hm(o.start))〜\(model.hm(o.end))").monospacedDigit()
+                            // 長さ（1時間30分 など）
+                            if !o.event.allDay, o.end > o.start { Text(lateText(Int((o.end - o.start) / MINUTE))).monospacedDigit().foregroundStyle(.tertiary) }
                             if let p = o.event.placeName, !p.isEmpty { Label(p, systemImage: "mappin").lineLimit(1) }
                             if o.event.recurrence != nil { Image(systemName: "repeat").accessibilityLabel("繰り返し") }
                             if isShiftPending(o.event) { PendingBadge() }
@@ -778,10 +794,10 @@ struct AgendaList: View {
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button {
                     let snap = o.event
-                    model.perform(o.isStruck ? "取り消しを戻しました" : "予定を取り消しました", undo: { try model.repo.saveEvent(snap, isNew: false) }) {
+                    model.perform(o.isStruck ? "中止を戻しました" : "予定を中止にしました", undo: { try model.repo.saveEvent(snap, isNew: false) }) {
                         try model.repo.setStruck(eventId: o.masterId, originalStart: o.originalStart, struck: !o.isStruck)
                     }
-                } label: { Label(o.isStruck ? "戻す" : "取り消す", systemImage: o.isStruck ? "arrow.uturn.backward" : "strikethrough") }
+                } label: { Label(o.isStruck ? "戻す" : "中止", systemImage: o.isStruck ? "arrow.uturn.backward" : "strikethrough") }
                 .tint(o.isStruck ? .blue : .gray)
             }
         case .task(let t, let at):
@@ -841,7 +857,10 @@ struct AgendaList: View {
     private func taskButton(_ t: MTTask, at: EpochMs) -> some View {
             Button { router.open(.task(t.id)) } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: t.isDone ? "checkmark.circle.fill" : t.kind == .check ? "circle" : "play.circle").foregroundStyle(t.isDone ? .green : .secondary).frame(width: 4 + 18)
+                    // 実行中は緑の計測のしるし
+                    Image(systemName: t.isDone ? "checkmark.circle.fill" : t.status == .running ? "timer" : t.kind == .check ? "circle" : "play.circle")
+                        .foregroundStyle(t.isDone || t.status == .running ? .green : .secondary).frame(width: 4 + 18)
+                        .symbolEffect(.pulse, isActive: t.status == .running)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.displayTitle(beta: beta)).foregroundStyle(t.isDone ? .secondary : .primary).strikethrough(t.isDone).lineLimit(1)
                         if t.kind == .check {
@@ -863,7 +882,10 @@ struct AgendaList: View {
                     Image(systemName: "flag.fill").foregroundStyle(.red).frame(width: 22)
                     Text("締切：\(t.title)").foregroundStyle(.primary).lineLimit(1)
                     Spacer()
-                    Text(model.hm(at)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    // 過ぎていれば赤、24時間以内なら残りを添える
+                    let left = Int((at - now) / MINUTE)
+                    Text(model.hm(at) + (left < 0 ? " 過ぎ" : left < 24 * 60 ? "・あと\(lateText(max(1, left)))" : ""))
+                        .font(.caption.weight(left < 0 ? .semibold : .regular)).foregroundStyle(left < 0 ? Color.red : .secondary).monospacedDigit()
                 }
             }
     }

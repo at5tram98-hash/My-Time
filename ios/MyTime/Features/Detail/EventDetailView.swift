@@ -209,7 +209,7 @@ struct EventDetailView: View {
     /// 取り消す・取り消しを戻す（削除はしない。振ると元に戻せる）
     private func setStruck(_ ev: MTEvent, originalStart: EpochMs?, _ on: Bool) {
         let snapshot = ev
-        if model.perform(on ? "予定を取り消しました" : "取り消しを戻しました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }, {
+        if model.perform(on ? "予定を中止にしました" : "中止を戻しました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }, {
             try model.repo.setStruck(eventId: ev.id, originalStart: originalStart, struck: on)
         }) { struckTick += 1 }
     }
@@ -260,11 +260,14 @@ struct EventDetailView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func dateText(_ start: EpochMs, _ end: EpochMs, allDay: Bool) -> String {
+    private func dateText(_ start: EpochMs, _ end: EpochMs, allDay: Bool, relative: Bool = true) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "M月d日（EEE）"
-        let s = f.string(from: model.time.date(start))
+        // 今日・明日・昨日は言葉を前に添える
+        let d0 = model.time.startOfDay(model.now), sd = model.time.startOfDay(start)
+        let rel = !relative ? "" : sd == d0 ? "今日・" : sd == model.time.addDays(d0, 1) ? "明日・" : sd == model.time.addDays(d0, -1) ? "昨日・" : ""
+        let s = rel + f.string(from: model.time.date(start))
         if allDay {
             let last = end - 1
             return model.time.isSameDay(start, last) ? "\(s) 終日" : "\(s)〜\(f.string(from: model.time.date(last))) 終日"
@@ -321,10 +324,17 @@ struct EventDetailView: View {
 
     private func status(start: EpochMs, end: EpochMs, now: EpochMs, allDay: Bool) -> Status? {
         if allDay { return nil }
-        if now >= end { return Status(text: "終了しました", symbol: "checkmark.circle", color: .secondary) }
+        if now >= end {
+            // 終わってから1日以内なら、どれくらい前か
+            let ago = Int((now - end) / MINUTE)
+            return Status(text: ago < 24 * 60 ? "\(lateText(max(1, ago)))前に終了" : "終了しました", symbol: "checkmark.circle", color: .secondary)
+        }
         if now >= start { return Status(text: "あと\(durationText(end - now))", symbol: "dot.radiowaves.left.and.right", color: .green) }
         let diff = start - now
         if diff < 24 * HOUR { return Status(text: "あと\(durationText(diff))", symbol: "clock", color: .blue) }
+        // 1週間以内なら日数で
+        let days = Int((model.time.startOfDay(start) - model.time.startOfDay(now)) / DAY)
+        if days < 7 { return Status(text: days == 1 ? "明日" : "\(days)日後", symbol: "calendar", color: .blue) }
         return nil
     }
 
@@ -415,9 +425,11 @@ struct EventDetailView: View {
     }
 
     private func shareText(_ ev: MTEvent, start: EpochMs, end: EpochMs) -> String {
-        var s = "\(ev.title)\n\(dateText(start, end, allDay: ev.allDay))"
+        var s = "\(ev.title)\n\(dateText(start, end, allDay: ev.allDay, relative: false))"
         if !ev.allDay { s += " \(model.hm(start))〜\(model.hm(end))" }
         if let p = ev.placeName, !p.isEmpty { s += "\n場所：\(p)" }
+        // オンラインの会議は参加のリンクも
+        if let u = ev.extra?["meetingUrl"]?.stringValue, !u.isEmpty { s += "\n参加：\(u)" }
         if !ev.notes.isEmpty { s += "\n\(ev.notes)" }
         return s
     }
