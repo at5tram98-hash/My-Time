@@ -284,7 +284,13 @@ struct RootView: View {
             }
             if let i = args.firstIndex(of: "-route"), i + 1 < args.count {
                 try? await Task.sleep(for: .milliseconds(400))
-                router.sheet = ["quickAdd": .quickAdd, "planAssist": .planAssist, "settings": .settings, "inbox": .inbox][args[i + 1]]
+                let route = args[i + 1]
+                if args.contains("-inMemory"),
+                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings][route] {
+                    router.openTasks(center)
+                } else {
+                    router.sheet = ["quickAdd": .quickAdd, "planAssist": .planAssist, "settings": .settings, "inbox": .inbox][route]
+                }
             }
         }
         #endif
