@@ -26,4 +26,37 @@ final class SubScheduleTests: XCTestCase {
         XCTAssertTrue(out.allSatisfy { !$0.done })
         XCTAssertEqual(Set(out.map(\.id)), ["new1", "new2"])
     }
+
+    func testSnapshotCopyClipsBothEndsAndAllocatesIDsOnlyForKeptRows() {
+        let source = [item("before", .event, -20, -1), item("crossing", .event, -1, 10, done: true),
+                      item("after", .task, 14, 18)]
+        var ids = 0
+        let copied = SubSchedule.copy(source, total: 12) { ids += 1; return "id\(ids)" }
+        XCTAssertEqual(copied.map(\.id), ["id1"])
+        XCTAssertEqual(copied.map(\.startMin), [0])
+        XCTAssertEqual(copied.map(\.endMin), [10])
+        XCTAssertEqual(copied.map(\.done), [false])
+        XCTAssertEqual(source[1].startMin, -1)
+    }
+
+    func testClampHandlesInvalidAndShortParentDurations() {
+        XCTAssertEqual(SubSchedule.clamp(.min, .max, total: 0).0, 0)
+        XCTAssertEqual(SubSchedule.clamp(.min, .max, total: -1).1, 0)
+        XCTAssertEqual(SubSchedule.clamp(2, 3, total: 4).0, 0)
+        XCTAssertEqual(SubSchedule.clamp(2, 3, total: 4).1, 4)
+        XCTAssertEqual(SubSchedule.clamp(0, .max, total: .max).1, .max)
+    }
+
+    func testEqualSubSchedulePositionsUseStableColumnsAndOmitInvalidRows() {
+        let a = item("a", .event, 0, 10)
+        let b = item("b", .event, 0, 10)
+        let invalid = item("invalid", .event, 5, 4)
+        let first = SubSchedule.columns([b, invalid, a])
+        let second = SubSchedule.columns([a, b, invalid])
+        XCTAssertEqual(first["a"]?.col, 0)
+        XCTAssertEqual(second["a"]?.col, 0)
+        XCTAssertEqual(first["b"]?.of, 2)
+        XCTAssertEqual(second["b"]?.of, 2)
+        XCTAssertNil(first["invalid"])
+    }
 }

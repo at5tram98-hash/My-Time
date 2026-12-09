@@ -58,19 +58,27 @@ public enum SubSchedule {
 
     /// 5分にそろえ、予定の長さの中に収める（短くても5分）
     public static func clamp(_ s: Int, _ e: Int, total: Int) -> (Int, Int) {
-        let snap = { (m: Int) in Int((Double(m) / Double(step)).rounded()) * step }
-        var a = max(0, min(snap(s), max(0, total - step)))
-        var b = max(a + step, min(snap(e), total))
-        if b > total { b = total; a = max(0, b - step) }
-        return (a, b)
+        guard total > 0 else { return (0, 0) }
+        func snap(_ minute: Int) -> Int {
+            guard minute < total else { return total }
+            let bounded = max(0, minute)
+            let remainder = bounded % step
+            let lower = bounded - remainder
+            return remainder * 2 < step ? lower : lower + min(step, total - lower)
+        }
+        let length = min(step, total)
+        let start = min(snap(s), total - length)
+        let end = max(start + length, snap(e))
+        return (start, end)
     }
 
     /// 同じレーンで重なっているもの（横に並べる列の番号と列の数）
     public static func columns(_ items: [SubItem]) -> [String: (col: Int, of: Int)] {
         var out: [String: (Int, Int)] = [:]
         for lane in SubItem.Lane.allCases {
-            let xs = items.filter { $0.lane == lane }.sorted { ($0.startMin, $0.endMin) < ($1.startMin, $1.endMin) }
-            var group: [SubItem] = [], ends: [Int] = [], groupEnd = -1
+            let xs = items.filter { $0.lane == lane && $0.endMin > $0.startMin }
+                .sorted { ($0.startMin, $0.endMin, $0.id) < ($1.startMin, $1.endMin, $1.id) }
+            var group: [SubItem] = [], ends: [Int] = [], groupEnd = Int.min
             func flush() {
                 let n = max(1, ends.count)
                 for it in group { out[it.id] = (out[it.id]?.0 ?? 0, n) }
@@ -109,12 +117,15 @@ public enum SubSchedule {
     /// 前回の詳細スケジュールを、この回の長さに合わせて写す（新しい ID、未完了に戻す。はみ出す分は切る）
     public static func copy(_ source: [SubItem], total: Int, newId: () -> String) -> [SubItem] {
         source.compactMap { it in
-            guard it.startMin < total else { return nil }
+            let start = max(0, it.startMin)
+            let end = min(it.endMin, total)
+            guard end > start else { return nil }
             var x = it
             x.id = newId()
             x.done = false
-            x.endMin = min(it.endMin, total)
-            return x.endMin > x.startMin ? x : nil
+            x.startMin = start
+            x.endMin = end
+            return x
         }
     }
 }
