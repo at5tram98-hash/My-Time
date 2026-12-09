@@ -56,8 +56,11 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
         // 授業を開始の30分後まで出す（見本の授業は15分前に始まっている）
         let endAfter = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "授業：開始の何分後に終える")).firstMatch
-        for _ in 0..<8 where !(endAfter.exists && endAfter.isHittable) { edgeScroll(up: true) }
-        tap(endAfter)
+        for _ in 0..<8 where !(endAfter.exists && endAfter.isHittable && endAfter.frame.midY < app.frame.height * 0.76) {
+            edgeScroll(up: true)
+        }
+        XCTAssertTrue(endAfter.waitForExistence(timeout: 8))
+        endAfter.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
         tap(app.buttons["30分後"])
         let reconcile = any("いま照合する")
         for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }

@@ -319,9 +319,10 @@ struct LivePrefs: Codable, Equatable {
     /// 人前モード：ロック画面に名前・教室・場所を出さない
     var privacy = false
     var priorityOrder: [LiveKind] = []
+    var pausedUntil: EpochMs?
 
     init() {}
-    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder }
+    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder, pausedUntil }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         disabled = (try? c.decode(Set<LiveKind>.self, forKey: .disabled)) ?? []
@@ -333,6 +334,12 @@ struct LivePrefs: Codable, Equatable {
         privacy = (try? c.decode(Bool.self, forKey: .privacy)) ?? false
         let savedOrder = (try? c.decode([String].self, forKey: .priorityOrder)) ?? []
         priorityOrder = savedOrder.compactMap(LiveKind.init(rawValue:))
+        pausedUntil = try? c.decode(EpochMs.self, forKey: .pausedUntil)
+    }
+
+    func pauseEnd(at now: EpochMs) -> EpochMs? {
+        guard let pausedUntil, pausedUntil > now else { return nil }
+        return pausedUntil
     }
 }
 

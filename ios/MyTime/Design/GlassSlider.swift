@@ -36,8 +36,9 @@ struct GlassSlider: View {
                 let w = g.size.width
                 let knob = height - 8
                 let n = max(1, steps.count - 1)
+                let travel = max(0, w - knob - 8)
                 let pos = dragIndex ?? Double(index)
-                let x = 4 + (w - knob - 8) * CGFloat(pos / Double(n))
+                let x = 4 + travel * CGFloat(pos / Double(n))
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(.tertiarySystemFill))
                         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
@@ -60,17 +61,22 @@ struct GlassSlider: View {
                 }
                 .frame(height: height)
                 .contentShape(Capsule())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
+                .simultaneousGesture(
+                    SpatialTapGesture().onEnded { tap in
+                        choose(sliderPosition(tap.location.x, travel: travel, knob: knob))
+                    }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8)
                         .onChanged { v in
-                            if !dragging { withAnimation(.snappy) { dragging = true } }
-                            let p = Double((v.location.x - 4 - knob / 2) / max(1, w - knob - 8)) * Double(n)
-                            let c = min(Double(n), max(0, p))
-                            dragIndex = c
-                            let i = Int(c.rounded())
-                            if steps[i] != value { value = steps[i] }
+                            guard steps.count > 1, dragging || abs(v.translation.width) > abs(v.translation.height) else { return }
+                            if !dragging { withAnimation(reduceMotion ? nil : .snappy) { dragging = true } }
+                            let position = sliderPosition(v.location.x, travel: travel, knob: knob)
+                            dragIndex = position
+                            choose(position)
                         }
                         .onEnded { _ in
+                            guard dragging else { return }
                             withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.75)) { dragIndex = nil; dragging = false }
                         }
                 )
@@ -89,6 +95,18 @@ struct GlassSlider: View {
             @unknown default: break
             }
         }
+    }
+
+    private func sliderPosition(_ location: CGFloat, travel: CGFloat, knob: CGFloat) -> Double {
+        let maxIndex = Double(max(0, steps.count - 1))
+        let fraction = (location - 4 - knob / 2) / max(1, travel)
+        return min(maxIndex, max(0, Double(fraction) * maxIndex))
+    }
+
+    private func choose(_ position: Double) {
+        let selected = Int(position.rounded())
+        guard steps.indices.contains(selected), steps[selected] != value else { return }
+        value = steps[selected]
     }
 }
 

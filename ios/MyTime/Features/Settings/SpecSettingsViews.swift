@@ -209,6 +209,19 @@ struct LiveActivitySettingsView: View {
                 Toggle(isOn: $p.privacy) { Label("人前モード", systemImage: "eye.slash") }
             } footer: { Text("オンにすると、ロック画面とダイナミックアイランドに予定の名前・教室・場所を出さず「授業」「勤務」などだけを出します。") }
             Section {
+                if let resume = p.pauseEnd(at: model.now) {
+                    LabeledContent("再開の目安", value: "\(model.time.dayLabel(resume)) \(model.hm(resume))")
+                    Button("表示を再開", systemImage: "play.fill") { p.pausedUntil = nil }
+                } else {
+                    Menu("表示を一時休止", systemImage: "pause.circle") {
+                        Button("15分間") { p.pausedUntil = model.now + 15 * MINUTE }
+                        Button("1時間") { p.pausedUntil = model.now + HOUR }
+                        Button("今日いっぱい") { p.pausedUntil = model.time.addDays(model.time.startOfDay(model.now), 1) }
+                    }
+                    .accessibilityIdentifier("live.pause")
+                }
+            } footer: { Text("ロック画面とダイナミックアイランドの表示を一時的に休みます。") }
+            Section {
                 Menu("表示する種類をまとめて選ぶ", systemImage: "line.3.horizontal.decrease.circle") {
                     Button("すべての種類") { p.disabled = [] }
                     Button("実行中の作業") {
@@ -241,6 +254,7 @@ struct LiveActivitySettingsView: View {
                         Text($0 == 0 ? "開始時刻" : "\($0)分後").tag($0)
                     }
                 }
+                .accessibilityIdentifier("live.classEndAfter")
                 if !p.disabled.contains(.classNext) && p.classLeadMinutes == 0 && p.classEndAfterStart == 0 {
                     Label("授業の表示時間がありません。開始前か開始後の時間を選んでください。", systemImage: "clock")
                         .foregroundStyle(.secondary)
@@ -263,6 +277,7 @@ struct LiveActivitySettingsView: View {
                         result = r.failed > 0 ? "表示 \(r.active)・予約 \(r.scheduled)・失敗 \(r.failed)（くわしくは診断）" : "表示 \(r.active)件・予約 \(r.scheduled)件・終了 \(r.ended)件"
                     }
                 }
+                .accessibilityIdentifier("live.reconcile")
                 .disabled(checking || !canDisplay)
                 if let result { Text(result).font(.footnote).foregroundStyle(.secondary).transition(.opacity) }
                 NavigationLink { LivePreviewView() } label: { Label("表示の見本（9種類）", systemImage: "eye") }
@@ -287,6 +302,12 @@ struct LiveActivitySettingsView: View {
         .onChange(of: p) { _, value in
             guard value != model.livePrefs else { return }
             if !model.saveLivePrefs(value) { p = model.livePrefs }
+        }
+        .task(id: p.pausedUntil) {
+            guard let until = p.pauseEnd(at: model.now) else { return }
+            do { try await Task.sleep(for: .milliseconds(until - model.now)) }
+            catch { return }
+            if p.pausedUntil == until && until <= model.now { p.pausedUntil = nil }
         }
         .confirmationDialog("ロック画面の表示をすべて終えますか？", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("すべて終える", role: .destructive) { Task { await LiveActivityCoordinator.shared.endAll(); active = []; result = "すべて終えました" } }

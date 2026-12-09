@@ -95,8 +95,13 @@ final class LiveActivityCoordinator {
         }
         let now = model.now
         let prefs = model.livePrefs
+        let pause = prefs.pauseEnd(at: now)
+        func displayIsCurrent() -> Bool {
+            let latest = model.livePrefs
+            return latest.privacy == prefs.privacy && latest.pausedUntil == prefs.pausedUntil
+        }
         let priorities = LivePlanner.priorities(for: prefs.priorityOrder)
-        let items = candidates(model: model, now: now).map { source in
+        let items = (pause == nil ? candidates(model: model, now: now) : []).map { source in
             var item = source
             item.candidate = LivePlanner.applyingPriorities(priorities, to: source.candidate)
             if prefs.privacy { item.content = privateContent(source.content, kind: item.candidate.kind) }
@@ -136,7 +141,7 @@ final class LiveActivityCoordinator {
         for c in live {
             guard let item = item(for: c) else { continue }
             let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Double(c.priority))
-            guard model.livePrefs.privacy == prefs.privacy else { break }
+            guard displayIsCurrent() else { break }
             if let a = surviving[c.id] {
                 if !matches(a.content, content) { await a.update(content) }
                 r.active += 1
@@ -152,7 +157,7 @@ final class LiveActivityCoordinator {
         }
         if #available(iOS 26.0, *) {
             for item in schedule {
-                guard model.livePrefs.privacy == prefs.privacy else { break }
+                guard displayIsCurrent() else { break }
                 let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Double(item.candidate.priority))
                 if let activity = surviving[item.candidate.id] {
                     if activity.activityState == .pending, matches(activity.content, content) {
@@ -163,7 +168,7 @@ final class LiveActivityCoordinator {
                     await activity.end(nil, dismissalPolicy: .immediate)
                     r.ended += 1
                 }
-                guard model.livePrefs.privacy == prefs.privacy else { break }
+                guard displayIsCurrent() else { break }
                 let alert = AlertConfiguration(title: LocalizedStringResource(stringLiteral: item.content.title), body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""), sound: .default)
                 do {
                     _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
@@ -178,7 +183,7 @@ final class LiveActivityCoordinator {
         }
         if r.failed == 0 { Diagnostics.record("live", ok: true, "表示 \(r.active)件・予約 \(r.scheduled)件") }
         // 次に表示が変わる時刻（移動の区間の切り替わりなど）に、裏でもう一度照合を頼む（OS の都合で遅れることがある）
-        let next = items.filter { keep.contains($0.candidate.id) }.map(\.staleAt).filter { $0 > now }.min()
+        let next = pause ?? items.filter { keep.contains($0.candidate.id) }.map(\.staleAt).filter { $0 > now }.min()
         LiveBackground.setActivityDate(next.map { model.time.date($0) })
         #endif
         lastReport = r

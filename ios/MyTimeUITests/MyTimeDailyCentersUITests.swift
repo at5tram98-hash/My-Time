@@ -113,18 +113,36 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         openLiveSettings()
         reconcileActivities()
         let before = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "グローバル経済（予約）")).firstMatch
-        scrollUpTo(before)
+        scrollLive(to: before, towardTop: true)
         XCTAssertTrue(before.exists)
 
         let privacy = app.switches["人前モード"]
-        scrollTo(privacy)
+        scrollLive(to: privacy)
         let offset = privacy.frame.width > 150 ? 0.86 : 0.5
         privacy.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
         reconcileActivities()
         let masked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "授業：授業（予約）")).firstMatch
-        scrollUpTo(masked)
+        scrollLive(to: masked, towardTop: true)
         XCTAssertTrue(masked.exists)
         XCTAssertFalse(before.exists)
+    }
+
+    func testLiveActivityPausePersistsUntilManuallyResumed() {
+        openLiveSettings()
+        let pause = app.buttons["live.pause"]
+        scrollLive(to: pause)
+        pause.tap()
+        app.buttons["15分間"].tap()
+        let resume = app.buttons["表示を再開"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let settings = app.staticTexts["ロック画面の表示"].firstMatch
+        scrollTo(settings)
+        settings.tap()
+        scrollLive(to: resume)
+        XCTAssertTrue(app.staticTexts["再開の目安"].exists)
+        resume.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
     }
 
     private func openLiveSettings() {
@@ -135,10 +153,17 @@ final class MyTimeDailyCentersUITests: XCTestCase {
     }
 
     private func reconcileActivities() {
-        let reconcile = app.buttons["いま照合する"]
-        scrollTo(reconcile)
+        let reconcile = app.buttons["live.reconcile"]
+        scrollLive(to: reconcile)
         reconcile.tap()
         XCTAssertTrue(reconcile.waitForExistence(timeout: 12))
+    }
+
+    private func scrollLive(to element: XCUIElement, towardTop: Bool = false) {
+        let first = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: towardTop ? 0.23 : 0.76))
+        let last = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: towardTop ? 0.76 : 0.23))
+        for _ in 0..<10 where !element.isHittable { first.press(forDuration: 0.06, thenDragTo: last) }
+        XCTAssertTrue(element.isHittable)
     }
 
     private func open(_ name: String) {
