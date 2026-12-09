@@ -38,11 +38,23 @@ public struct BelongingsCheckSession: Codable, Hashable, Sendable {
     public var checkedIDs: Set<String>
     public var names: [String: String]
     public var checkedAt: [String: EpochMs]?
+    public var requiredNames: [String: String]?
     public var updatedAt: EpochMs
     public var completedAt: EpochMs?
     public init(context: BelongingsCheckContext, checkedIDs: Set<String> = [], names: [String: String] = [:], updatedAt: EpochMs, completedAt: EpochMs? = nil) {
         self.context = context; self.checkedIDs = checkedIDs; self.names = names; self.updatedAt = updatedAt; self.completedAt = completedAt
     }
+
+    public func isComplete(for required: Set<String>) -> Bool {
+        guard completedAt != nil, !required.isEmpty, required.isSubset(of: checkedIDs) else { return false }
+        return requiredNames.map { Set($0.keys) == required } ?? true
+    }
+
+    public var recordedIDs: Set<String> {
+        requiredNames.map { Set($0.keys) } ?? checkedIDs
+    }
+
+    public func recordedName(_ id: String) -> String? { requiredNames?[id] ?? names[id] }
 }
 
 public struct BelongingsBook: Codable, Hashable, Sendable {
@@ -84,7 +96,7 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         return checks.values.filter { check in
             (!completedOnly || check.completedAt != nil) &&
                 (query.isEmpty || check.context.title.localizedStandardContains(query) ||
-                 check.checkedIDs.contains { check.names[$0]?.localizedStandardContains(query) == true })
+                 check.recordedIDs.contains { check.recordedName($0)?.localizedStandardContains(query) == true })
         }.sorted { ($0.updatedAt, $0.context.id) > ($1.updatedAt, $1.context.id) }
     }
 
@@ -127,14 +139,21 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         }
         guard changed else { return }
         check.checkedAt = checkedAt
-        check.updatedAt = at; check.completedAt = nil
+        check.updatedAt = at; check.completedAt = nil; check.requiredNames = nil
         checks[context.id] = check
     }
     public mutating func complete(context: BelongingsCheckContext, requiredIDs: [String], at: EpochMs) throws {
         guard !requiredIDs.isEmpty else { throw RepositoryError("確認する持ち物がありません") }
         var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
-        guard Set(requiredIDs).isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
-        if check.completedAt == nil { check.completedAt = at; check.updatedAt = at }
+        let required = Set(requiredIDs)
+        guard required.isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
+        if !check.isComplete(for: required) {
+            check.completedAt = at
+            check.updatedAt = at
+        }
+        if check.requiredNames == nil || Set(check.requiredNames?.keys.map { $0 } ?? []) != required {
+            check.requiredNames = Dictionary(uniqueKeysWithValues: required.map { ($0, check.names[$0] ?? item($0)?.name ?? "持ち物") })
+        }
         checks[context.id] = check
     }
     public static func legacyID(source: String, field: String, index: Int, oldID: String? = nil) -> String {
@@ -502,6 +521,9 @@ extension Repository {
         guard context.sourceKeys == nil else { return }
         var book = try belongingsSnapshot()
         guard book.activeDayContexts[dayKey] != context else { return }
+        if context.id.hasPrefix("day:"), let active = book.activeDayContexts[dayKey], !active.id.hasPrefix("day:") {
+            return
+        }
         book.activeDayContexts[dayKey] = context
         try store.transaction { try putBelongings(book) }
     }

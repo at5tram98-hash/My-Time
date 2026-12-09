@@ -119,6 +119,34 @@ final class BelongingsAndCleaningV4Tests: XCTestCase {
         XCTAssertNil(restored.checkedAt)
     }
 
+    func testCompletionKeepsTheRecordedRequirementsAndRenewedScopeGetsNewTime() throws {
+        var book = BelongingsBook()
+        try book.setSelection([.init(id: "a", name: "鍵"), .init(id: "b", name: "財布")], for: "everyday")
+        let context = BelongingsCheckContext.day("1970-01-01", at: 0)
+        book.setChecked(["a", "b"], on: true, context: context, at: 100)
+        try book.complete(context: context, requiredIDs: ["a"], at: 101)
+        let check = try XCTUnwrap(book.checks[context.id])
+        XCTAssertEqual(check.recordedIDs, ["a"])
+        XCTAssertTrue(check.isComplete(for: ["a"]))
+        XCTAssertFalse(check.isComplete(for: ["a", "b"]))
+        XCTAssertTrue(book.recentChecks(matching: "財布").isEmpty)
+        try book.complete(context: context, requiredIDs: ["a", "b"], at: 200)
+        XCTAssertEqual(book.checks[context.id]?.completedAt, 200)
+        XCTAssertEqual(book.checks[context.id]?.recordedIDs, ["a", "b"])
+    }
+
+    func testDoingTheDayChecklistDoesNotReplaceTheLatestOuting() throws {
+        let repo = Repository(store: InMemoryStore())
+        let day = BelongingsCheckContext.day("1970-01-01", at: 0)
+        let first = BelongingsCheckContext(id: "outing:first", at: 100, title: "1回目")
+        let latest = BelongingsCheckContext(id: "outing:latest", at: 200, title: "2回目")
+        try repo.activateBelongingsContext(day, dayKey: "1970-01-01")
+        try repo.activateBelongingsContext(first, dayKey: "1970-01-01")
+        try repo.activateBelongingsContext(latest, dayKey: "1970-01-01")
+        try repo.activateBelongingsContext(day, dayKey: "1970-01-01")
+        XCTAssertEqual(try repo.belongingsSnapshot().activeDayContexts["1970-01-01"], latest)
+    }
+
     func testLegacyTaskChecksAreImportedOnlyOnceAndNeverCopiedToTomorrow() throws {
         var now: EpochMs = 10 * HOUR
         let repo = Repository(store: InMemoryStore(), clock: { now })

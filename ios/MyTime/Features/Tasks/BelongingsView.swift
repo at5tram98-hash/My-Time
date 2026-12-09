@@ -123,7 +123,9 @@ struct BelongingsView: View {
     }
     private var items: [BelongingDisplayItem] { model.belongingsItems(for: context) }
     private var checkedCount: Int { items.filter(\.done).count }
-    private var completed: Bool { !items.isEmpty && checkedCount == items.count && model.belongingsBook.checks[context.id]?.completedAt != nil }
+    private var completed: Bool {
+        model.belongingsBook.checks[context.id]?.isComplete(for: Set(items.map(\.id))) == true
+    }
 
     var body: some View {
         if beta {
@@ -267,6 +269,30 @@ struct BelongingsView: View {
             if checkContext == nil && !model.belongingsBook.checks.isEmpty {
                 Section {
                     Button("確認の履歴", systemImage: "clock.arrow.circlepath") { historyShown = true }
+                }
+            }
+            if checkContext == nil {
+                let appointments = model.eventPackingContexts(on: dateForCheck)
+                if !appointments.isEmpty {
+                    Section("予定ごとの確認") {
+                        ForEach(appointments) { appointment in
+                            let required = Set(model.belongingsItems(for: appointment).map(\.id))
+                            let checked = model.belongingsBook.checks[appointment.id]?.checkedIDs ?? []
+                            NavigationLink {
+                                BelongingsView(checkContext: appointment)
+                            } label: {
+                                LabeledContent {
+                                    Text("\(checked.intersection(required).count)/\(required.count)")
+                                        .monospacedDigit()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(appointment.title)
+                                        Text(model.hm(appointment.at)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -842,18 +868,23 @@ struct BelongingsHistoryView: View {
             }
             ForEach(matches.prefix(pageSize), id: \.context.id) { session in
                 DisclosureGroup {
-                    ForEach(session.checkedIDs.sorted { (session.names[$0] ?? "", $0) < (session.names[$1] ?? "", $1) }, id: \.self) { id in
+                    ForEach(session.recordedIDs.sorted { (session.recordedName($0) ?? "", $0) < (session.recordedName($1) ?? "", $1) }, id: \.self) { id in
                         LabeledContent {
                             if let at = session.checkedAt?[id] { Text(model.hm(at)) }
                         } label: {
-                            Label(session.names[id] ?? "持ち物", systemImage: "checkmark")
+                            Label(session.recordedName(id) ?? "持ち物", systemImage: "checkmark")
                         }
+                    }
+                    if session.completedAt == nil && !model.belongingsItems(for: session.context).isEmpty {
+                        NavigationLink {
+                            BelongingsView(checkContext: session.context)
+                        } label: { Label("この確認を再開", systemImage: "arrow.forward.circle") }
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         let displayedAt = session.completedAt ?? session.updatedAt
                         Text(session.context.id.hasPrefix("day:") ? model.time.dayLabel(session.context.at) + "の持ち物" : session.context.title)
-                        Text("\(model.time.date(displayedAt).formatted(date: .abbreviated, time: .shortened))・\(session.completedAt == nil ? "途中" : "完了")・\(session.checkedIDs.count)点")
+                        Text("\(model.time.date(displayedAt).formatted(date: .abbreviated, time: .shortened))・\(session.completedAt == nil ? "途中" : "完了")・\(session.recordedIDs.count)点")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

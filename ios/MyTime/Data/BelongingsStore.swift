@@ -33,6 +33,18 @@ extension AppModel {
         return belongingsBook.activeDayContexts[day] ?? dayContext
     }
 
+    func eventPackingContexts(on day: EpochMs) -> [BelongingsCheckContext] {
+        let start = time.startOfDay(day)
+        return myEvents(from: start, to: time.addDays(start, 1))
+            .filter { !$0.isStruck && !$0.event.isArchived }
+            .compactMap { occurrence in
+                let key = occurrence.originalStart.map(String.init) ?? "one"
+                guard !eventBelongings(occurrence.event, key: key).isEmpty else { return nil }
+                let at = max(start, occurrence.start)
+                return BelongingsCheckContext.event(masterID: occurrence.masterId, key: key, at: at, title: occurrence.title)
+            }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
+    }
+
     /// Includes workplace defaults without copying them into the shift's own additions.
     func belongingsSources(for context: BelongingsCheckContext) -> [(key: String, title: String)] {
         var sources: [(key: String, title: String)] = everydayBring.enabled && context.sourceKeys == nil
@@ -52,7 +64,8 @@ extension AppModel {
         let occurrences = context.sourceKeys == nil
             ? myEvents(from: d0, to: d1)
             : expandAll(events, from: d0, to: d1, time: time)
-        for occurrence in occurrences where !occurrence.isStruck && (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
+        for occurrence in occurrences where !occurrence.isStruck && !occurrence.event.isArchived &&
+            (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
             if let key = context.occurrenceKey, key != (occurrence.originalStart.map(String.init) ?? "one") { continue }
             if context.sourceKeys == nil && occurrence.end <= context.at { continue }
             let source = book.eventSource(masterID: occurrence.masterId, key: occurrence.originalStart.map(String.init))
@@ -62,7 +75,8 @@ extension AppModel {
                 sources.append(("workplace:\(employer.id)", "\(employer.name)の持ち物"))
             }
         }
-        for task in tasks where !task.isCancelled && (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
+        for task in tasks where !task.isArchived && !task.isCancelled &&
+            (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
             let key = "task:\(task.id)"
             if let wanted = context.sourceKeys { guard wanted.contains(key) else { continue } }
             else {
