@@ -117,4 +117,37 @@ final class CleaningPlanTests: XCTestCase {
         XCTAssertEqual(rows.last?.due, end)
         XCTAssertTrue(CleaningPlan.upcoming(in: book, after: today, through: today, time: time).isEmpty)
     }
+
+    func testAchievementWeightsEveryScheduledItemEqually() {
+        let recent = CleaningArea(id: "a", name: "部屋", symbol: "house",
+                                  items: [.init(id: "a1", name: "机", frequency: .weekly, lastDone: 0)])
+        let old = CleaningArea(id: "b", name: "浴室", symbol: "bathtub", items: [
+            .init(id: "b1", name: "浴槽", frequency: .daily),
+            .init(id: "b2", name: "壁", frequency: .monthly),
+            .init(id: "b3", name: "鏡", frequency: .weekly),
+            .init(id: "b4", name: "備品"),
+        ])
+        let book = CleaningBook(areas: [recent, old])
+        XCTAssertEqual(book.overallAchievement(now: 100, time: time), 0.25)
+        XCTAssertNil(CleaningBook(areas: []).overallAchievement(now: 100, time: time))
+    }
+
+    func testImportedUnboundedLayoutIsPreservedButSampleIsUsedForDisplay() {
+        let area = CleaningArea(id: "a", name: "部屋", symbol: "house", items: [])
+        let raw = CleaningLayout(width: 1e24, height: 1e24,
+                                 corridor: .init(x: 0, y: 0, width: 1e18, height: 1e18), rooms: [])
+        let book = CleaningBook(areas: [area], layout: raw)
+        XCTAssertTrue(raw.reconciled(with: [area]).rooms.isEmpty)
+        XCTAssertEqual(book.effectiveLayout.rooms.map(\.id), [area.id])
+        XCTAssertTrue(book.effectiveLayout.isSample)
+        XCTAssertEqual(book.layout, raw)
+    }
+
+    func testLargerSampleStaysWithinTheEditableGrid() {
+        let rooms = (0..<34).map { CleaningArea(id: "a\($0)", name: "部屋\($0)", symbol: "house", items: []) }
+        let layout = CleaningLayout.sample(for: rooms)
+        XCTAssertLessThanOrEqual(layout.height, 80)
+        XCTAssertEqual(layout.rooms.count, rooms.count)
+        XCTAssertNil(layout.validationMessage(areas: rooms))
+    }
 }

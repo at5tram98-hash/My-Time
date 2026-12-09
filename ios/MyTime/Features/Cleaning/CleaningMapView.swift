@@ -347,6 +347,7 @@ struct CleaningLayoutEditor: View {
     @State private var layout = CleaningLayout.sample(for: [])
     @State private var selected: String?
     @State private var loaded = false
+    @State private var originalLayout: CleaningLayout?
     /// 取り消し用（直前の形）
     @State private var history: [CleaningLayout] = []
     @State private var fine = false
@@ -406,8 +407,15 @@ struct CleaningLayoutEditor: View {
                 DisclosureGroup("数値で細かく調整", isExpanded: $fine) {
                     // 何の値か・単位（マス目の数）を、地図が画面の外でも分かるように
                     Text("間取り全体（単位：マス）").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Stepper("横 \(Int(layout.width))マス", value: $layout.width, in: 4...40, step: 1)
-                    Stepper("縦 \(Int(layout.height))マス", value: $layout.height, in: 4...80, step: 1)
+                    Stepper("横 \(Int(layout.width))マス", value: tracked($layout.width), in: 4...40, step: 1)
+                    Stepper("縦 \(Int(layout.height))マス", value: tracked($layout.height), in: 4...80, step: 1)
+                    Picker("調整する場所", selection: $selected) {
+                        Text("選ばない").tag(String?.none)
+                        Text("廊下").tag(Optional("corridor"))
+                        ForEach(model.cleaning.areas.filter { area in layout.rooms.contains { $0.areaID == area.id } }) { area in
+                            Text(area.name).tag(Optional(area.id))
+                        }
+                    }
                     if let selected {
                         Text("\(selected == "corridor" ? "廊下" : model.cleaning.areas.first { $0.id == selected }?.name ?? "部屋")の位置と大きさ（単位：マス）")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -430,20 +438,40 @@ struct CleaningLayoutEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
                     guard validation == nil else { return }
-                    var book = model.cleaning; layout.isSample = false; book.layout = layout
+                    var book = model.cleaning
+                    guard book.layout == originalLayout else {
+                        model.errorMessage = "間取りが変更されています。開き直してから保存してください"
+                        return
+                    }
+                    layout.isSample = false
+                    book.layout = layout
                     if model.saveCleaning(book, message: "間取りを保存しました") { dismiss() }
                 }.disabled(validation != nil)
             }
         }
-        .onAppear { if !loaded { layout = model.cleaning.effectiveLayout; selected = layout.rooms.first?.areaID; loaded = true } }
+        .onAppear {
+            if !loaded {
+                originalLayout = model.cleaning.layout
+                layout = model.cleaning.effectiveLayout
+                selected = layout.rooms.first?.areaID
+                loaded = true
+            }
+        }
         .onChange(of: model.cleaning.areas.map(\.id)) { _, _ in layout = layout.reconciled(with: model.cleaning.areas) }
         .sensoryFeedback(.impact(weight: .light), trigger: history.count)
     }
     @ViewBuilder private func rectangleFields(_ rect: Binding<CleaningMapRect>) -> some View {
-        Stepper("左から \(Int(rect.wrappedValue.x))マス", value: rect.x, in: 0...40, step: 1)
-        Stepper("上から \(Int(rect.wrappedValue.y))マス", value: rect.y, in: 0...80, step: 1)
-        Stepper("幅 \(Int(rect.wrappedValue.width))マス", value: rect.width, in: 1...40, step: 1)
-        Stepper("高さ \(Int(rect.wrappedValue.height))マス", value: rect.height, in: 1...80, step: 1)
+        Stepper("左から \(Int(rect.wrappedValue.x))マス", value: tracked(rect.x), in: 0...40, step: 1)
+        Stepper("上から \(Int(rect.wrappedValue.y))マス", value: tracked(rect.y), in: 0...80, step: 1)
+        Stepper("幅 \(Int(rect.wrappedValue.width))マス", value: tracked(rect.width), in: 1...40, step: 1)
+        Stepper("高さ \(Int(rect.wrappedValue.height))マス", value: tracked(rect.height), in: 1...80, step: 1)
+    }
+    private func tracked(_ value: Binding<Double>) -> Binding<Double> {
+        Binding(get: { value.wrappedValue }, set: { updated in
+            guard updated != value.wrappedValue else { return }
+            push()
+            value.wrappedValue = updated
+        })
     }
     private func push() { history.append(layout); if history.count > 30 { history.removeFirst() } }
     private func undo() { guard let last = history.popLast() else { return }; withAnimation(.snappy) { layout = last } }

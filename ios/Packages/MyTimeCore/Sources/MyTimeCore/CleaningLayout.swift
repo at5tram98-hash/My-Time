@@ -49,9 +49,11 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
     }
     /// An explicitly labelled example, not an inference about the user's home.
     public static func sample(for areas: [CleaningArea]) -> Self {
-        let height = Double(max(2, (areas.count + 1) / 2) * 6)
-        let rooms = areas.enumerated().map { i, area in
-            CleaningRoomPlacement(areaID: area.id, rect: .init(x: i % 2 == 0 ? 0 : 8, y: Double(i / 2) * 6, width: 6, height: 6), door: i % 2 == 0 ? .trailing : .leading)
+        let rowHeight: Double = areas.count > 26 ? 4 : 6
+        let rows = min(Int(80 / rowHeight), max(2, (areas.count + 1) / 2))
+        let height = Double(rows) * rowHeight
+        let rooms = areas.prefix(rows * 2).enumerated().map { i, area in
+            CleaningRoomPlacement(areaID: area.id, rect: .init(x: i % 2 == 0 ? 0 : 8, y: Double(i / 2) * rowHeight, width: 6, height: rowHeight), door: i % 2 == 0 ? .trailing : .leading)
         }
         return .init(width: 14, height: height, corridor: .init(x: 6, y: 0, width: 2, height: height), rooms: rooms, isSample: true)
     }
@@ -78,6 +80,7 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         return result
     }
     private func freePlacement(areaID: String) -> CleaningRoomPlacement? {
+        guard hasValidBounds else { return nil }
         var candidates: [CleaningRoomPlacement] = []
         let h = min(4, corridor.height), w = min(4, corridor.width)
         for y in stride(from: corridor.y, through: max(corridor.y, corridor.maxY - h), by: 1) {
@@ -96,7 +99,7 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         }
     }
     public func validationMessage(areas: [CleaningArea]) -> String? {
-        guard width.isFinite, height.isFinite, width >= 4, height >= 4, width <= 40, height <= 80 else { return "間取りの大きさを確認してください" }
+        guard hasValidDimensions else { return "間取りの大きさを確認してください" }
         guard corridor.fits(width: width, height: height) else { return "廊下が間取りの範囲からはみ出しています" }
         let ids = Set(areas.map(\.id))
         guard Set(rooms.map(\.areaID)) == ids, rooms.count == ids.count else { return "各部屋を1か所ずつ配置してください" }
@@ -109,6 +112,16 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         }
         return nil
     }
+
+    private var hasValidDimensions: Bool {
+        width.isFinite && height.isFinite && (4...40).contains(width) && (4...80).contains(height)
+    }
+
+    var hasValidBounds: Bool { hasValidDimensions && corridor.fits(width: width, height: height) }
+
+    var canDraw: Bool {
+        hasValidBounds && rooms.allSatisfy { $0.rect.fits(width: width, height: height) }
+    }
 }
 
 public enum CleaningAreaState: String, Sendable {
@@ -119,7 +132,10 @@ public enum CleaningAreaState: String, Sendable {
 }
 
 extension CleaningBook {
-    public var effectiveLayout: CleaningLayout { (layout ?? .sample(for: areas)).reconciled(with: areas) }
+    public var effectiveLayout: CleaningLayout {
+        let drawable = layout.flatMap { $0.canDraw ? $0 : nil }
+        return (drawable ?? .sample(for: areas)).reconciled(with: areas)
+    }
     /// Apply an editor draft to current data. New cleaning records made while the editor
     /// was open are retained unless the user explicitly cleared the displayed date.
     public mutating func updateAreas(_ edited: [CleaningArea], basedOn original: [CleaningArea]) throws {
