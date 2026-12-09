@@ -521,20 +521,59 @@ public struct LiveCandidate: Equatable, Sendable, Identifiable {
 public enum LivePlanner {
     /// いま出すもの（重要度→開始の早い順）。無効にした種類は除く。limit 件まで
     public static func select(_ cands: [LiveCandidate], now: EpochMs, disabled: Set<LiveKind> = [], limit: Int = 2) -> [LiveCandidate] {
-        Array(cands.filter { !disabled.contains($0.kind) && $0.isLive(at: now) }
-            .sorted { ($0.priority, -$0.start) > ($1.priority, -$1.start) }
-            .prefix(limit))
+        guard limit > 0 else { return [] }
+        let sorted = cands.filter { !disabled.contains($0.kind) && $0.isLive(at: now) }
+            .sorted { lhs, rhs in
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                return (lhs.start, lhs.id) < (rhs.start, rhs.id)
+            }
+        var seen = Set<String>()
+        var selected: [LiveCandidate] = []
+        for candidate in sorted where seen.insert(candidate.id).inserted {
+            selected.append(candidate)
+            if selected.count == limit { break }
+        }
+        return selected
     }
 
     /// これから始まるもの（予約開始に使う。同じ ID は1つ）
     public static func upcoming(_ cands: [LiveCandidate], now: EpochMs, disabled: Set<LiveKind> = [], within: EpochMs) -> [LiveCandidate] {
-        cands.filter { !disabled.contains($0.kind) && $0.showFrom > now && $0.showFrom < now + within }.sorted { $0.showFrom < $1.showFrom }
+        guard within > 0 else { return [] }
+        let sorted = cands.filter { candidate in
+            guard !disabled.contains(candidate.kind), candidate.showFrom > now, candidate.showUntil > candidate.showFrom else { return false }
+            let (delay, overflow) = candidate.showFrom.subtractingReportingOverflow(now)
+            return !overflow && delay < within
+        }.sorted { lhs, rhs in
+            if lhs.showFrom != rhs.showFrom { return lhs.showFrom < rhs.showFrom }
+            if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+            return (lhs.start, lhs.id) < (rhs.start, rhs.id)
+        }
+        var seen = Set<String>()
+        return sorted.filter { seen.insert($0.id).inserted }
     }
 
     /// 次の授業：まだ終わっていない授業のうち、開始の早いもの（休講＝削除・取り消した回は occurrences に含まれない）
     public static func nextClass(_ occ: [EventOccurrence], isClass: (MTEvent) -> Bool, now: EpochMs, endAfterStartMinutes: Int) -> EventOccurrence? {
-        occ.filter { isClass($0.event) && !$0.event.allDay && $0.start + EpochMs(endAfterStartMinutes) * MINUTE > now }
-            .min { $0.start < $1.start }
+        let grace = EpochMs(min(1_440, max(0, endAfterStartMinutes))) * MINUTE
+        return occ.filter { occurrence in
+            guard eligibleClass(occurrence, isClass: isClass) else { return false }
+            let (limit, overflow) = occurrence.start.addingReportingOverflow(grace)
+            return overflow || now < limit
+        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    public static func followingClass(after first: EventOccurrence, in occurrences: [EventOccurrence],
+                                      isClass: (MTEvent) -> Bool, time: DomainTime = .current) -> EventOccurrence? {
+        occurrences.filter { occurrence in
+            occurrence.id != first.id && occurrence.start >= first.end &&
+                occurrence.event.calendarId == first.event.calendarId &&
+                time.isSameDay(occurrence.start, first.start) && eligibleClass(occurrence, isClass: isClass)
+        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    private static func eligibleClass(_ occurrence: EventOccurrence, isClass: (MTEvent) -> Bool) -> Bool {
+        !occurrence.isStruck && !occurrence.event.isArchived && !occurrence.event.allDay &&
+            occurrence.end > occurrence.start && isClass(occurrence.event)
     }
 }
 

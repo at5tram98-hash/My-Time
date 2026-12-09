@@ -235,6 +235,8 @@ final class MorningTests: XCTestCase {
 }
 
 final class LivePlannerTests: XCTestCase {
+    private let time = DomainTime(timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+
     func testPriorityAndDisabledAndLimit() {
         let c = [
             LiveCandidate(id: "class", kind: .classNext, showFrom: 0, showUntil: 100, start: 50),
@@ -260,6 +262,49 @@ final class LivePlannerTests: XCTestCase {
         XCTAssertEqual(n?.title, "マクロ")
         // 開始から10分たったら次の授業へ
         XCTAssertEqual(LivePlanner.nextClass(list, isClass: { _ in true }, now: 10 * HOUR + 56 * MINUTE, endAfterStartMinutes: 10)?.title, "演習")
+    }
+
+    func testActiveSelectionIsUniqueStableAndDoesNotNegateAnExtremeStart() {
+        let candidates = [
+            LiveCandidate(id: "b", kind: .task, showFrom: 0, showUntil: 50, start: .min),
+            LiveCandidate(id: "a", kind: .task, showFrom: 0, showUntil: 50, start: .min),
+            LiveCandidate(id: "a", kind: .task, showFrom: 0, showUntil: 50, start: 1),
+            LiveCandidate(id: "ended", kind: .morning, showFrom: 0, showUntil: 10, start: 0),
+        ]
+        XCTAssertEqual(LivePlanner.select(candidates, now: 10).map(\.id), ["a", "b"])
+        XCTAssertEqual(LivePlanner.select(Array(candidates.reversed()), now: 10).map(\.id), ["a", "b"])
+        XCTAssertTrue(LivePlanner.select(candidates, now: 10, limit: -1).isEmpty)
+    }
+
+    func testUpcomingDoesNotDuplicateReservationsOrUseInvalidWindows() {
+        let candidates = [
+            LiveCandidate(id: "invalid", kind: .shift, showFrom: 15, showUntil: 12, start: 15),
+            LiveCandidate(id: "second", kind: .classNext, showFrom: 25, showUntil: 35, start: 25),
+            LiveCandidate(id: "first", kind: .morning, showFrom: 25, showUntil: 35, start: 25),
+            LiveCandidate(id: "first", kind: .classNext, showFrom: 25, showUntil: 40, start: 25),
+            LiveCandidate(id: "edge", kind: .checkpoint, showFrom: .max - 1, showUntil: .max, start: .max - 1)
+        ]
+        XCTAssertEqual(LivePlanner.upcoming(candidates, now: 10, within: .max).map(\.id), ["first", "second", "edge"])
+        XCTAssertEqual(LivePlanner.upcoming(candidates, now: 10, within: 15), [])
+        XCTAssertEqual(LivePlanner.upcoming(candidates, now: .min, within: .max), [])
+    }
+
+    func testFollowingClassStaysOnTheSameCalendarAndIgnoresExceptions() {
+        let day = time.startOfDay(10 * DAY)
+        func instance(_ id: String, at hour: Int, calendar: String = MTCalendar.selfId, cancelled: Bool = false) -> EventOccurrence {
+            let start = day + EpochMs(hour) * HOUR
+            var e = MTEvent.make(title: id, calendarId: calendar, start: start, end: start + HOUR, now: 0, id: id)
+            if cancelled { e.extra = .object(["struck": .bool(true)]) }
+            return EventOccurrence(id: id, masterId: id, originalStart: nil, event: e, start: start, end: start + HOUR, title: id)
+        }
+        let current = instance("original", at: 10)
+        let partner = instance("other", at: 11, calendar: MTCalendar.mioId)
+        let cancelled = instance("cancelled", at: 11, cancelled: true)
+        let later = instance("later", at: 14)
+        let tomorrow = instance("tomorrow", at: 34)
+        XCTAssertEqual(LivePlanner.followingClass(after: current, in: [tomorrow, later, partner, cancelled, current], isClass: { _ in true }, time: time)?.id, later.id)
+        XCTAssertNil(LivePlanner.followingClass(after: current, in: [tomorrow, partner, cancelled], isClass: { _ in true }, time: time))
+        XCTAssertEqual(LivePlanner.nextClass([cancelled, later], isClass: { _ in true }, now: day + 11 * HOUR, endAfterStartMinutes: 30)?.id, later.id)
     }
 }
 
