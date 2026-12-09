@@ -19,13 +19,51 @@ public struct CalendarExportSelection: Sendable {
     }
 
     public func contents(events: [MTEvent], tasks: [MTTask]) -> (events: [MTEvent], tasks: [MTTask]) {
-        let events = includeEvents ? events.filter { calendars.contains($0.calendarId) && canExport($0) } : []
+        let events = includeEvents ? events.flatMap(scopedEvents) : []
         let tasks = includeTasks ? tasks.filter { task in
             calendars.contains(task.calendarId ?? MTCalendar.selfId)
                 && (includeCompletedTasks || !task.isDone) && canExport(task)
         } : []
         return (events, tasks)
     }
+
+    private func scopedEvents(_ event: MTEvent) -> [MTEvent] {
+        guard canExport(event) else { return [] }
+        let includesSeries = calendars.contains(event.calendarId)
+        guard event.recurrence != nil, !event.exceptions.isEmpty else { return includesSeries ? [event] : [] }
+        let exceptions = latestExceptions(event)
+        if includesSeries {
+            var series = event
+            series.exceptions = exceptions.map { exception in
+                guard exception.kind == .override, !calendars.contains(event.applyingOccurrence(exception).calendarId) else {
+                    return exception
+                }
+                return RecurrenceException(originalStart: exception.originalStart, kind: .cancelled)
+            }
+            return [series]
+        }
+
+        let time = DomainTime(timeZone: TimeZone(identifier: event.timeZone) ?? .current)
+        return exceptions.compactMap { exception in
+            guard exception.kind == .override, exception.raw["struck"]?.boolValue != true else { return nil }
+            var moved = event.applyingOccurrence(exception)
+            let original = exception.originalStart
+            guard calendars.contains(moved.calendarId), original < .max,
+                  ruleStarts(event, from: original, to: original + 1, time: time).contains(original),
+                  let interval = occurrenceTimes(event, originalStart: original, exception: exception, time: time) else { return nil }
+            moved.id = "\(event.id)@\(original)"
+            moved.start = interval.start
+            moved.end = interval.end
+            moved.recurrence = nil
+            moved.exceptions = []
+            return moved
+        }
+    }
+}
+
+private func latestExceptions(_ event: MTEvent) -> [RecurrenceException] {
+    Dictionary(event.exceptions.map { ($0.originalStart, $0) }, uniquingKeysWith: { _, latest in latest })
+        .values.sorted { $0.originalStart < $1.originalStart }
 }
 
 private func canExport(_ event: MTEvent) -> Bool {
@@ -62,8 +100,7 @@ public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs, includeD
             recurrence += ";UNTIL=" + (event.allDay ? icsDate(until, event.timeZone) : icsUTC(until))
         }
         lines.append(recurrence)
-        let exceptions = Dictionary(event.exceptions.map { ($0.originalStart, $0) }, uniquingKeysWith: { _, latest in latest })
-        let sorted = exceptions.values.sorted { $0.originalStart < $1.originalStart }
+        let sorted = latestExceptions(event)
         let time = DomainTime(timeZone: TimeZone(identifier: event.timeZone) ?? .current)
         var overrides: [(RecurrenceException, EpochMs, EpochMs)] = []
         for exception in sorted {

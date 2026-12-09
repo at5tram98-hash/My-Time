@@ -152,6 +152,43 @@ final class CalendarReliabilityTests: XCTestCase {
         XCTAssertFalse(ics.contains("範囲外"))
     }
 
+    func testExportUsesTheEffectiveCalendarForARecurringOccurrence() throws {
+        let origin = date(2026, 12, 8, 9)
+        let original = tokyo.addDays(origin, 1)
+        let moved = original + HOUR
+        var event = MTEvent.make(title: "元の予定", calendarId: MTCalendar.selfId, start: origin,
+                                 end: origin + HOUR, now: origin, timeZone: tokyo.calendar.timeZone.identifier)
+        event.recurrence = .init(freq: .daily, until: original)
+        var change = RecurrenceException(originalStart: original, kind: .override, start: moved, title: "移動先の予定")
+        change.notes = "移動先のメモ"
+        change.raw = .object(["mcpOverrides": .object(["calendarId": .string(MTCalendar.mioId)])])
+        event.exceptions = [change]
+
+        let source = CalendarExportSelection(calendars: [MTCalendar.selfId]).contents(events: [event], tasks: [])
+        let sourceICS = exportICS(events: source.events, tasks: [], now: origin)
+        XCTAssertTrue(sourceICS.contains("EXDATE:\(icsUTC(original))\r\n"))
+        XCTAssertFalse(sourceICS.contains("移動先"))
+
+        let destination = CalendarExportSelection(calendars: [MTCalendar.mioId]).contents(events: [event], tasks: [])
+        let occurrence = try XCTUnwrap(destination.events.first)
+        XCTAssertEqual(destination.events.count, 1)
+        XCTAssertEqual(occurrence.calendarId, MTCalendar.mioId)
+        XCTAssertEqual(occurrence.start, moved)
+        XCTAssertEqual(occurrence.end, moved + HOUR)
+        let destinationICS = exportICS(events: destination.events, tasks: [], now: origin)
+        XCTAssertTrue(destinationICS.contains("SUMMARY:移動先の予定"))
+        XCTAssertTrue(destinationICS.contains("DESCRIPTION:移動先のメモ"))
+        XCTAssertFalse(destinationICS.contains("元の予定"))
+        XCTAssertFalse(destinationICS.contains("RRULE"))
+
+        let both = CalendarExportSelection(calendars: [MTCalendar.selfId, MTCalendar.mioId]).contents(events: [event], tasks: [])
+        let bothICS = exportICS(events: both.events, tasks: [], now: origin)
+        XCTAssertEqual(both.events.count, 1)
+        XCTAssertEqual(bothICS.components(separatedBy: "SUMMARY:移動先の予定").count, 2)
+        XCTAssertTrue(bothICS.contains("RECURRENCE-ID:\(icsUTC(original))\r\n"))
+        XCTAssertEqual(event.exceptions, [change])
+    }
+
     func testLongGraphemeFoldsWithoutBreakingUTF8OrExceedingByteLimit() {
         let raw = "SUMMARY:" + "A" + String(repeating: "\u{0301}", count: 100)
         let folded = icsFold(raw)
