@@ -31,6 +31,38 @@ final class PlanAndParseTests: XCTestCase {
         XCTAssertTrue(s.allSatisfy { $0.end <= at(12) || $0.start >= at(13) })
     }
 
+    func testDayDraftRespectsExistingTimeAndDeadlinesForSameTitleTasks() {
+        var first = task("課題", estimate: 30, due: at(11, 30))
+        first.id = "first"
+        var second = task("課題", estimate: 20)
+        second.id = "second"
+        var overdue = task("間に合わない", estimate: 30, due: at(10, 35))
+        overdue.id = "overdue"
+        let booked = [TimeSlot(start: at(10, 15), end: at(10, 45))]
+
+        let plan = fillDayDraft(day: day, now: at(10, 6), tasks: [second, overdue, first, second], booked: booked, time: time)
+        XCTAssertEqual(plan.slots.map(\.taskID), [first.id, second.id])
+        XCTAssertEqual(plan.slots.map(\.slot), [TimeSlot(start: at(10, 45), end: at(11, 15)),
+                                               TimeSlot(start: at(11, 15), end: at(11, 35))])
+        XCTAssertEqual(plan.remaining, 1)
+        XCTAssertNil(first.plannedStart)
+    }
+
+    func testDayDraftKeepsAssignedRunningAndOtherCalendarsOut() {
+        var myTask = task("自分")
+        myTask.id = "mine"
+        var other = task("別の人")
+        other.calendarId = MTCalendar.mioId
+        var started = task("実行中")
+        started.status = .running
+        var cancelled = task("取り消したタスク")
+        cancelled.extra = .object(["cancelled": .bool(true)])
+        let plan = fillDayDraft(day: day, now: NOW, tasks: [myTask, other, started, cancelled], booked: [],
+                                excluding: [myTask.id], time: time)
+        XCTAssertTrue(plan.slots.isEmpty)
+        XCTAssertEqual(plan.remaining, 0)
+    }
+
     func testPostponeKeepsDeadlineAndWarns() {
         let lunch = ev("昼", at(12), at(13))
         let t = task("課題", at(8), at(9), due: at(20))

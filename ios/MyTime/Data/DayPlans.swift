@@ -50,7 +50,7 @@ struct DayPlan: Equatable {
     init(items: [PlanItem] = [], status: String = "draft", approvedAt: EpochMs? = nil) { self.items = items; self.status = status; self.approvedAt = approvedAt }
 
     init(_ v: JSONValue?) {
-        items = (v?["items"]?.arrayValue ?? []).compactMap(PlanItem.init).sorted { $0.start < $1.start }
+        items = (v?["items"]?.arrayValue ?? []).compactMap(PlanItem.init).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         status = v?["status"]?.stringValue ?? "draft"
         approvedAt = v?["approvedAt"]?.intValue
         goal = v?["goal"]?.stringValue ?? ""
@@ -91,42 +91,92 @@ extension AppModel {
     /// 承認：計画を本当の予定・タスクにする（計画そのものは灰色の「計画」として残す）。取り消しは iPhone を振る
     @discardableResult
     func approveDayPlan(_ day: EpochMs) -> Int {
-        guard var plan = dayPlan(day), !plan.isApproved else { return 0 }
+        guard var plan = dayPlan(day), !plan.isApproved, !plan.items.isEmpty else { return 0 }
+        let key = planKey(day)
+        let at = now
         let before = plan
-        var created: [(PlanItem.Kind, String)] = []
-        /// 未割当から入れたタスク（承認すると時間を決める。取り消しで元に戻す）
-        var scheduled: [MTTask] = []
+        var created: [(entity: EntityName, id: String, after: JSONValue)] = []
+        var scheduled: [(previous: MTTask, after: JSONValue)] = []
+        var approved: DayPlan?
         let ok = perform("計画を承認しました（\(plan.items.count)件）", undo: { [weak self] in
-            guard let self else { return }
-            for (k, id) in created { if k == .event { try self.repo.deleteEvent(id) } else { try self.repo.deleteTask(id) } }
-            for t in scheduled { try self.repo.saveTask(t, isNew: false) }
-            self.saveDayPlan(day, before)
-        }) {
-            for i in plan.items.indices {
-                let it = plan.items[i]
-                let name = it.title.trimmingCharacters(in: .whitespaces).isEmpty ? "（無題）" : it.title
-                if it.kind == .event {
-                    let e = MTEvent.make(title: name, calendarId: it.calendarId ?? calendars.first?.id ?? "cal-general", start: it.start, end: it.end, now: now, id: repo.newId())
-                    try repo.saveEvent(e, isNew: true)
-                    plan.items[i].refId = e.id
-                    created.append((.event, e.id))
-                } else if let rid = it.refId, var existing = tasks.first(where: { $0.id == rid }) {
-                    scheduled.append(existing)
-                    existing.plannedStart = it.start; existing.plannedEnd = it.end
-                    try repo.saveTask(existing, isNew: false)
-                } else {
-                    var t = MTTask.make(title: name, now: now, id: repo.newId())
-                    t.plannedStart = it.start; t.plannedEnd = it.end
-                    try repo.saveTask(t, isNew: true)
-                    plan.items[i].refId = t.id
-                    created.append((.task, t.id))
+            guard let self, let approved else { return }
+            try self.repo.store.transaction {
+                guard DayPlan(self.repo.settings().raw[Self.plansKey]?[key]) == approved,
+                      created.allSatisfy({ self.repo.store.get($0.entity, id: $0.id) == $0.after }),
+                      scheduled.allSatisfy({ self.repo.store.get(.task, id: $0.previous.id) == $0.after }) else {
+                    throw RepositoryError("承認のあとに変更があるため、計画を元に戻せません")
                 }
+                let eventIDs = Set(created.filter { $0.entity == .event }.map { $0.id })
+                let taskIDs = Set(created.filter { $0.entity == .task }.map { $0.id })
+                let hasLinkedTasks = self.repo.store.all(.task).map(MTTask.init).contains { task in
+                    task.eventId.map(eventIDs.contains) == true || task.sourceEventId.map(eventIDs.contains) == true
+                }
+                let hasSubtasks = self.repo.subtasks().contains { taskIDs.contains($0.taskId) }
+                guard !hasLinkedTasks, !hasSubtasks else {
+                    throw RepositoryError("承認した項目に準備かサブタスクが追加されているため、元に戻せません")
+                }
+                for item in created {
+                    if item.entity == .event { try self.repo.deleteEvent(item.id) }
+                    else { try self.repo.deleteTask(item.id, byUser: false) }
+                }
+                for task in scheduled { try self.repo.saveTask(task.previous, isNew: false) }
+                self.writePlan(before, key: key)
+            }
+        }) {
+            try repo.store.transaction {
+                guard DayPlan(repo.settings().raw[Self.plansKey]?[key]) == before else {
+                    throw RepositoryError("計画が変更されています。表示を開き直してください")
+                }
+                let availableCalendars = Set(repo.calendars().map(\.id))
+                let fallbackCalendar = calendars.first?.id ?? MTCalendar.selfId
+                for i in plan.items.indices {
+                    let it = plan.items[i]
+                    let name = it.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "（無題）" : it.title
+                    if it.kind == .event {
+                        let calendarID = it.calendarId ?? fallbackCalendar
+                        guard availableCalendars.contains(calendarID) else { throw RepositoryError("「\(name)」のカレンダーを選び直してください") }
+                        let event = MTEvent.make(title: name, calendarId: calendarID, start: it.start, end: it.end, now: at, id: repo.newId())
+                        try repo.saveEvent(event, isNew: true)
+                        guard let saved = repo.store.get(.event, id: event.id) else { throw RepositoryError("「\(name)」を保存できませんでした") }
+                        plan.items[i].refId = event.id
+                        created.append((.event, event.id, saved))
+                    } else if let id = it.refId {
+                        guard var task = repo.task(id), task.kind == .do, task.status == .notStarted,
+                              (task.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId,
+                              !task.isArchived, !task.isCancelled, task.onDay == nil,
+                              task.plannedStart == nil, task.plannedEnd == nil else {
+                            throw RepositoryError("「\(name)」は変更済みです。下書きから外して計画を入れ直してください")
+                        }
+                        let previous = task
+                        task.plannedStart = it.start
+                        task.plannedEnd = it.end
+                        try repo.saveTask(task, isNew: false)
+                        guard let saved = repo.store.get(.task, id: task.id) else { throw RepositoryError("「\(name)」を保存できませんでした") }
+                        scheduled.append((previous, saved))
+                    } else {
+                        var task = MTTask.make(title: name, now: at, id: repo.newId())
+                        task.plannedStart = it.start
+                        task.plannedEnd = it.end
+                        try repo.saveTask(task, isNew: true)
+                        guard let saved = repo.store.get(.task, id: task.id) else { throw RepositoryError("「\(name)」を保存できませんでした") }
+                        plan.items[i].refId = task.id
+                        created.append((.task, task.id, saved))
+                    }
+                }
+                plan.status = "approved"
+                plan.approvedAt = at
+                writePlan(plan, key: key)
+                approved = plan
             }
         }
-        guard ok else { return 0 }
-        plan.status = "approved"
-        plan.approvedAt = now
-        saveDayPlan(day, plan)
-        return plan.items.count
+        return ok ? plan.items.count : 0
+    }
+
+    private func writePlan(_ plan: DayPlan, key: String) {
+        repo.updateSettings { settings in
+            var plans = settings.raw[Self.plansKey]?.objectValue ?? [:]
+            plans[key] = plan.json
+            settings.raw = settings.raw.merging(.object([Self.plansKey: .object(plans)]))
+        }
     }
 }

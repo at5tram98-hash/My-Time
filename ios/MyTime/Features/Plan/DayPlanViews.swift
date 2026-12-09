@@ -9,6 +9,7 @@ struct DayPlanView: View {
     @State private var day: EpochMs = 0
     @State private var editing: PlanItem?
     @State private var approvedFeedback = 0
+    @State private var autofillSummary: String?
 
     var body: some View {
         let plan = model.dayPlan(day) ?? DayPlan()
@@ -30,6 +31,13 @@ struct DayPlanView: View {
             .padding(.bottom, 6)
             goalField(plan)
             analysis(plan)
+            if let autofillSummary {
+                Text(autofillSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 6)
+            }
             Divider()
 
             HStack(spacing: 0) {
@@ -68,6 +76,7 @@ struct DayPlanView: View {
             }
         }
         .onAppear { if day == 0 { day = model.time.addDays(model.time.startOfDay(model.now), 1) } }
+        .onChange(of: day) { autofillSummary = nil }
         .sheet(item: $editing) { item in
             PlanItemEditor(item: item, isNew: !plan.items.contains { $0.id == item.id }, locked: plan.isApproved) { result in
                 update(plan) { p in
@@ -99,11 +108,13 @@ struct DayPlanView: View {
         .background(.bar)
     }
 
-    private func update(_ plan: DayPlan, _ change: (inout DayPlan) -> Void) {
+    @discardableResult
+    private func update(_ plan: DayPlan, _ change: (inout DayPlan) -> Void) -> Bool {
         var p = plan
         change(&p)
-        p.items.sort { $0.start < $1.start }
+        p.items.sort { ($0.start, $0.id) < ($1.start, $1.id) }
         model.saveDayPlan(day, p.isEmpty ? nil : p)
+        return model.lastSaveSucceeded
     }
 
     // MARK: 目標・分析・道具
@@ -178,24 +189,22 @@ struct DayPlanView: View {
 
     /// 未割当のタスクを、活動の時間帯の空いている所へ順に入れる（見積、なければ30分）
     private func autofill(_ plan: DayPlan) {
-        let existing = model.visibleEvents(from: day, to: model.time.addDays(day, 1)).filter { !$0.event.allDay }
-        var busy = plan.items.map { ($0.start, $0.end) } + existing.map { ($0.start, $0.end) }
-        let to = day + EpochMs(model.settings.suggestToHour) * HOUR
-        var added: [PlanItem] = []
-        for t in model.inbox where !plan.items.contains(where: { $0.title == t.title }) {
-            let len = EpochMs(t.estimateMinutes ?? 30) * MINUTE
-            var s = day + EpochMs(model.settings.suggestFromHour) * HOUR
-            while s + len <= to {
-                if !busy.contains(where: { $0.0 < s + len && s < $0.1 }) { break }
-                s += 15 * MINUTE
-            }
-            guard s + len <= to else { continue }
-            // refId に元のタスクを入れておき、承認したらそのタスクに時間を決める（新しく作らない）
-            added.append(PlanItem(id: model.repo.newId(), kind: .task, title: t.title, start: s, end: s + len, refId: t.id))
-            busy.append((s, s + len))
+        let end = model.time.addDays(day, 1)
+        let existing = model.myEvents(from: day, to: end)
+        let ownTasks = model.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
+        let booked = busyItems(events: existing, tasks: ownTasks, subtasks: model.subtasks).slots
+        let draftSlots = plan.items.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
+            .map { TimeSlot(start: $0.start, end: $0.end) }
+        let result = fillDayDraft(day: day, now: model.now, tasks: ownTasks, booked: booked + draftSlots,
+                                  excluding: Set(plan.items.compactMap(\.refId)), opts: model.planOptions, time: model.time)
+        let added = result.slots.map {
+            PlanItem(id: model.repo.newId(), kind: .task, title: $0.title, start: $0.slot.start, end: $0.slot.end, refId: $0.taskID)
         }
-        guard !added.isEmpty else { model.errorMessage = "入れられる未割当のタスクか、空き時間がありません"; return }
-        update(plan) { $0.items.append(contentsOf: added) }
+        if added.isEmpty {
+            autofillSummary = result.remaining == 0 ? "時間を決めていないタスクはありません" : "空き時間に入らなかったタスク \(result.remaining)件"
+        } else if update(plan, { $0.items.append(contentsOf: added) }) {
+            autofillSummary = "下書きに追加 \(added.count)件" + (result.remaining == 0 ? "" : "・時間未定 \(result.remaining)件")
+        }
     }
 
     /// 右上の＋：最後の計画のあと（なければ9時）に1時間

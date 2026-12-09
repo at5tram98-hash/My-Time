@@ -68,6 +68,37 @@ public func findSlots(minutes: Int, busy: [TimeSlot], from: EpochMs, until: Epoc
 public extension BusyItem { var slot: TimeSlot { TimeSlot(start: start, end: end) } }
 public extension Array where Element == BusyItem { var slots: [TimeSlot] { map(\.slot) } }
 
+/// Fill the remaining part of one personal draft with unscheduled tasks, without changing the tasks.
+public func fillDayDraft(day: EpochMs, now: EpochMs, tasks: [MTTask], booked: [TimeSlot],
+                         excluding assignedIDs: Set<String> = [], opts: PlanOptions = .default,
+                         time: DomainTime = .current) -> (slots: [(taskID: String, title: String, slot: TimeSlot)], remaining: Int) {
+    let dayStart = time.startOfDay(day)
+    let dayEnd = time.addDays(dayStart, 1)
+    let from = max(dayStart, now)
+    let ordered = tasks.filter { task in
+        (task.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId && task.kind == .do && task.status == .notStarted &&
+            !task.isArchived && !task.isCancelled && task.plannedStart == nil && task.plannedEnd == nil && task.onDay == nil
+    }.sorted { task, other in
+        (task.deadline ?? .max, task.flagged ? 0 : 1, task.createdAt, task.id) <
+            (other.deadline ?? .max, other.flagged ? 0 : 1, other.createdAt, other.id)
+    }
+    var busy = booked
+    var seen = assignedIDs
+    var result: [(String, String, TimeSlot)] = []
+    var remaining = 0
+    for task in ordered where seen.insert(task.id).inserted {
+        let minutes = task.estimateMinutes.flatMap { $0 > 0 ? $0 : nil } ?? 30
+        let until = min(dayEnd, task.deadline ?? dayEnd)
+        guard let slot = findSlots(minutes: minutes, busy: busy, from: from, until: until, opts: opts, time: time).first else {
+            remaining += 1
+            continue
+        }
+        result.append((task.id, task.title, slot))
+        busy.append(slot)
+    }
+    return (result, remaining)
+}
+
 // MARK: - 変更の提案
 
 public struct PlanChange: Sendable, Equatable, Identifiable {
