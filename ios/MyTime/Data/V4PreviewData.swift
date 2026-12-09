@@ -35,6 +35,29 @@ enum V4PreviewData {
         }
         model.reload()
     }
+
+    @MainActor
+    static func installDayPlan(in model: AppModel, stale: Bool) throws {
+        let tomorrow = model.time.addDays(model.time.startOfDay(model.now), 1)
+        let start = model.time.at(day: tomorrow, hour: 10)
+        var task = MTTask.make(title: "下書きの確認課題", now: model.now, id: "preview-day-draft-task")
+        task.estimateMinutes = 25
+        if stale {
+            task.plannedStart = start + HOUR
+            task.plannedEnd = start + 2 * HOUR
+        }
+        try model.repo.saveTask(task, isNew: true)
+        if stale {
+            let plan = DayPlan(items: [
+                PlanItem(id: "preview-day-draft-event", kind: .event, title: "承認前の予定", start: start - HOUR, end: start),
+                PlanItem(id: "preview-day-draft-link", kind: .task, title: task.title, start: start, end: start + 25 * MINUTE, refId: task.id),
+            ])
+            model.saveDayPlan(tomorrow, plan)
+        } else {
+            model.reload()
+        }
+    }
+
     @MainActor
     static func installBeta(in model: AppModel) throws {
         let tomorrow = model.time.addDays(model.time.startOfDay(model.now), 1)

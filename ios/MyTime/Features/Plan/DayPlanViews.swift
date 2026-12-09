@@ -97,8 +97,11 @@ struct DayPlanView: View {
             } else {
                 SlideToConfirm(title: plan.items.isEmpty ? "計画を入れると承認できます" : "スライドして承認（\(plan.items.count)件）",
                                symbol: "checkmark.seal.fill", tint: .green, enabled: !plan.items.isEmpty, doneText: "承認しました") {
-                    if model.approveDayPlan(day) > 0 { approvedFeedback += 1 }
+                    guard model.approveDayPlan(day) > 0 else { return false }
+                    approvedFeedback += 1
+                    return true
                 }
+                .accessibilityIdentifier("dayplan.approve")
                 Text("左の予定・右のタスクの空いている所を長押ししてなぞると追加。承認すると本当の予定・タスクになります").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
         }

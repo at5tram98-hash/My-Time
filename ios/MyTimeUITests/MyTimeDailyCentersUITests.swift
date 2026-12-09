@@ -128,3 +128,47 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         XCTAssertTrue(element.isHittable)
     }
 }
+
+final class MyTimeDayPlanUITests: XCTestCase {
+    private func openPlan(stale: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-dayPlanFixture", "-resetTestPreferences",
+                               "-tab", "more", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        if stale { app.launchArguments.append("-staleDayPlan") }
+        app.launch()
+        let plan = app.staticTexts["翌日計画"].firstMatch
+        XCTAssertTrue(plan.waitForExistence(timeout: 12))
+        plan.tap()
+        XCTAssertTrue(app.buttons["計画の道具"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func approve(_ app: XCUIApplication) {
+        let slider = app.buttons["dayplan.approve"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 8))
+        let start = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
+        let end = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5))
+        start.press(forDuration: 0.12, thenDragTo: end)
+    }
+
+    func testAutofillAndApprovePersonalTask() {
+        let app = openPlan()
+        app.buttons["計画の道具"].tap()
+        app.buttons["未割当を空き時間に入れる"].tap()
+        XCTAssertTrue(app.staticTexts["下書きに追加 1件"].waitForExistence(timeout: 10))
+        approve(app)
+        XCTAssertTrue(app.staticTexts["承認済み"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["dayplan.approve"].exists)
+    }
+
+    func testStaleTaskKeepsDraftUnapproved() {
+        let app = openPlan(stale: true)
+        approve(app)
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 12))
+        let message = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "変更済み")).firstMatch
+        XCTAssertTrue(message.exists)
+        XCTAssertFalse(app.staticTexts["承認済み"].exists)
+    }
+}

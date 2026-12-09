@@ -222,11 +222,11 @@ struct BelongingsView: View {
                         .accessibilityIdentifier("belongings.visibleBatch")
                     } else if left > 0 && visibleUnchecked.count == left && items.count > 1 {
                         SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
-                            if model.checkAllBelongings(context) {
-                                lastChange = nil
-                                feedback += 1
-                                celebrate += 1
-                            }
+                            guard model.checkAllBelongings(context) else { return false }
+                            lastChange = nil
+                            feedback += 1
+                            celebrate += 1
+                            return true
                         }
                         .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                         .transition(.opacity)

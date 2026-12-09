@@ -139,7 +139,7 @@ struct SlideToConfirm: View {
     var enabled = true
     /// 実行した直後に出す文字
     var doneText = "できました"
-    var action: () -> Void
+    var action: () -> Bool
 
     @State private var offset: CGFloat = 0
     @State private var done = false
@@ -178,9 +178,8 @@ struct SlideToConfirm: View {
                             }
                             .onEnded { _ in
                                 guard enabled, !done else { return }
-                                if offset > maxX * 0.88 {
+                                if offset > maxX * 0.88 && action() {
                                     withAnimation(reduceMotion ? nil : .snappy) { offset = maxX; done = true }
-                                    action()
                                     Task { try? await Task.sleep(for: .seconds(1.2)); withAnimation { done = false; offset = 0 } }
                                 } else {
                                     withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.7)) { offset = 0 }
@@ -196,6 +195,6 @@ struct SlideToConfirm: View {
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("右へスライドすると実行します")
-        .accessibilityAction { if enabled { action() } }
+        .accessibilityAction { if enabled { _ = action() } }
     }
 }
