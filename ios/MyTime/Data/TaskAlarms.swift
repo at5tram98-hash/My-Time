@@ -66,7 +66,10 @@ enum AlarmService {
 
     static func sync(tasks: [MTTask], checkpoints: [Checkpoint], morning: MorningRoutine, wakes: [WakeAlarm] = [], now: EpochMs, time: DomainTime) async {
         #if canImport(AlarmKit)
-        guard #available(iOS 26.0, *), AlarmManager.shared.authorizationState == .authorized else { return }
+        guard #available(iOS 26.0, *), AlarmManager.shared.authorizationState == .authorized else {
+            confirmed = []
+            return
+        }
         let manager = AlarmManager.shared
         enum Item { case once(MTTask, EpochMs), morning(MorningAlarm), wake(WakeAlarm) }
         var wanted: [UUID: Item] = [:]
@@ -79,13 +82,14 @@ enum AlarmService {
             wanted[TaskAlarms.alarmID(taskId: t.id, at: c.at)] = .once(t, c.at)
         }
         // 朝：起床完了を押した日は、その日の残りのアラームを鳴らさない（翌日以降の分は次の照合で戻す）
-        let woke = UserDefaults.standard.double(forKey: "morning.wokeDay")
-        let wokeToday = woke > 0 && time.isSameDay(EpochMs(woke), now)
+        let woke = SmartWakeSettings.read().awakeAt
+        let wokeToday = woke.map { time.isSameDay($0, now) } == true
         // 自動の起床（その日の予定に合わせた1回ずつのアラーム）
         for w in wakes where w.at > now && !(wokeToday && !BetaSettings.isEnabled && time.isSameDay(w.at, now)) {
             wanted[TaskAlarms.alarmID(taskId: "wake-" + w.key, at: w.at)] = .wake(w)
         }
         for a in morning.alarms.prefix(MorningRoutine.maxAlarms) where a.enabled {
+            guard a.next(after: now, time: time) != nil else { continue }
             if !BetaSettings.isEnabled && wokeToday, let next = a.next(after: now, time: time), time.isSameDay(next, now) { continue }
             wanted[TaskAlarms.morningAlarmID(a)] = .morning(a)
         }
@@ -158,7 +162,8 @@ enum AlarmService {
 
     /// 起床完了：今鳴っている朝のアラームを止め、今日の残りのアラームを取り消す
     static func markAwake(model: AppModel) async {
-        UserDefaults.standard.set(Double(model.now), forKey: "morning.wokeDay")
+        UserDefaults.standard.set(Double(model.now), forKey: SmartWakeSettings.regularAwakeDayKey)
+        model.refreshWakeOptions()
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
             for a in model.morning.alarms { try? AlarmManager.shared.stop(id: TaskAlarms.morningAlarmID(a)) }

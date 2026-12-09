@@ -1,28 +1,32 @@
 import Foundation
 import MyTimeCore
 
-struct SmartWakeSettings {
+enum SmartWakeSettings {
     static let daysKey = "beta.wake.days"
     static let leadKey = "beta.wake.lead"
     static let quietDayKey = "beta.wake.quietDay"
     static let awakeDayKey = "beta.wake.awakeDay"
-    var days: Int
-    var leadMinutes: Int?
-    var quietDay: EpochMs
-    var awakeAt: EpochMs
+    static let regularDaysKey = "morning.wake.days"
+    static let regularLeadKey = "morning.wake.lead"
+    static let regularQuietDayKey = "morning.wake.quietDay"
+    static let regularAwakeDayKey = "morning.wokeDay"
 
-    static func read() -> Self {
+    static func read(beta: Bool = false) -> WakeScheduleRule {
         let defaults = UserDefaults.standard
+        let daysKey = beta ? Self.daysKey : regularDaysKey
+        let leadKey = beta ? Self.leadKey : regularLeadKey
+        let quietKey = beta ? quietDayKey : regularQuietDayKey
+        let awakeKey = beta ? awakeDayKey : regularAwakeDayKey
         let days = defaults.object(forKey: daysKey) as? Int ?? 127
-        let lead = defaults.object(forKey: leadKey) as? Int ?? -1
-        return Self(days: days, leadMinutes: lead >= 0 ? lead : nil,
-                    quietDay: EpochMs(defaults.double(forKey: quietDayKey)),
-                    awakeAt: EpochMs(defaults.double(forKey: awakeDayKey)))
+        let lead = defaults.object(forKey: leadKey) as? Int
+        return WakeScheduleRule(weekdays: days, leadMinutes: lead,
+                                quietDay: dayValue(defaults.double(forKey: quietKey)),
+                                awakeAt: dayValue(defaults.double(forKey: awakeKey)))
     }
 
-    func allows(_ day: EpochMs, time: DomainTime) -> Bool {
-        days & (1 << time.weekday(day)) != 0 &&
-        time.startOfDay(day) != quietDay &&
-        (awakeAt == 0 || !time.isSameDay(awakeAt, day))
+    private static func dayValue(_ value: Double) -> EpochMs? {
+        // Missing and invalid preferences should never suppress an alarm.
+        guard value.isFinite, value > 0, value < Double(EpochMs.max) else { return nil }
+        return EpochMs(value)
     }
 }

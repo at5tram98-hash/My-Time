@@ -98,9 +98,10 @@ public enum MorningAuto {
         guard prepMinutes > 0 else { return MorningPlanningResult(plan: nil, issue: .noSteps) }
         guard let travel = anchor.travelMinutes else { return MorningPlanningResult(plan: nil, issue: .unknownTravel) }
         let buffer = max(0, bufferMinutes)
-        let leave = anchor.start - EpochMs(travel) * MINUTE
-        let end = leave - EpochMs(belongingsMinutes + buffer) * MINUTE
-        let start = end - EpochMs(prepMinutes) * MINUTE
+        guard let times = scheduleTimes(anchor: anchor.start, travel: travel, prep: prepMinutes, buffer: buffer) else {
+            return MorningPlanningResult(plan: nil, issue: .tooEarly)
+        }
+        let (start, end, leave) = times
         guard start >= time.at(day: day, hour: earliestHour), time.isSameDay(start, day) else {
             return MorningPlanningResult(plan: nil, issue: .tooEarly)
         }
@@ -121,10 +122,18 @@ public enum MorningAuto {
     }
 
     public static func slot(anchor: EpochMs, minutes: Int, day: EpochMs, time: DomainTime = .current) -> (start: EpochMs, end: EpochMs)? {
-        let end = anchor - EpochMs(belongingsMinutes) * MINUTE
-        let start = end - EpochMs(max(0, minutes)) * MINUTE
+        guard let (start, end, _) = scheduleTimes(anchor: anchor, travel: 0, prep: minutes, buffer: 0) else { return nil }
         guard minutes > 0, start >= time.at(day: day, hour: earliestHour) else { return nil }
         return (start, end)
+    }
+
+    static func scheduleTimes(anchor: EpochMs, travel: Int, prep: Int, buffer: Int) -> (start: EpochMs, end: EpochMs, leave: EpochMs)? {
+        // A morning can only fit within one local day. Bound each term before doing arithmetic.
+        guard (0...1_440).contains(travel), (0...1_440).contains(prep), (0...1_440).contains(buffer) else { return nil }
+        let (start, overflow) = anchor.subtractingReportingOverflow(EpochMs(travel + prep + buffer + belongingsMinutes) * MINUTE)
+        guard !overflow else { return nil }
+        let end = start + EpochMs(prep) * MINUTE
+        return (start, end, end + EpochMs(buffer + belongingsMinutes) * MINUTE)
     }
 
     static func dayKey(_ task: MTTask) -> EpochMs? { task.extra?["autoMorning"]?["day"]?.intValue }
@@ -248,6 +257,26 @@ public struct WakeAlarm: Equatable, Hashable, Sendable {
     }
 }
 
+public struct WakeScheduleRule: Equatable, Sendable {
+    public let weekdays: Int
+    public let leadMinutes: Int?
+    public let quietDay: EpochMs?
+    public let awakeAt: EpochMs?
+
+    public init(weekdays: Int = 127, leadMinutes: Int? = nil, quietDay: EpochMs? = nil, awakeAt: EpochMs? = nil) {
+        self.weekdays = weekdays & 127
+        self.leadMinutes = leadMinutes.flatMap { $0 < 0 ? nil : min(120, $0) }
+        self.quietDay = quietDay
+        self.awakeAt = awakeAt
+    }
+
+    public func allows(_ day: EpochMs, time: DomainTime) -> Bool {
+        weekdays & (1 << time.weekday(day)) != 0 &&
+            quietDay.map { !time.isSameDay($0, day) } != false &&
+            awakeAt.map { !time.isSameDay($0, day) } != false
+    }
+}
+
 public struct WakeAlarmOverride: Codable, Equatable, Sendable {
     public enum Mode: String, Codable, Sendable { case time, off }
     public var mode: Mode
@@ -282,20 +311,23 @@ public extension MorningAuto {
     /// 起床は準備の開始と同じ式。5分単位の切り捨てや別の余裕の二重加算はしない。
     static func wakeMinute(firstStart: EpochMs, travelMinutes: Int?, prepMinutes: Int, day: EpochMs,
                            bufferMinutes: Int = 0, time: DomainTime = .current) -> Int? {
-        let wake = firstStart - EpochMs(max(0, travelMinutes ?? 0) + max(0, prepMinutes) + belongingsMinutes + max(0, bufferMinutes)) * MINUTE
+        guard let (wake, _, _) = scheduleTimes(anchor: firstStart, travel: max(0, travelMinutes ?? 0),
+                                                prep: prepMinutes, buffer: max(0, bufferMinutes)) else { return nil }
         guard prepMinutes > 0, time.isSameDay(wake, day), wake >= time.at(day: day, hour: earliestHour) else { return nil }
-        return time.minutesOfDay(wake)
+        let hour = time.calendar.component(.hour, from: time.date(wake))
+        let minute = time.calendar.component(.minute, from: time.date(wake))
+        return hour * 60 + minute
     }
 
     /// 全日分を確定した同じ plan からアラームを作る。キーに時刻を含め、移動時に旧予約を除ける。
     static func wakeAlarms(plans: [MorningPlan], now: EpochMs, time: DomainTime = .current,
                            leadMinutes: Int? = nil) -> [WakeAlarm] {
-        let lead = leadMinutes.map { min(120, max(0, $0)) } ?? max(0, firstAlarmLead)
+        let lead = min(120, max(0, leadMinutes ?? firstAlarmLead))
         return plans.sorted { ($0.start, $0.anchor.id) < ($1.start, $1.anchor.id) }.flatMap { plan -> [WakeAlarm] in
             let day = time.startOfDay(plan.anchor.start)
-            let early = plan.start - EpochMs(lead) * MINUTE
+            let (early, overflow) = plan.start.subtractingReportingOverflow(EpochMs(lead) * MINUTE)
             var result: [WakeAlarm] = []
-            if early > now, early < plan.start { result.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: day, first: true, anchorID: plan.anchor.id)) }
+            if !overflow, early > now, early < plan.start { result.append(WakeAlarm(key: "wake1@\(early)", at: early, label: "起床（1つ目）", day: day, first: true, anchorID: plan.anchor.id)) }
             if plan.start > now { result.append(WakeAlarm(key: "wake2@\(plan.start)", at: plan.start, label: "起床", day: day, first: false, anchorID: plan.anchor.id)) }
             return result
         }

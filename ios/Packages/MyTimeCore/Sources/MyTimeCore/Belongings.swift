@@ -37,11 +37,24 @@ public struct BelongingsCheckSession: Codable, Hashable, Sendable {
     public var context: BelongingsCheckContext
     public var checkedIDs: Set<String>
     public var names: [String: String]
+    public var checkedAt: [String: EpochMs]?
+    public var requiredNames: [String: String]?
     public var updatedAt: EpochMs
     public var completedAt: EpochMs?
     public init(context: BelongingsCheckContext, checkedIDs: Set<String> = [], names: [String: String] = [:], updatedAt: EpochMs, completedAt: EpochMs? = nil) {
         self.context = context; self.checkedIDs = checkedIDs; self.names = names; self.updatedAt = updatedAt; self.completedAt = completedAt
     }
+
+    public func isComplete(for required: Set<String>) -> Bool {
+        guard completedAt != nil, !required.isEmpty, required.isSubset(of: checkedIDs) else { return false }
+        return requiredNames.map { Set($0.keys) == required } ?? true
+    }
+
+    public var recordedIDs: Set<String> {
+        requiredNames.map { Set($0.keys) } ?? checkedIDs
+    }
+
+    public func recordedName(_ id: String) -> String? { requiredNames?[id] ?? names[id] }
 }
 
 public struct BelongingsBook: Codable, Hashable, Sendable {
@@ -78,6 +91,15 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         var seen = Set<String>()
         return sources.flatMap { links[$0] ?? [] }.filter { seen.insert($0).inserted }
     }
+    public func recentChecks(matching rawQuery: String = "", completedOnly: Bool = false) -> [BelongingsCheckSession] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return checks.values.filter { check in
+            (!completedOnly || check.completedAt != nil) &&
+                (query.isEmpty || check.context.title.localizedStandardContains(query) ||
+                 check.recordedIDs.contains { check.recordedName($0)?.localizedStandardContains(query) == true })
+        }.sorted { ($0.updatedAt, $0.context.id) > ($1.updatedAt, $1.context.id) }
+    }
+
     /// Draft-created items are installed only when the owning editor saves.
     public mutating func setSelection(_ selection: [BelongingItem], for source: String) throws {
         var seen = Set<String>(); var ids: [String] = []
@@ -99,22 +121,39 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
     }
     public mutating func setChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext, at: EpochMs) {
         var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
+        let itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var checkedAt = check.checkedAt ?? [:]
         var changed = false
         for id in ids {
-            guard let item = item(id) else { continue }
             guard check.checkedIDs.contains(id) != on else { continue }
-            if on { check.checkedIDs.insert(id) } else { check.checkedIDs.remove(id) }
-            check.names[id] = item.name
+            if on {
+                guard let item = itemsByID[id] else { continue }
+                check.checkedIDs.insert(id)
+                check.names[id] = item.name
+                checkedAt[id] = at
+            } else {
+                check.checkedIDs.remove(id)
+                checkedAt.removeValue(forKey: id)
+            }
             changed = true
         }
         guard changed else { return }
-        check.updatedAt = at; check.completedAt = nil
+        check.checkedAt = checkedAt
+        check.updatedAt = at; check.completedAt = nil; check.requiredNames = nil
         checks[context.id] = check
     }
     public mutating func complete(context: BelongingsCheckContext, requiredIDs: [String], at: EpochMs) throws {
+        guard !requiredIDs.isEmpty else { throw RepositoryError("確認する持ち物がありません") }
         var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
-        guard Set(requiredIDs).isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
-        if check.completedAt == nil { check.completedAt = at; check.updatedAt = at }
+        let required = Set(requiredIDs)
+        guard required.isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
+        if !check.isComplete(for: required) {
+            check.completedAt = at
+            check.updatedAt = at
+        }
+        if check.requiredNames == nil || Set(check.requiredNames?.keys.map { $0 } ?? []) != required {
+            check.requiredNames = Dictionary(uniqueKeysWithValues: required.map { ($0, check.names[$0] ?? item($0)?.name ?? "持ち物") })
+        }
         checks[context.id] = check
     }
     public static func legacyID(source: String, field: String, index: Int, oldID: String? = nil) -> String {
@@ -226,11 +265,13 @@ extension Repository {
         return book
     }
 
-    public func migrateBelongings(time: DomainTime = .current) throws {
+    @discardableResult
+    public func migrateBelongings(time: DomainTime = .current) throws -> Bool {
         let book = try belongingsSnapshot(time: time)
         if let existing = settings().raw[BelongingsBook.settingsKey], existing != .null,
-           try existing.decode(BelongingsBook.self) == book { return }
+           try existing.decode(BelongingsBook.self) == book { return false }
         try store.transaction { try putBelongings(book) }
+        return true
     }
 
     private func putBelongings(_ book: BelongingsBook) throws {
@@ -482,12 +523,18 @@ extension Repository {
         guard context.sourceKeys == nil else { return }
         var book = try belongingsSnapshot()
         guard book.activeDayContexts[dayKey] != context else { return }
+        if context.id.hasPrefix("day:"), let active = book.activeDayContexts[dayKey], !active.id.hasPrefix("day:") {
+            return
+        }
         book.activeDayContexts[dayKey] = context
         try store.transaction { try putBelongings(book) }
     }
-    public func setBelongingsChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext) throws {
+    public func setBelongingsChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext, expectedUpdatedAt: EpochMs? = nil) throws {
         let at = clock()
         var book = try belongingsSnapshot()
+        if let expectedUpdatedAt, book.checks[context.id]?.updatedAt != expectedUpdatedAt {
+            throw RepositoryError("その後に確認内容が変わりました。持ち物を開き直して確認してください")
+        }
         let wasComplete = book.checks[context.id]?.completedAt != nil
         book.setChecked(ids, on: on, context: context, at: at)
         try store.transaction {

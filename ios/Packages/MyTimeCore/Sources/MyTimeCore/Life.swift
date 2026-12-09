@@ -40,6 +40,8 @@ public struct CleanFrequency: Codable, Hashable, Sendable {
     /// 前回から次の目標日（1回の間隔）。月の単位で1回のときは暦の月で数える
     public func next(after last: EpochMs, time: DomainTime = .current) -> EpochMs {
         let day = time.startOfDay(last)
+        let every = min(3_650, max(1, every))
+        let times = max(1, times)
         switch unit {
         case .month where times == 1: return time.addMonths(day, every)
         case .month: return time.addDays(day, max(1, (every * 30) / times))
@@ -54,7 +56,14 @@ public struct CleaningItem: Codable, Hashable, Sendable, Identifiable {
     public var name: String
     public var frequency: CleanFrequency?
     public var lastDone: EpochMs?
-    public init(id: String = UUID().uuidString, name: String, frequency: CleanFrequency? = nil, lastDone: EpochMs? = nil) { self.id = id; self.name = name; self.frequency = frequency; self.lastDone = lastDone }
+    public var estimatedMinutes: Int?
+    public init(id: String = UUID().uuidString, name: String, frequency: CleanFrequency? = nil, lastDone: EpochMs? = nil,
+                estimatedMinutes: Int? = nil) {
+        self.id = id; self.name = name; self.frequency = frequency; self.lastDone = lastDone
+        self.estimatedMinutes = estimatedMinutes
+    }
+
+    public var planningMinutes: Int { max(1, min(180, estimatedMinutes ?? 5)) }
 
     public func nextDue(time: DomainTime = .current) -> EpochMs? {
         guard let f = frequency, let l = lastDone else { return nil }
@@ -64,8 +73,8 @@ public struct CleaningItem: Codable, Hashable, Sendable, Identifiable {
     /// 目標日を過ぎている日数（未記録で頻度があれば「まだ一度も」として nil）
     public func overdueDays(now: EpochMs, time: DomainTime = .current) -> Int? {
         guard let due = nextDue(time: time) else { return nil }
-        let d = Int((time.startOfDay(now) - due) / DAY)
-        return d > 0 ? d : 0
+        let d = time.calendar.dateComponents([.day], from: time.date(due), to: time.date(time.startOfDay(now))).day ?? 0
+        return max(0, d)
     }
 }
 
@@ -83,19 +92,28 @@ public struct CleaningSession: Codable, Hashable, Sendable, Identifiable {
     public var endedAt: EpochMs?
     /// 今回清掃する場所
     public var areaIds: [String]
+    /// nil preserves the all-items behavior of earlier saved sessions.
+    public var selectedItemIDs: Set<String>?
     /// 箇所ごとの状態（選んだ場所の箇所で、まだ選んでいないものは No として数える）
     public var results: [String: CleaningStatus]
     /// 箇所の名前（履歴を後から見るとき、箇所が改名・削除されても分かるように）
     public var names: [String: String]
     /// この清掃を始めた「清掃」のタスク（タスクから始めたときだけ。終えたらタスクも完了にする）
     public var taskID: String?
-    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:], names: [String: String] = [:], taskID: String? = nil) {
+    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:],
+                names: [String: String] = [:], taskID: String? = nil, selectedItemIDs: Set<String>? = nil) {
         self.id = id; self.startedAt = startedAt; self.areaIds = areaIds; self.results = results; self.names = names; self.taskID = taskID
+        self.selectedItemIDs = selectedItemIDs
+    }
+
+    public func items(in area: CleaningArea) -> [CleaningItem] {
+        guard areaIds.contains(area.id) else { return [] }
+        return area.items.filter { selectedItemIDs?.contains($0.id) ?? true }
     }
 
     /// 選んだ場所の箇所の状態（未選択は No）
     public func statuses(in areas: [CleaningArea]) -> [(item: CleaningItem, status: CleaningStatus)] {
-        areas.filter { areaIds.contains($0.id) }.flatMap { $0.items }.map { ($0, results[$0.id] ?? .no) }
+        areas.flatMap { items(in: $0) }.map { ($0, results[$0.id] ?? .no) }
     }
 
     /// 完了率：Yes ÷（Yes + No）。対象外は分母に入れない。対象が無ければ nil
@@ -131,12 +149,20 @@ public struct CleaningBook: Codable, Hashable, Sendable {
         guard var s = active else { return nil }
         let endedAt = max(s.startedAt, now)
         s.endedAt = endedAt
+        let ids = Set(s.statuses(in: areas).map(\.item.id))
+        if s.selectedItemIDs != nil {
+            s.results = s.results.filter { ids.contains($0.key) }
+            s.names = s.names.filter { ids.contains($0.key) }
+        }
         for ai in areas.indices where s.areaIds.contains(areas[ai].id) {
             for ii in areas[ai].items.indices {
                 let item = areas[ai].items[ii]
+                guard ids.contains(item.id) else { continue }
                 s.names[item.id] = "\(areas[ai].name)・\(item.name)"
                 if s.results[item.id] == nil { s.results[item.id] = .no }
-                if s.results[item.id] == .yes { areas[ai].items[ii].lastDone = endedAt }
+                if s.results[item.id] == .yes {
+                    areas[ai].items[ii].lastDone = max(item.lastDone ?? endedAt, endedAt)
+                }
             }
         }
         history.removeAll { $0.id == s.id }
@@ -148,12 +174,20 @@ public struct CleaningBook: Codable, Hashable, Sendable {
 
     /// 箇所の履歴（新しい順の、清掃した日）
     public func doneDates(itemId: String) -> [EpochMs] {
-        history.compactMap { s in s.results[itemId] == .yes ? s.endedAt : nil }
+        history.compactMap { s in s.results[itemId] == .yes ? s.endedAt : nil }.sorted(by: >)
     }
 
     /// 場所ごとの達成率：頻度のある箇所のうち、目標日を過ぎていない割合
     public func areaAchievement(_ area: CleaningArea, now: EpochMs, time: DomainTime = .current) -> Double? {
-        let targets = area.items.filter { $0.frequency != nil }
+        achievement(for: area.items, now: now, time: time)
+    }
+
+    public func overallAchievement(now: EpochMs, time: DomainTime = .current) -> Double? {
+        achievement(for: areas.flatMap(\.items), now: now, time: time)
+    }
+
+    private func achievement(for items: [CleaningItem], now: EpochMs, time: DomainTime) -> Double? {
+        let targets = items.filter { $0.frequency != nil }
         guard !targets.isEmpty else { return nil }
         let ok = targets.filter { i in (i.overdueDays(now: now, time: time) ?? 1) == 0 && i.lastDone != nil }.count
         return Double(ok) / Double(targets.count)
@@ -195,12 +229,13 @@ public struct MorningAlarm: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// now より後の次の鳴る時刻
-    public func next(after now: EpochMs, time: DomainTime = .current) -> EpochMs? {
-        guard enabled else { return nil }
+    public func next(after now: EpochMs, suppressingDay: EpochMs? = nil, time: DomainTime = .current) -> EpochMs? {
+        guard enabled, (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
         var day = time.startOfDay(now)
         for _ in 0..<8 {
             let at = time.at(day: day, hour: hour, minute: minute)
-            if at > now && (weekdays.isEmpty || weekdays.contains(time.weekday(day))) { return at }
+            if at > now && suppressingDay.map({ !time.isSameDay($0, day) }) != false &&
+                (weekdays.isEmpty || weekdays.contains(time.weekday(day))) { return at }
             day = time.addDays(day, 1)
         }
         return nil
@@ -257,8 +292,13 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var current: MorningStep? { steps.indices.contains(index) ? steps[index] : nil }
-    public var next: MorningStep? { steps.indices.contains(index + 1) ? steps[index + 1] : nil }
-    public var doneCount: Int { min(index, steps.count) }
+    public var next: MorningStep? {
+        guard steps.indices.contains(index), index < steps.count - 1 else { return nil }
+        return steps[index + 1]
+    }
+    public var doneCount: Int { max(0, min(index, steps.count)) }
+    public var skippedCount: Int { records.filter(\.skipped).count }
+    public var measuredCount: Int { records.filter { !$0.skipped }.count }
     public var isPaused: Bool { pausedAt != nil }
     /// 放置された実績を勝手に完了させない。再開・終了は本人が確定する。
     public func needsReview(now: EpochMs, after hours: Int = 6) -> Bool {
@@ -267,10 +307,11 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
 
     /// 準備の経過（一時停止を除く）
     public func elapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? cancelledAt ?? pausedAt ?? now) - startedAt - pausedTotal) }
-    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? pausedAt ?? now) - stepStartedAt - stepPaused) }
+    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? cancelledAt ?? pausedAt ?? now) - stepStartedAt - stepPaused) }
 
     public mutating func complete(now: EpochMs, skipped: Bool = false) {
-        guard let s = current, finishedAt == nil else { return }
+        guard let s = current, finishedAt == nil, cancelledAt == nil else { return }
+        let now = max(now, startedAt, stepStartedAt, pausedAt ?? startedAt)
         if isPaused { resume(now: now) }
         records.removeAll { $0.stepId == s.id }
         records.append(MorningStepRecord(stepId: s.id, name: s.name, ms: skipped ? 0 : stepElapsed(now: now), skipped: skipped))
@@ -281,7 +322,8 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     public mutating func back(now: EpochMs) {
-        guard index > 0 else { return }
+        guard index > 0, index <= steps.count, cancelledAt == nil else { return }
+        let now = max(now, stepStartedAt, pausedAt ?? stepStartedAt)
         if isPaused { resume(now: now) }
         if finishedAt != nil { finishedAt = nil }
         index -= 1
@@ -291,7 +333,9 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
         stepPaused = 0
     }
 
-    public mutating func pause(now: EpochMs) { if pausedAt == nil && finishedAt == nil { pausedAt = now } }
+    public mutating func pause(now: EpochMs) {
+        if pausedAt == nil && finishedAt == nil && cancelledAt == nil { pausedAt = max(now, stepStartedAt) }
+    }
     public mutating func resume(now: EpochMs) {
         guard let p = pausedAt else { return }
         pausedTotal += max(0, now - p)
@@ -323,6 +367,17 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
 
     public var enabledSteps: [MorningStep] { steps.filter(\.enabled) }
 
+    public func stepsForRun(selectedIDs: Set<String>?) throws -> [MorningStep] {
+        let enabled = enabledSteps
+        guard let selectedIDs else { return enabled }
+        let selection = enabled.filter { selectedIDs.contains($0.id) }
+        guard !selection.isEmpty else { throw RepositoryError("今朝行う工程を1つ以上選んでください") }
+        guard Set(selection.map(\.id)) == selectedIDs, selection.count == selectedIDs.count else {
+            throw RepositoryError("工程の設定が変わりました。選び直してください")
+        }
+        return selection
+    }
+
     /// 工程の並べ替え（from の工程を to の位置へ）
     public mutating func moveStep(from: Int, to: Int) {
         guard steps.indices.contains(from) else { return }
@@ -340,17 +395,18 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
 
     /// 工程ごとの平均（実測のみ。スキップした回は数えない）。記録が無ければ nil
     public func average(stepId: String) -> (ms: EpochMs, count: Int)? {
-        let xs = history.flatMap(\.records).filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 }.map(\.ms)
+        let xs = history.filter { $0.cancelledAt == nil }.flatMap(\.records)
+            .filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 && $0.ms <= DAY }.map(\.ms)
         guard !xs.isEmpty else { return nil }
         return (xs.reduce(0, +) / EpochMs(xs.count), xs.count)
     }
 
     /// 準備にかかる見込み：実測の平均があればそれ、無ければ自分で決めた目安。どちらも無い工程は「未確認」として数を返す
-    public func estimate() -> (minutes: Int, measured: Int, planned: Int, unknown: Int) {
+    public func estimate(steps selected: [MorningStep]? = nil) -> (minutes: Int, measured: Int, planned: Int, unknown: Int) {
         var total: EpochMs = 0, measured = 0, planned = 0, unknown = 0
-        for s in enabledSteps {
-            if let a = average(stepId: s.id) { total += a.ms; measured += 1 }
-            else if let p = s.plannedMinutes { total += EpochMs(p) * MINUTE; planned += 1 }
+        for s in selected ?? enabledSteps {
+            if let a = average(stepId: s.id) { total = min(DAY, total + a.ms); measured += 1 }
+            else if let p = s.plannedMinutes, p > 0 { total = min(DAY, total + EpochMs(min(1_440, p)) * MINUTE); planned += 1 }
             else { unknown += 1 }
         }
         // 短い実測（合計30秒未満など）を丸めて 0分＝「工程なし」にしない。実測がある限り1分以上として扱う
@@ -372,6 +428,21 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
         if history.count > 60 { history.removeLast(history.count - 60) }
         active = nil
     }
+
+    public func comparableMedian(for run: MorningRun) -> EpochMs? {
+        let ids = run.steps.map(\.id)
+        guard !ids.isEmpty, run.skippedCount == 0, run.measuredCount == ids.count, run.cancelledAt == nil else { return nil }
+        let before = history.compactMap { sample -> EpochMs? in
+            guard sample.id != run.id, sample.startedAt < run.startedAt, sample.steps.map(\.id) == ids,
+                  sample.cancelledAt == nil, let end = sample.finishedAt, sample.skippedCount == 0,
+                  sample.measuredCount == ids.count else { return nil }
+            let elapsed = sample.elapsed(now: end)
+            return elapsed > 0 && elapsed <= DAY ? elapsed : nil
+        }.sorted()
+        guard before.count >= 2 else { return nil }
+        let low = before[(before.count - 1) / 2], high = before[before.count / 2]
+        return low + (high - low) / 2
+    }
 }
 
 /// 出発の目安。移動時間が分からないときは出発時刻を決めない（根拠のない時刻を出さない）
@@ -390,8 +461,9 @@ public struct DeparturePlan: Equatable, Sendable {
         guard let travel = travelMinutes, travel >= 0 else {
             return DeparturePlan(eventStart: eventStart, leaveAt: nil, prepStartAt: nil, prepMinutes: est.minutes, travelUnknown: true, unknownSteps: est.unknown)
         }
-        let leave = eventStart - EpochMs(travel) * MINUTE
-        let prep = leave - EpochMs(est.minutes + max(0, routine.bufferMinutes) + MorningAuto.belongingsMinutes) * MINUTE
+        let leave = MorningAuto.scheduleTimes(anchor: eventStart, travel: travel, prep: 0, buffer: 0)?.leave
+        let prep = MorningAuto.scheduleTimes(anchor: eventStart, travel: travel, prep: est.minutes,
+                                             buffer: max(0, routine.bufferMinutes))?.start
         return DeparturePlan(eventStart: eventStart, leaveAt: leave, prepStartAt: prep, prepMinutes: est.minutes, travelUnknown: false, unknownSteps: est.unknown)
     }
 }

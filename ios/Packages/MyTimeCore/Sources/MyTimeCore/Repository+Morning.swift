@@ -18,7 +18,8 @@ public extension Repository {
 
     /// 準備とタスクを同じトランザクションで開始する。再タップは同じ run を返す。
     @discardableResult
-    func beginMorning(taskID: String? = nil, at suppliedAt: EpochMs? = nil, time: DomainTime = .current) throws -> MorningRun {
+    func beginMorning(taskID: String? = nil, stepIDs: Set<String>? = nil, at suppliedAt: EpochMs? = nil,
+                      time: DomainTime = .current) throws -> MorningRun {
         let at = suppliedAt ?? clock()
         var result: MorningRun!
         try store.transaction {
@@ -29,10 +30,13 @@ public extension Repository {
                 try writeMorningRoutine(routine)
             }
             if var active = routine.active, active.finishedAt == nil {
+                if let stepIDs, stepIDs != Set(active.steps.map(\.id)) {
+                    throw RepositoryError("進行中の準備を終えてから、別の工程を選んでください")
+                }
                 if let taskID, let linked = active.taskID, taskID != linked {
                     throw RepositoryError("別の朝の準備が進行中です。現在の準備を開いてください")
                 }
-                let requested = taskID.flatMap { task($0) }
+                let requested = try taskID.map { try startableMorningTask($0) }
                 _ = try linkMorningTask(to: &active, requested: requested, at: at)
                 routine.active = active
                 try writeMorningRoutine(routine)
@@ -41,20 +45,18 @@ public extension Repository {
             }
             let selected: MTTask?
             if let taskID {
-                guard let task = task(taskID), task.specType == .morning, !task.isDone else {
-                    throw RepositoryError("開始できる朝のタスクが見つかりません")
-                }
-                selected = task
+                selected = try startableMorningTask(taskID)
             } else {
                 selected = tasks().filter {
-                    $0.specType == .morning && !$0.isDone && !$0.isArchived &&
+                    $0.specType == .morning && !$0.isDone && !$0.isArchived && !$0.isCancelled &&
                     ($0.actualStart.map { time.isSameDay($0, at) } ?? $0.plannedStart.map { time.isSameDay($0, at) } ?? false)
                 }.sorted {
                     func rank(_ task: MTTask) -> Int { task.status == .running ? 0 : task.status == .paused ? 1 : 2 }
                     return (rank($0), $0.plannedStart ?? at, $0.id) < (rank($1), $1.plannedStart ?? at, $1.id)
                 }.first
             }
-            var run = MorningRun(id: newId(), startedAt: selected?.actualStart ?? at, steps: routine.enabledSteps, taskID: selected?.id)
+            let steps = try routine.stepsForRun(selectedIDs: stepIDs)
+            var run = MorningRun(id: newId(), startedAt: min(selected?.actualStart ?? at, at), steps: steps, taskID: selected?.id)
             // 以前から実行中のタスクを開いた場合も、未記録の工程時間は作らない。
             run.stepStartedAt = at
             _ = try linkMorningTask(to: &run, requested: selected, at: at)
@@ -77,7 +79,7 @@ public extension Repository {
             let linked = try linkMorningTask(to: &run, at: at)
             let wasPaused = run.isPaused
             run.complete(now: at, skipped: skipped)
-            if run.finishedAt != nil { try finishMorning(&run, in: &routine, at: at) }
+            if let completedAt = run.finishedAt { try finishMorning(&run, in: &routine, at: completedAt) }
             else {
                 if wasPaused, linked.status == .paused { _ = try writeMorningTransition(linked, .resume, at: at, runID: run.id) }
                 routine.active = run; try writeMorningRoutine(routine)
@@ -129,10 +131,10 @@ public extension Repository {
             }
             guard var run = routine.active, run.id == runID else { return }
             _ = try linkMorningTask(to: &run, at: at, resume: false)
-            let completedAt = run.finishedAt ?? at
             if run.finishedAt == nil {
                 while run.current != nil { run.complete(now: at, skipped: true) }
             }
+            let completedAt = run.finishedAt ?? max(at, run.startedAt, run.stepStartedAt, run.pausedAt ?? run.startedAt)
             run.finishedAt = completedAt
             try finishMorning(&run, in: &routine, at: completedAt)
             result = run
@@ -272,6 +274,13 @@ public extension Repository {
 }
 
 private extension Repository {
+    func startableMorningTask(_ id: String) throws -> MTTask {
+        guard let task = task(id), task.specType == .morning, !task.isDone, !task.isCancelled, !task.isArchived else {
+            throw RepositoryError("開始できる朝のタスクが見つかりません")
+        }
+        return task
+    }
+
     func loadMorningRoutine() throws -> MorningRoutine {
         guard let json = settings().raw["iosMorning"], json != .null else { return .template() }
         do { return try json.decode(MorningRoutine.self) }
@@ -298,7 +307,7 @@ private extension Repository {
     func linkMorningTask(to run: inout MorningRun, requested: MTTask? = nil, at: EpochMs, resume: Bool = true) throws -> MTTask {
         var linked = run.taskID.flatMap { task($0) } ?? requested
         if linked == nil {
-            let matches = tasks().filter { $0.specType == .morning && !$0.isDone && $0.actualStart == run.startedAt }
+            let matches = tasks().filter { $0.specType == .morning && !$0.isDone && !$0.isCancelled && !$0.isArchived && $0.actualStart == run.startedAt }
             if matches.count == 1 { linked = matches.first }
         }
         if linked == nil {
@@ -306,14 +315,14 @@ private extension Repository {
             task.icon = "sun"
             task.extra = .object(["spec": .object(["type": "morning".json, "details": .object([:])])])
             task.plannedStart = run.startedAt
-            let estimate = try loadMorningRoutine().forecast(now: run.startedAt)
-            if estimate.unknownSteps == 0, estimate.remainingMs > 0 { task.plannedEnd = run.startedAt + estimate.remainingMs }
+            let estimate = try loadMorningRoutine().forecast(run: run, now: run.startedAt)
+            if let end = estimate.estimatedFinishAt, estimate.remainingMs > 0 { task.plannedEnd = end }
             store.put(.task, id: task.id, json: task.json)
             record(.task, task.id, op: "put", action: "create", detail: ["morningRunID": run.id.json])
             linked = task
         }
         guard var task = linked, task.specType == .morning else { throw RepositoryError("朝のタスクとの関連を確認してください") }
-        guard !task.isDone else { throw RepositoryError("この朝のタスクは完了しています") }
+        guard !task.isDone, !task.isCancelled, !task.isArchived else { throw RepositoryError("この朝のタスクは終了しています") }
         run.taskID = task.id
         if task.status == .notStarted { task = try writeMorningTransition(task, .start, at: run.startedAt, runID: run.id) }
         if run.isPaused {

@@ -49,9 +49,11 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
     }
     /// An explicitly labelled example, not an inference about the user's home.
     public static func sample(for areas: [CleaningArea]) -> Self {
-        let height = Double(max(2, (areas.count + 1) / 2) * 6)
-        let rooms = areas.enumerated().map { i, area in
-            CleaningRoomPlacement(areaID: area.id, rect: .init(x: i % 2 == 0 ? 0 : 8, y: Double(i / 2) * 6, width: 6, height: 6), door: i % 2 == 0 ? .trailing : .leading)
+        let rowHeight: Double = areas.count > 26 ? 4 : 6
+        let rows = min(Int(80 / rowHeight), max(2, (areas.count + 1) / 2))
+        let height = Double(rows) * rowHeight
+        let rooms = areas.prefix(rows * 2).enumerated().map { i, area in
+            CleaningRoomPlacement(areaID: area.id, rect: .init(x: i % 2 == 0 ? 0 : 8, y: Double(i / 2) * rowHeight, width: 6, height: rowHeight), door: i % 2 == 0 ? .trailing : .leading)
         }
         return .init(width: 14, height: height, corridor: .init(x: 6, y: 0, width: 2, height: height), rooms: rooms, isSample: true)
     }
@@ -78,6 +80,7 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         return result
     }
     private func freePlacement(areaID: String) -> CleaningRoomPlacement? {
+        guard hasValidBounds else { return nil }
         var candidates: [CleaningRoomPlacement] = []
         let h = min(4, corridor.height), w = min(4, corridor.width)
         for y in stride(from: corridor.y, through: max(corridor.y, corridor.maxY - h), by: 1) {
@@ -96,7 +99,7 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         }
     }
     public func validationMessage(areas: [CleaningArea]) -> String? {
-        guard width.isFinite, height.isFinite, width >= 4, height >= 4, width <= 40, height <= 80 else { return "間取りの大きさを確認してください" }
+        guard hasValidDimensions else { return "間取りの大きさを確認してください" }
         guard corridor.fits(width: width, height: height) else { return "廊下が間取りの範囲からはみ出しています" }
         let ids = Set(areas.map(\.id))
         guard Set(rooms.map(\.areaID)) == ids, rooms.count == ids.count else { return "各部屋を1か所ずつ配置してください" }
@@ -109,6 +112,16 @@ public struct CleaningLayout: Codable, Hashable, Sendable {
         }
         return nil
     }
+
+    private var hasValidDimensions: Bool {
+        width.isFinite && height.isFinite && (4...40).contains(width) && (4...80).contains(height)
+    }
+
+    var hasValidBounds: Bool { hasValidDimensions && corridor.fits(width: width, height: height) }
+
+    var canDraw: Bool {
+        hasValidBounds && rooms.allSatisfy { $0.rect.fits(width: width, height: height) }
+    }
 }
 
 public enum CleaningAreaState: String, Sendable {
@@ -119,7 +132,10 @@ public enum CleaningAreaState: String, Sendable {
 }
 
 extension CleaningBook {
-    public var effectiveLayout: CleaningLayout { (layout ?? .sample(for: areas)).reconciled(with: areas) }
+    public var effectiveLayout: CleaningLayout {
+        let drawable = layout.flatMap { $0.canDraw ? $0 : nil }
+        return (drawable ?? .sample(for: areas)).reconciled(with: areas)
+    }
     /// Apply an editor draft to current data. New cleaning records made while the editor
     /// was open are retained unless the user explicitly cleared the displayed date.
     public mutating func updateAreas(_ edited: [CleaningArea], basedOn original: [CleaningArea]) throws {
@@ -129,7 +145,7 @@ extension CleaningBook {
         if let active {
             let keptAreas = Set(edited.map(\.id)), keptItems = Set(itemIDs)
             let activeAreas = areas.filter { active.areaIds.contains($0.id) }
-            guard activeAreas.allSatisfy({ keptAreas.contains($0.id) && $0.items.allSatisfy { keptItems.contains($0.id) } }) else {
+            guard activeAreas.allSatisfy({ keptAreas.contains($0.id) && active.items(in: $0).allSatisfy { keptItems.contains($0.id) } }) else {
                 throw RepositoryError("清掃中の場所や箇所は、記録を終えてから削除できます")
             }
         }
@@ -150,7 +166,7 @@ extension CleaningBook {
     public func areaState(_ area: CleaningArea, now: EpochMs, time: DomainTime = .current) -> CleaningAreaState {
         guard !area.items.isEmpty else { return .unrecorded }
         if let active, active.areaIds.contains(area.id) {
-            let statuses = area.items.map { active.results[$0.id] ?? .no }
+            let statuses = active.items(in: area).map { active.results[$0.id] ?? .no }
             let completion = CleaningSession.completion(statuses)
             return completion.done > 0 && completion.done < completion.total ? .partial : .inProgress
         }
@@ -168,21 +184,42 @@ extension CleaningBook {
             return area.items.contains { $0.lastDone == nil || ($0.nextDue(time: time).map { $0 <= time.startOfDay(now) } ?? false) }
         }
     }
+    /// Home's quick action joins an active session when the item is in scope.
+    /// Otherwise it records a one-item completed session and leaves active work intact.
+    public mutating func markCleaned(areaID: String, itemID: String, at now: EpochMs) throws {
+        guard let area = areas.first(where: { $0.id == areaID && $0.items.contains { $0.id == itemID } }) else {
+            throw RepositoryError("清掃箇所が見つかりません")
+        }
+        if let active, active.items(in: area).contains(where: { $0.id == itemID }) {
+            self.active?.results[itemID] = .yes
+            return
+        }
+        let ongoing = active
+        active = CleaningSession(startedAt: now, areaIds: [areaID], results: [itemID: .yes], selectedItemIDs: [itemID])
+        _ = finish(at: now)
+        active = ongoing
+    }
+
     /// Commit one room without completing other rooms in the active session.
     @discardableResult
     public mutating func finishArea(_ areaID: String, at now: EpochMs) -> CleaningSession? {
         guard var session = active, session.areaIds.contains(areaID), let area = areas.first(where: { $0.id == areaID }) else { return nil }
-        let ids = Set(area.items.map(\.id))
+        let ids = Set(session.items(in: area).map(\.id))
+        guard !ids.isEmpty else { return nil }
         let baseID = "\(session.id)/\(areaID)"
         var recordID = baseID, sequence = 1
         while history.contains(where: { $0.id == recordID }) { sequence += 1; recordID = "\(baseID)/\(sequence)" }
-        let roomSession = CleaningSession(id: recordID, startedAt: session.startedAt, areaIds: [areaID], results: session.results.filter { ids.contains($0.key) }, names: session.names.filter { ids.contains($0.key) })
+        let roomSession = CleaningSession(id: recordID, startedAt: session.startedAt, areaIds: [areaID],
+                                          results: session.results.filter { ids.contains($0.key) },
+                                          names: session.names.filter { ids.contains($0.key) }, selectedItemIDs: session.selectedItemIDs.map { _ in ids })
         var part = CleaningBook(areas: areas, history: history, active: roomSession, layout: layout)
         guard let saved = part.finish(at: max(session.startedAt, now)) else { return nil }
         areas = part.areas; history = part.history
         session.areaIds.removeAll { $0 == areaID }
-        session.results = session.results.filter { !ids.contains($0.key) }
-        session.names = session.names.filter { !ids.contains($0.key) }
+        session.selectedItemIDs?.subtract(ids)
+        let remaining = Set(session.statuses(in: areas).map(\.item.id))
+        session.results = session.results.filter { remaining.contains($0.key) }
+        session.names = session.names.filter { remaining.contains($0.key) }
         active = session.areaIds.isEmpty ? nil : session
         return saved
     }

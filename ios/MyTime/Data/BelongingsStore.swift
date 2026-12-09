@@ -6,6 +6,14 @@ struct BelongingDisplayItem: Identifiable {
     var name: String
     var done: Bool
     var sources: [String]
+    var category: String? = nil
+    var checkedAt: EpochMs? = nil
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || name.localizedStandardContains(query) ||
+            category?.localizedStandardContains(query) == true ||
+            sources.contains { $0.localizedStandardContains(query) }
+    }
 }
 
 extension AppModel {
@@ -14,18 +22,46 @@ extension AppModel {
     }
 
     @discardableResult
-    func ensureBelongingsCatalog() -> Bool { perform { try repo.migrateBelongings(time: time) } }
+    func ensureBelongingsCatalog() -> Bool {
+        do {
+            if try repo.migrateBelongings(time: time) { reload() }
+            return true
+        } catch {
+            errorMessage = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            if !(error is RepositoryError) { Diagnostics.failure("save", error, context: "持ち物の移行") }
+            return false
+        }
+    }
 
     func belongingsSelection(source: String) -> [BelongingItem] { belongingsBook.selection(for: source) }
 
-    func belongingsContext(for date: EpochMs) -> BelongingsCheckContext {
+    func belongingsContext(for date: EpochMs, resuming: Bool = true) -> BelongingsCheckContext {
         let day = dayKey(date)
-        return belongingsBook.activeDayContexts[day] ?? .day(day, at: time.startOfDay(date))
+        let dayContext = BelongingsCheckContext.day(day, at: time.startOfDay(date))
+        guard resuming else { return dayContext }
+        return belongingsBook.activeDayContexts[day] ?? dayContext
+    }
+
+    func eventPackingContexts(on day: EpochMs) -> [(context: BelongingsCheckContext, required: Int, checked: Int)] {
+        let start = time.startOfDay(day)
+        let book = belongingsBook
+        return myEvents(from: start, to: time.addDays(start, 1))
+            .filter { !$0.isStruck && !$0.event.isArchived }
+            .compactMap { occurrence -> (context: BelongingsCheckContext, required: Int, checked: Int)? in
+                let key = occurrence.originalStart.map(String.init) ?? "one"
+                let items = eventBelongings(occurrence.event, key: key)
+                guard !items.isEmpty else { return nil }
+                let at = max(start, occurrence.start)
+                let context = BelongingsCheckContext.event(masterID: occurrence.masterId, key: key, at: at, title: occurrence.title)
+                let checks = book.checks[context.id]?.checkedIDs ?? []
+                return (context, items.count, items.filter { checks.contains($0.id) }.count)
+            }.sorted { ($0.context.at, $0.context.id) < ($1.context.at, $1.context.id) }
     }
 
     /// Includes workplace defaults without copying them into the shift's own additions.
     func belongingsSources(for context: BelongingsCheckContext) -> [(key: String, title: String)] {
-        var sources: [(key: String, title: String)] = everydayBring.enabled ? [("everyday", "いつもの持ち物")] : []
+        var sources: [(key: String, title: String)] = everydayBring.enabled && context.sourceKeys == nil
+            ? [("everyday", "いつもの持ち物")] : []
         let d0 = time.startOfDay(context.at)
         var d1 = time.addDays(d0, 1)
         // Preparation for a shortly-after-midnight target may finish the previous day.
@@ -41,7 +77,8 @@ extension AppModel {
         let occurrences = context.sourceKeys == nil
             ? myEvents(from: d0, to: d1)
             : expandAll(events, from: d0, to: d1, time: time)
-        for occurrence in occurrences where !occurrence.isStruck && (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
+        for occurrence in occurrences where !occurrence.isStruck && !occurrence.event.isArchived &&
+            (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
             if let key = context.occurrenceKey, key != (occurrence.originalStart.map(String.init) ?? "one") { continue }
             if context.sourceKeys == nil && occurrence.end <= context.at { continue }
             let source = book.eventSource(masterID: occurrence.masterId, key: occurrence.originalStart.map(String.init))
@@ -51,7 +88,8 @@ extension AppModel {
                 sources.append(("workplace:\(employer.id)", "\(employer.name)の持ち物"))
             }
         }
-        for task in tasks where !task.isCancelled && (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
+        for task in tasks where !task.isArchived && !task.isCancelled &&
+            (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
             let key = "task:\(task.id)"
             if let wanted = context.sourceKeys { guard wanted.contains(key) else { continue } }
             else {
@@ -69,7 +107,7 @@ extension AppModel {
     func belongingsItems(for context: BelongingsCheckContext) -> [BelongingDisplayItem] {
         let book = belongingsBook, sources = belongingsSources(for: context)
         let ids = book.combinedIDs(sources: sources.map(\.key))
-        let checked = book.checks[context.id]?.checkedIDs ?? []
+        let check = book.checks[context.id]
         var titlesByID: [String: [String]] = [:]
         for source in sources {
             for id in book.links[source.key] ?? [] where !titlesByID[id, default: []].contains(source.title) {
@@ -79,7 +117,9 @@ extension AppModel {
         let candidates = Dictionary(book.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return ids.compactMap { id in
             guard let item = candidates[id] else { return nil }
-            return BelongingDisplayItem(id: id, name: item.name, done: checked.contains(id), sources: titlesByID[id, default: []])
+            return BelongingDisplayItem(id: id, name: item.name, done: check?.checkedIDs.contains(id) == true,
+                                        sources: titlesByID[id, default: []], category: item.category,
+                                        checkedAt: check?.checkedAt?[id])
         }
     }
 
@@ -91,13 +131,25 @@ extension AppModel {
     }
 
     @discardableResult
-    func checkBelongings(_ ids: [String], on: Bool, context: BelongingsCheckContext) -> Bool {
-        perform {
+    func checkBelongings(_ ids: [String], on: Bool, context: BelongingsCheckContext, expectedUpdatedAt: EpochMs? = nil,
+                         autoComplete: Bool = false) -> Bool {
+        let items = belongingsItems(for: context)
+        let required = items.map(\.id)
+        let allowed = Set(required)
+        guard !ids.isEmpty, Set(ids).isSubset(of: allowed) else { return false }
+        let finishes = on && autoComplete && allowed.isSubset(of: Set(items.filter(\.done).map(\.id)).union(ids))
+        return perform {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
-                try repo.setBelongingsChecked(ids, on: on, context: context)
+                try repo.setBelongingsChecked(ids, on: on, context: context, expectedUpdatedAt: expectedUpdatedAt)
+                if finishes { try repo.completeBelongings(context: context, requiredIDs: required) }
             }
         }
+    }
+
+    @discardableResult
+    func startBelongingsOuting(_ context: BelongingsCheckContext) -> Bool {
+        perform { try repo.activateBelongingsContext(context, dayKey: dayKey(context.at)) }
     }
 
     @discardableResult
@@ -116,6 +168,7 @@ extension AppModel {
     @discardableResult
     func completeBelongings(_ context: BelongingsCheckContext) -> Bool {
         let ids = belongingsItems(for: context).map(\.id)
+        guard !ids.isEmpty else { return false }
         return perform {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))

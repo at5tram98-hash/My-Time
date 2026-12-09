@@ -7,6 +7,7 @@ struct MorningHomeView: View {
     @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @State private var running = false
+    @State private var choosingSteps = false
     @State private var editingAlarm: MorningAlarm?
     @State private var addingStep = false
     @State private var newStepName = ""
@@ -63,6 +64,18 @@ struct MorningHomeView: View {
             }
 
             if !alarmsOnly && (beta || showDeparture) { departureSection(r) }
+            if !alarmsOnly {
+                Section {
+                    if r.active == nil {
+                        Button("今朝だけ工程を選ぶ", systemImage: "checklist") { choosingSteps = true }
+                            .disabled(r.enabledSteps.isEmpty)
+                            .accessibilityIdentifier("morning.chooseSteps")
+                    }
+                    NavigationLink { MorningWeekView() } label: {
+                        Label("今後の朝を確認", systemImage: "calendar")
+                    }
+                }
+            }
 
             // 起床アラーム：朝の画面では1行（押すと詳細）。詳細の画面とベータでは中身をそのまま
             if !beta && !alarmsOnly && showAlarms {
@@ -88,6 +101,11 @@ struct MorningHomeView: View {
                         Label("曜日・予告時刻の設定", systemImage: "alarm")
                     }
                     .accessibilityIdentifier("beta.morning.wake")
+                } else {
+                    NavigationLink { MorningWakeOptionsView() } label: {
+                        Label("自動アラームの曜日と予告", systemImage: "calendar.badge.clock")
+                    }
+                    .accessibilityIdentifier("morning.wake.options")
                 }
                 if autoWake && !beta {
                     // 自動の計算（補正の前）を日ごとに。押すと「この回だけ」時刻を変える・オフにできる
@@ -144,10 +162,12 @@ struct MorningHomeView: View {
                         editingAlarm = MorningAlarm(hour: (m / 60) % 24, minute: m % 60, label: "第\(r.alarms.count + 1)アラーム")
                     }
                 }
-                if !r.alarms.isEmpty {
+                if !r.alarms.isEmpty || autoWake {
                     Button { Task { await AlarmService.markAwake(model: model); awake += 1 } } label: {
-                        Label("起床完了（今日の残りのアラームを止める）", systemImage: "sun.max.fill")
+                        let stopped = model.wakeRule.awakeAt.map { model.time.isSameDay($0, model.now) } == true
+                        Label(stopped ? "起床完了済み" : "起床完了（今日の残りのアラームを止める）", systemImage: "sun.max.fill")
                     }
+                    .disabled(model.wakeRule.awakeAt.map { model.time.isSameDay($0, model.now) } == true)
                 }
             } header: {
                 Text("起床アラーム（最大3つ）")
@@ -207,20 +227,24 @@ struct MorningHomeView: View {
                     let maxMs = max(1, recent.map { $0.elapsed(now: $0.finishedAt ?? $0.cancelledAt ?? $0.startedAt) }.max() ?? 1)
                     ForEach(recent) { run in
                         let ms = run.elapsed(now: run.finishedAt ?? run.cancelledAt ?? run.startedAt)
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(model.time.dayLabel(run.startedAt))
-                                if run.cancelledAt != nil { Text("中断").foregroundStyle(.orange) }
-                            }.font(.caption).foregroundStyle(.secondary).frame(width: 92, alignment: .leading)
-                            GeometryReader { g in
-                                Capsule().fill(Color.orange.gradient.opacity(run.cancelledAt != nil ? 0.4 : 1)).frame(width: max(6, g.size.width * CGFloat(ms) / CGFloat(maxMs)))
-                                    // はじめて見たとき、左から順にのびる
-                                    .appearIn(delay: 0.04 * Double(recent.firstIndex(where: { $0.id == run.id }) ?? 0), rise: 0)
+                        NavigationLink {
+                            MorningRecordView(run: run)
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(model.time.dayLabel(run.startedAt))
+                                    if run.cancelledAt != nil { Text("中断").foregroundStyle(.orange) }
+                                    else if run.skippedCount > 0 { Text("\(run.skippedCount)工程スキップ").foregroundStyle(.secondary) }
+                                }.font(.caption).foregroundStyle(.secondary)
+                                GeometryReader { g in
+                                    Capsule().fill(Color.orange.gradient.opacity(run.cancelledAt != nil ? 0.4 : 1))
+                                        .frame(width: min(g.size.width, max(6, g.size.width * CGFloat(ms) / CGFloat(maxMs))))
+                                }
+                                .frame(height: 8)
+                                Text(formatSeconds(ms)).font(.caption.weight(.semibold)).monospacedDigit()
                             }
-                            .frame(height: 8)
-                            Text(formatSeconds(ms)).font(.caption.weight(.semibold)).monospacedDigit().frame(width: 64, alignment: .trailing)
+                            .accessibilityElement(children: .combine)
                         }
-                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -288,6 +312,7 @@ struct MorningHomeView: View {
         .onChange(of: bringAlarmLead) { _, _ in model.scheduleNotifications() }
         .refreshable { await model.refreshAll() }
         .navigationDestination(isPresented: $running) { MorningRunView() }
+        .sheet(isPresented: $choosingSteps) { MorningStepSelectionView { running = true } }
         .sheet(item: $editingAlarm) { a in MorningAlarmEditor(alarm: a).environment(model) }
         .sheet(item: Binding(get: { editingWakeDay.map(WakeDayID.init) }, set: { editingWakeDay = $0?.day })) { d in WakeDayEditor(day: d.day).environment(model) }
         .alert("工程を追加", isPresented: $addingStep) {
@@ -368,9 +393,9 @@ struct MorningHomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(format: "%d:%02d", a.hour, a.minute)).font(.system(size: 34, weight: .light, design: .rounded)).monospacedDigit()
                     .foregroundStyle(a.enabled ? Color.primary : Color.secondary)
-                Text((a.label.isEmpty ? "アラーム" : a.label) + "・" + (a.weekdays.isEmpty ? "毎日" : a.weekdays.map { DomainTime.weekdayJa[$0] }.joined()) + (a.snoozeMinutes > 0 ? "・スヌーズ\(a.snoozeMinutes)分" : ""))
+                Text((a.label.isEmpty ? "アラーム" : a.label) + "・" + alarmWeekdays(a) + (a.snoozeMinutes > 0 ? "・スヌーズ\(a.snoozeMinutes)分" : ""))
                     .font(.caption).foregroundStyle(.secondary)
-                if let n = a.next(after: model.now, time: model.time) {
+                if let n = a.next(after: model.now, suppressingDay: beta ? nil : model.wakeRule.awakeAt, time: model.time) {
                     Label(nextText(n), systemImage: "alarm").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                 } else {
                     Text("オフ（鳴りません）").font(.caption2).foregroundStyle(.secondary)
@@ -388,6 +413,12 @@ struct MorningHomeView: View {
             .tint(.orange)
         }
         .foregroundStyle(.primary)
+    }
+
+    private func alarmWeekdays(_ alarm: MorningAlarm) -> String {
+        if alarm.weekdays.isEmpty { return "毎日" }
+        let days = Set(alarm.weekdays).sorted().filter(DomainTime.weekdayJa.indices.contains)
+        return days.isEmpty ? "曜日を確認" : days.map { DomainTime.weekdayJa[$0] }.joined()
     }
 
     /// 「今日 7:00」「明日 7:00」「11月20日(金) 7:00」
@@ -413,7 +444,7 @@ struct MorningHomeView: View {
 
     /// 起床アラームの1行：次に鳴る時刻（大きく）・自動かどうか・数
     private func alarmSummaryRow(_ r: MorningRoutine) -> some View {
-        let next = (r.alarms.filter(\.enabled).compactMap { $0.next(after: model.now, time: model.time) }
+        let next = (r.alarms.filter(\.enabled).compactMap { $0.next(after: model.now, suppressingDay: model.wakeRule.awakeAt, time: model.time) }
                     + (autoWake ? model.autoWakeAlarms.map(\.at).filter { $0 > model.now } : [])).min()
         return HStack(spacing: 12) {
             Image(systemName: "alarm.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
@@ -492,8 +523,12 @@ struct MorningHomeView: View {
 
     private func addStep(_ group: String) {
         var x = model.morning
-        let name = newStepName.trimmingCharacters(in: .whitespaces)
-        x.steps.append(MorningStep(name: name.isEmpty ? "新しい工程" : name, group: group))
+        let name = newStepName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...100).contains(name.count) else {
+            model.errorMessage = "工程の名前は1〜100文字で入力してください"
+            return
+        }
+        x.steps.append(MorningStep(name: name, group: group))
         model.saveMorning(x, message: "工程を追加しました")
     }
 
@@ -567,7 +602,7 @@ struct MorningAlarmEditor: View {
         var x = model.morning
         if let i = x.alarms.firstIndex(where: { $0.id == alarm.id }) { x.alarms[i] = alarm }
         else if !x.addAlarm(alarm) { model.errorMessage = "アラームは3つまでです"; return }
-        model.saveMorning(x, message: isNew ? "アラームを追加しました" : "アラームを変更しました")
+        guard model.saveMorning(x, message: isNew ? "アラームを追加しました" : "アラームを変更しました") else { return }
         Task {
             if await !TaskAlarms.requestAuthorization() { _ = await NotificationScheduler.requestAuthorization() }
             await AlarmService.sync(model: model)
@@ -582,41 +617,61 @@ struct MorningAlarmEditor: View {
 struct MorningStepEditor: View {
     var stepId: String
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: MorningStep?
+    @State private var original: MorningStep?
 
     var body: some View {
-        let r = model.morning
-        if let i = r.steps.firstIndex(where: { $0.id == stepId }) {
-            let s = r.steps[i]
-            Form {
+        Group {
+            if let step = Binding($draft) {
+                let s = step.wrappedValue
+                Form {
                 Section {
-                    TextField("工程の名前", text: Binding(get: { s.name }, set: { v in update { $0.steps[i].name = v } }))
-                    Picker("まとまり", selection: Binding(get: { s.group }, set: { v in update { $0.steps[i].group = v } })) {
+                    TextField("工程の名前", text: step.name)
+                    Picker("まとまり", selection: step.group) {
                         ForEach(Array(Set(["顔", "髪", "その他", s.group])).sorted(), id: \.self) { Text($0).tag($0) }
                     }
-                    Toggle("この工程を行う", isOn: Binding(get: { s.enabled }, set: { v in update { $0.steps[i].enabled = v } })).tint(.orange)
+                    Toggle("この工程を行う", isOn: step.enabled).tint(.orange)
                 }
                 Section {
-                    GlassSlider(value: Binding(get: { s.plannedMinutes ?? 0 }, set: { v in update { $0.steps[i].plannedMinutes = v == 0 ? nil : v } }),
+                    GlassSlider(value: Binding(get: { step.wrappedValue.plannedMinutes ?? 0 }, set: { v in step.wrappedValue.plannedMinutes = v == 0 ? nil : v }),
                                 steps: [0, 1, 2, 3, 4, 5, 7, 10, 12, 15, 20, 25, 30, 45, 60], label: { $0 == 0 ? "未設定" : "\($0)分" },
                                 tint: .orange, symbol: "timer", title: "目安の時間")
-                    if let a = r.average(stepId: s.id) {
+                    if let a = model.morning.average(stepId: s.id) {
                         LabeledContent("実測の平均", value: "\(formatSeconds(a.ms))（\(a.count)回）")
                     } else {
                         LabeledContent("実測の平均", value: "まだ記録がありません")
                     }
                 } footer: { Text("出発の目安は実測の平均を優先し、記録が無いときだけ目安を使います。") }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") { save(s) }.disabled(s == original || !(1...100).contains(s.name.trimmingCharacters(in: .whitespacesAndNewlines).count))
+                    }
+                }
+            } else {
+                ContentUnavailableView("工程が見つかりません", systemImage: "questionmark")
             }
-            .navigationTitle(s.name)
-            .navigationBarTitleDisplayMode(.inline)
-        } else {
-            ContentUnavailableView("工程が見つかりません", systemImage: "questionmark")
+        }
+        .navigationTitle(original?.name ?? "工程を編集")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard original == nil else { return }
+            original = model.morning.steps.first { $0.id == stepId }
+            draft = original
         }
     }
 
-    private func update(_ f: (inout MorningRoutine) -> Void) {
-        var x = model.morning
-        f(&x)
-        model.saveMorning(x)
+    private func save(_ edited: MorningStep) {
+        var current = model.morning
+        guard let index = current.steps.firstIndex(where: { $0.id == stepId }), current.steps[index] == original else {
+            model.errorMessage = "この工程は開いている間に変わりました。開き直して編集してください"
+            return
+        }
+        var updated = edited
+        updated.name = edited.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        current.steps[index] = updated
+        if model.saveMorning(current, message: "朝の工程を保存しました") { dismiss() }
     }
 }
 
@@ -828,10 +883,17 @@ struct MorningRunView: View {
                     Text(clock(run.stepElapsed(now: now))).font(.system(size: stepClockSize, weight: .medium, design: .rounded)).monospacedDigit()
                         .foregroundStyle(run.isPaused ? .secondary : .primary)
                     if let a = r.average(stepId: cur.id) { Text("いつもは \(formatSeconds(a.ms))").font(.caption).foregroundStyle(.secondary) }
+                    else if let estimate = r.estimatedDuration(of: cur) {
+                        Text("目安 \(formatSeconds(estimate))").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
                 }
+            }
+            if run.skippedCount > 0 {
+                Text("\(run.measuredCount)工程を記録・\(run.skippedCount)工程をスキップ")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             // 終わりの予測（新しい仕組み）を1行で
             if let end = forecast.estimatedFinishAt {
@@ -941,11 +1003,9 @@ struct MorningRunView: View {
                     Text("準備ができました").font(.title3.weight(.bold))
                     let total = run.elapsed(now: run.finishedAt ?? run.startedAt)
                     Text("合計 \(formatSeconds(total))").foregroundStyle(.secondary)
-                    // 実測の平均からの見込みとの差（実測が無い工程があるときは比べない）
-                    let est = model.morning.estimate()
-                    if est.unknown == 0 && est.planned == 0 && est.minutes > 0 {
-                        let diff = Int(total / MINUTE) - est.minutes
-                        Text(diff == 0 ? "いつもどおり" : diff > 0 ? "いつもより\(diff)分長い" : "いつもより\(-diff)分短い")
+                    if let median = model.morning.comparableMedian(for: run) {
+                        let diff = total - median
+                        Text(abs(diff) < 1_000 ? "同じ工程の過去記録とほぼ同じ" : "同じ工程の中央値より\(formatSeconds(abs(diff)))\(diff > 0 ? "長い" : "短い")")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(diff > 0 ? .orange : .green)
                     }
                 }
@@ -966,7 +1026,7 @@ struct MorningRunView: View {
             }
             Section("工程の記録") {
                 ForEach(run.records, id: \.stepId) { record in
-                    LabeledContent(record.name, value: record.skipped ? "未計測" : formatSeconds(record.ms))
+                    LabeledContent(record.name, value: record.skipped ? "スキップ" : formatSeconds(record.ms))
                 }
             }
             Section { Button("閉じる") { dismiss() } }
