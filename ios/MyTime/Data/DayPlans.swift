@@ -82,6 +82,13 @@ extension AppModel {
         return p.isEmpty ? nil : p
     }
 
+    func personalPlanBookings(on day: EpochMs, excluding refs: Set<String> = []) -> [BusyItem] {
+        let events = expandAll(self.events, from: day, to: time.addDays(day, 2), time: time)
+            .filter { $0.event.calendarId == MTCalendar.selfId && !refs.contains($0.masterId) }
+        let tasks = self.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
+        return busyItems(events: events, tasks: tasks, subtasks: subtasks).filter { !refs.contains($0.refId) }
+    }
+
     @discardableResult
     func saveDayPlan(_ day: EpochMs, _ plan: DayPlan?) -> Bool {
         let key = planKey(day)

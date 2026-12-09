@@ -43,14 +43,15 @@ enum NotificationScheduler {
             }
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
-            if let tm = ev.travelMinutes, tm > 0, !policy.mutedKinds.contains(.departure) {
+            if let tm = ev.travelMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
                 // 出発：純正の「出発時刻」と同じく、出発のときに知らせる
-                let leave = e.start - EpochMs(tm) * MINUTE
-                out.append(Plan(id: "leave:\(e.id)", title: e.title,
-                                body: ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・"),
-                                at: leave - EpochMs(minutesBefore) * MINUTE,
-                                subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発"), calendarID: ev.calendarId))
-                continue
+                let (at, overflow) = leave.subtractingReportingOverflow(EpochMs(minutesBefore) * MINUTE)
+                if !overflow {
+                    out.append(Plan(id: "leave:\(e.id)", title: e.title,
+                                    body: ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・"),
+                                    at: at, subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発"), calendarID: ev.calendarId))
+                    continue
+                }
             }
             var parts = [range(e.start, e.end)]
             if let w = whereText { parts.append(w) }

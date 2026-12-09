@@ -171,4 +171,23 @@ final class MyTimeDayPlanUITests: XCTestCase {
         XCTAssertTrue(message.exists)
         XCTAssertFalse(app.staticTexts["承認済み"].exists)
     }
+
+    func testAvailableTimeOpensAnEditorWithTheChosenDuration() {
+        let app = openPlan()
+        app.buttons["計画の道具"].tap()
+        app.buttons["空き時間を選んで追加"].tap()
+        let fifteen = app.segmentedControls.buttons["15分"]
+        XCTAssertTrue(fifteen.waitForExistence(timeout: 10))
+        fifteen.tap()
+        let slot = app.buttons.matching(identifier: "dayplan.slot").firstMatch
+        XCTAssertTrue(slot.waitForExistence(timeout: 8))
+        let range = slot.label
+        slot.tap()
+        XCTAssertTrue(app.navigationBars["計画を追加"].waitForExistence(timeout: 10))
+        let time = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", range)).firstMatch
+        XCTAssertTrue(time.exists)
+        let title = app.textFields["やること・予定の名前"]
+        XCTAssertTrue(title.exists)
+        XCTAssertTrue(app.buttons["追加"].exists)
+    }
 }

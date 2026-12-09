@@ -26,7 +26,10 @@ public func busyItems(events: [EventOccurrence], tasks: [MTTask], subtasks: [MTS
     var out: [BusyItem] = []
     for e in events where !e.event.allDay && !e.isStruck && !e.event.isArchived && e.end > e.start {
         out.append(BusyItem(id: "event:\(e.id)", title: e.title, start: e.start, end: e.end, fixed: true, kind: .event, refId: e.id, calendarID: e.event.calendarId))
-        if let tm = e.event.travelMinutes, tm > 0 { out.append(BusyItem(id: "buffer:\(e.id)", title: "\(e.title)への移動", start: e.start - EpochMs(tm) * MINUTE, end: e.start, fixed: true, kind: .buffer, refId: e.id, calendarID: e.event.calendarId)) }
+        if let departure = e.departureTime {
+            out.append(BusyItem(id: "buffer:\(e.id)", title: "\(e.title)への移動", start: departure, end: e.start,
+                                fixed: true, kind: .buffer, refId: e.id, calendarID: e.event.calendarId))
+        }
     }
     let open = tasks.filter { $0.kind == .do && !$0.isDone && !$0.isArchived && !$0.isCancelled }
     for t in open {
@@ -93,9 +96,8 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
         return start <= now + 30 * MINUTE && (start >= today || (t.plannedEnd ?? start) > today)
     }.min { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }
     let departures: [(event: EventOccurrence, minutes: Int, at: EpochMs)] = events.compactMap { event in
-        guard event.start > now, let minutes = event.event.travelMinutes, minutes > 0 else { return nil }
-        let departure = event.start - EpochMs(minutes) * MINUTE
-        guard departure <= now + 30 * MINUTE else { return nil }
+        guard event.start > now, let minutes = event.event.travelMinutes, let departure = event.departureTime,
+              departure <= now + 30 * MINUTE else { return nil }
         return (event, minutes, departure)
     }
     if let first = departures.min(by: { ($0.at, $0.event.start, $0.event.id) < ($1.at, $1.event.start, $1.event.id) }),

@@ -449,6 +449,14 @@ public extension MTEvent {
 }
 
 public extension EventOccurrence {
+    var departureTime: EpochMs? {
+        guard let minutes = event.travelMinutes, minutes > 0 else { return nil }
+        let (duration, invalidDuration) = EpochMs(minutes).multipliedReportingOverflow(by: MINUTE)
+        guard !invalidDuration else { return nil }
+        let (departure, invalidDeparture) = start.subtractingReportingOverflow(duration)
+        return invalidDeparture ? nil : departure
+    }
+
     /// この回が取り消されているか
     var isStruck: Bool {
         if event.isStruckAll { return true }

@@ -10,6 +10,8 @@ struct DayPlanView: View {
     @State private var editing: PlanItem?
     @State private var approvedFeedback = 0
     @State private var draftMessage: String?
+    @State private var pickingFreeSlot = false
+    @State private var chosenFreeSlot: TimeSlot?
 
     var body: some View {
         let plan = model.dayPlan(day) ?? DayPlan()
@@ -64,6 +66,7 @@ struct DayPlanView: View {
                         Button("前の週の同じ曜日から写す", systemImage: "arrow.uturn.backward.circle") { copy(from: model.time.addDays(day, -7), into: plan) }
                         Button("前の日の計画から写す", systemImage: "doc.on.doc") { copy(from: model.time.addDays(day, -1), into: plan) }
                         Button("未割当を空き時間に入れる", systemImage: "wand.and.stars") { autofill(plan) }
+                        Button("空き時間を選んで追加", systemImage: "calendar.badge.plus") { pickingFreeSlot = true }
                         Divider()
                         Button("計画をすべて消す", systemImage: "trash", role: .destructive) { update(plan) { $0.items = [] } }
                             .disabled(plan.items.isEmpty)
@@ -77,6 +80,12 @@ struct DayPlanView: View {
         }
         .onAppear { if day == 0 { day = model.time.addDays(model.time.startOfDay(model.now), 1) } }
         .onChange(of: day) { draftMessage = nil }
+        .sheet(isPresented: $pickingFreeSlot, onDismiss: openChosenFreeSlot) {
+            DayPlanFreeSlotsView(day: day, draft: plan) { slot in
+                chosenFreeSlot = slot
+                pickingFreeSlot = false
+            }
+        }
         .sheet(item: $editing) { item in
             PlanItemEditor(item: item, isNew: !plan.items.contains { $0.id == item.id }, locked: plan.isApproved) { result in
                 update(plan) { p in
@@ -136,19 +145,21 @@ struct DayPlanView: View {
 
     /// 合計・空き時間・重なり・1日の幅（承認後は達成の割合）
     private func analysis(_ plan: DayPlan) -> some View {
-        let d1 = model.time.addDays(day, 1)
-        let existing = model.visibleEvents(from: day, to: d1).filter { o in !o.event.allDay && !plan.items.contains { $0.refId == o.masterId } }
+        let personal = plan.items.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
+        let existing = model.personalPlanBookings(on: day, excluding: Set(personal.compactMap(\.refId)))
         let planned = plan.items.reduce(EpochMs(0)) { $0 + ($1.end - $1.start) }
-        let busy = (plan.items.map { ($0.start, $0.end) } + existing.map { ($0.start, $0.end) })
-        let free = freeMinutes(busy)
-        let overlaps = overlapCount(plan.items, existing)
+        let busy = personal.map { TimeSlot(start: $0.start, end: $0.end) } + existing.slots
+        let options = PlanOptions(fromHour: model.planOptions.fromHour, toHour: model.planOptions.toHour, stepMin: 1)
+        let free = freeSlots(day: day, busy: busy, opts: options, after: .min, minMinutes: 1, time: model.time)
+            .reduce(0) { $0 + Int(($1.end - $1.start) / MINUTE) }
+        let overlaps = overlapCount(personal, existing)
         let first = plan.items.map(\.start).min(), last = plan.items.map(\.end).max()
         let doneCount = plan.items.filter { it in it.refId.flatMap { id in model.tasks.first { $0.id == id } }?.isDone == true }.count
         let tasksInPlan = plan.items.filter { $0.kind == .task }.count
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 GlassPill(text: "計画 \(formatDuration(planned))", symbol: "clock", tint: .indigo)
-                GlassPill(text: "空き \(free / 60)時間\(free % 60)分", symbol: "hourglass", tint: .green)
+                GlassPill(text: "自分の空き \(free / 60)時間\(free % 60)分", symbol: "hourglass", tint: .green)
                 if overlaps > 0 { GlassPill(text: "重なり \(overlaps)", symbol: "exclamationmark.triangle.fill", tint: .red) }
                 if let first, let last { GlassPill(text: "\(model.hm(first))〜\(model.hm(last))", symbol: "sunrise", tint: .orange) }
                 if plan.isApproved && tasksInPlan > 0 { GlassPill(text: "達成 \(doneCount)/\(tasksInPlan)", symbol: "checkmark.seal.fill", tint: .green) }
@@ -159,16 +170,7 @@ struct DayPlanView: View {
         .padding(.bottom, 8)
     }
 
-    /// 活動の時間帯のうち、何も入っていない分
-    private func freeMinutes(_ busy: [(EpochMs, EpochMs)]) -> Int {
-        let from = day + EpochMs(model.settings.suggestFromHour) * HOUR, to = day + EpochMs(model.settings.suggestToHour) * HOUR
-        let parts = busy.map { (max($0.0, from), min($0.1, to)) }.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
-        var used: EpochMs = 0, cur = from
-        for (s, e) in parts where e > cur { used += e - max(s, cur); cur = max(cur, e) }
-        return Int(max(0, to - from - used) / MINUTE)
-    }
-
-    private func overlapCount(_ items: [PlanItem], _ existing: [EventOccurrence]) -> Int {
+    private func overlapCount(_ items: [PlanItem], _ existing: [BusyItem]) -> Int {
         var n = 0
         for (i, a) in items.enumerated() {
             if existing.contains(where: { $0.start < a.end && a.start < $0.end }) { n += 1; continue }
@@ -210,9 +212,8 @@ struct DayPlanView: View {
 
     /// 未割当のタスクを、活動の時間帯の空いている所へ順に入れる（見積、なければ30分）
     private func autofill(_ plan: DayPlan) {
-        let existing = model.myEvents(from: day, to: model.time.addDays(day, 2))
         let ownTasks = model.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
-        let booked = busyItems(events: existing, tasks: ownTasks, subtasks: model.subtasks).slots
+        let booked = model.personalPlanBookings(on: day).slots
         let draftSlots = plan.items.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
             .map { TimeSlot(start: $0.start, end: $0.end) }
         let result = fillDayDraft(day: day, now: model.now, tasks: ownTasks, booked: booked + draftSlots,
@@ -227,10 +228,65 @@ struct DayPlanView: View {
         }
     }
 
+    private func openChosenFreeSlot() {
+        guard let slot = chosenFreeSlot else { return }
+        chosenFreeSlot = nil
+        editing = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: slot.start, end: slot.end)
+    }
+
     /// 右上の＋：最後の計画のあと（なければ9時）に1時間
     private func addAtNextFreeHour(_ plan: DayPlan) {
         let s = plan.items.map(\.end).max() ?? (day + 9 * HOUR)
         editing = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: s, end: s + HOUR)
+    }
+}
+
+private struct DayPlanFreeSlotsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var minutes = 30
+    let day: EpochMs
+    let draft: DayPlan
+    let onSelect: (TimeSlot) -> Void
+
+    var body: some View {
+        let draftSlots = draft.items.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
+            .map { TimeSlot(start: $0.start, end: $0.end) }
+        let busy = model.personalPlanBookings(on: day).slots + draftSlots
+        let slots = freeSlots(day: day, busy: busy, opts: model.planOptions, after: model.now, minMinutes: minutes, time: model.time)
+        return NavigationStack {
+            List {
+                Section("長さ") {
+                    Picker("入れる長さ", selection: $minutes) {
+                        ForEach([15, 30, 45, 60], id: \.self) { Text("\($0)分").tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+                if slots.isEmpty {
+                    ContentUnavailableView("\(minutes)分の空きはありません", systemImage: "calendar.badge.clock")
+                } else {
+                    Section(model.time.dayLabel(day)) {
+                        ForEach(slots, id: \.start) { slot in
+                            let end = slot.start + EpochMs(minutes) * MINUTE
+                            Button {
+                                onSelect(TimeSlot(start: slot.start, end: end))
+                            } label: {
+                                LabeledContent {
+                                    Text("\(model.hm(slot.end))まで空き").foregroundStyle(.secondary)
+                                } label: {
+                                    Text("\(model.hm(slot.start))〜\(model.hm(end))").monospacedDigit()
+                                }
+                            }
+                            .accessibilityLabel("\(model.hm(slot.start))〜\(model.hm(end))")
+                            .accessibilityHint("\(model.hm(slot.end))まで空き")
+                            .accessibilityIdentifier("dayplan.slot")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("空き時間を選ぶ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
+        }
     }
 }
 

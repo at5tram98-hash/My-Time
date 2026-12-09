@@ -63,6 +63,14 @@ final class PlanAndParseTests: XCTestCase {
         XCTAssertEqual(plan.remaining, 0)
     }
 
+    func testUnrepresentableTravelOffsetKeepsTheEventWithoutItsBuffer() {
+        let impossible = Double(EpochMs.max / MINUTE + 1)
+        let event = ev("予定", at(10, 30), at(11), extra: .object(["travelMinutes": .number(impossible)]))
+        XCTAssertNil(event.departureTime)
+        XCTAssertEqual(busyItems(events: [event], tasks: []).map(\.kind), [.event])
+        XCTAssertEqual(nextAction(events: [event], tasks: [], now: NOW, time: time).kind, .event)
+    }
+
     func testPostponeKeepsDeadlineAndWarns() {
         let lunch = ev("昼", at(12), at(13))
         let t = task("課題", at(8), at(9), due: at(20))
