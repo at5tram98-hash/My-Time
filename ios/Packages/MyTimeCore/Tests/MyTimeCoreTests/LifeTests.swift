@@ -235,6 +235,20 @@ final class MorningTests: XCTestCase {
 }
 
 final class LivePlannerTests: XCTestCase {
+    func testNextClassDoesNotKeepAFinishedShortClassAndPrefersOwnCalendarOnTie() {
+        func occurrence(_ id: String, _ calendarID: String, _ start: EpochMs, _ end: EpochMs) -> EventOccurrence {
+            let event = MTEvent.make(title: id, calendarId: calendarID, start: start, end: end, now: 0, id: id)
+            return EventOccurrence(id: id, masterId: id, originalStart: nil, event: event, start: start, end: end, title: id)
+        }
+        let finished = occurrence("short", MTCalendar.selfId, HOUR, HOUR + 10 * MINUTE)
+        let other = occurrence("a", MTCalendar.mioId, HOUR + 20 * MINUTE, HOUR + 40 * MINUTE)
+        let own = occurrence("z", MTCalendar.selfId, other.start, other.end)
+        let upcoming = LivePlanner.nextClass([other, finished, own], isClass: { _ in true }, now: finished.end, endAfterStartMinutes: 30)
+        XCTAssertEqual(upcoming?.id, own.id)
+        XCTAssertEqual(LivePlanner.nextClass([finished, other], isClass: { _ in true }, now: finished.end,
+                                             endAfterStartMinutes: 30)?.id, other.id)
+    }
+
     private let time = DomainTime(timeZone: TimeZone(identifier: "Asia/Tokyo")!)
 
     func testPriorityAndDisabledAndLimit() {

@@ -556,10 +556,14 @@ public enum LivePlanner {
     public static func nextClass(_ occ: [EventOccurrence], isClass: (MTEvent) -> Bool, now: EpochMs, endAfterStartMinutes: Int) -> EventOccurrence? {
         let grace = EpochMs(min(1_440, max(0, endAfterStartMinutes))) * MINUTE
         return occ.filter { occurrence in
-            guard eligibleClass(occurrence, isClass: isClass) else { return false }
+            guard eligibleClass(occurrence, isClass: isClass), now < occurrence.end else { return false }
             let (limit, overflow) = occurrence.start.addingReportingOverflow(grace)
             return overflow || now < limit
-        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+        }.min { lhs, rhs in
+            let leftOwner = lhs.event.calendarId == MTCalendar.selfId ? 0 : 1
+            let rightOwner = rhs.event.calendarId == MTCalendar.selfId ? 0 : 1
+            return (lhs.start, leftOwner, lhs.id) < (rhs.start, rightOwner, rhs.id)
+        }
     }
 
     public static func followingClass(after first: EventOccurrence, in occurrences: [EventOccurrence],
