@@ -30,6 +30,7 @@ final class AppModel {
     private(set) var studioTypes: [StudioType] = []
     private(set) var settings = AppSettings(json: nil)
     private(set) var outboxPending = 0
+    private(set) var wakeRule = WakeScheduleRule()
     /// 種類ごとのカレンダーへの出し方（normal / quiet / hidden）。設定を読み直すたびに作る
     private(set) var specDisplay: [SpecTypeId: String] = [:]
 
@@ -81,6 +82,7 @@ final class AppModel {
         belongingsCatalog = (try? repo.belongingsSnapshot(time: time)) ?? BelongingsBook()
         studioTypes = repo.studioTypes()
         settings = repo.settings()
+        wakeRule = SmartWakeSettings.read(beta: BetaSettings.isEnabled)
         var disp: [SpecTypeId: String] = [:]
         for (k, v) in settings.raw["iosSpecSettings"]?.objectValue ?? [:] {
             if let t = SpecTypeId(rawValue: k), let d = v["calendarDisplay"]?.stringValue, d != "normal" { disp[t] = d }
@@ -129,11 +131,11 @@ final class AppModel {
     private var wakeCandidates: [WakeAlarm] {
         guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
         let beta = BetaSettings.isEnabled
-        let rules = SmartWakeSettings.read()
+        let rules = wakeRule
         var plans: [MorningPlan] = []
         for offset in 0..<7 {
             let day = time.addDays(time.startOfDay(now), offset)
-            if beta && !rules.allows(day, time: time) { continue }
+            guard rules.allows(day, time: time) else { continue }
             guard !repo.isAutoMorningSkipped(day: day, time: time) else { continue }
             let dayMornings = tasks.filter {
                 $0.specType == .morning && !$0.isArchived && !$0.isCancelled && $0.plannedStart.map { time.isSameDay($0, day) } == true
@@ -157,8 +159,7 @@ final class AppModel {
             }
             if let plan { plans.append(plan) }
         }
-        let wakes = MorningAuto.wakeAlarms(plans: plans, now: .min, time: time,
-                                           leadMinutes: beta ? rules.leadMinutes : nil)
+        let wakes = MorningAuto.wakeAlarms(plans: plans, now: .min, time: time, leadMinutes: rules.leadMinutes)
         guard beta else { return wakes }
         // At the same minute the manually configured alarm takes priority.
         let manual = morning.alarms.filter(\.enabled)
@@ -178,6 +179,11 @@ final class AppModel {
         if cleaned.alarms != routine.alarms { saveMorning(cleaned) }
     }
     static let autoWakeKey = "morning.autoWake"
+
+    func refreshWakeOptions() {
+        wakeRule = SmartWakeSettings.read(beta: BetaSettings.isEnabled)
+        scheduleNotifications()
+    }
 
     private func placeMornings() -> Bool {
         let estimate = morning.estimate()

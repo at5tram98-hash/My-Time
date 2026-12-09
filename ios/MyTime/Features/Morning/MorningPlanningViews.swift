@@ -122,6 +122,8 @@ struct MorningWeekView: View {
                     }
                     if !autoWake {
                         Label("自動の起床アラームはオフ", systemImage: "alarm").foregroundStyle(.secondary)
+                    } else if !model.wakeRule.allows(day, time: model.time) {
+                        Label("この日の自動アラームは停止中", systemImage: "moon.zzz").foregroundStyle(.secondary)
                     } else if !wakes.isEmpty {
                         LabeledContent("自動の起床アラーム", value: wakes.map { model.hm($0.at) + ($0.adjusted ? "（調整済み）" : "") }.joined(separator: "・"))
                     } else if i + offset < 7 {
@@ -171,5 +173,71 @@ struct MorningRecordView: View {
         }
         .navigationTitle("朝の記録")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct MorningWakeOptionsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SmartWakeSettings.regularDaysKey) private var storedDays = 127
+    @AppStorage(SmartWakeSettings.regularLeadKey) private var storedLead = -1
+    @AppStorage(SmartWakeSettings.regularQuietDayKey) private var storedQuietDay: Double = 0
+    @State private var days = 127
+    @State private var lead = -1
+    @State private var skipTomorrow = false
+    @State private var loaded = false
+
+    var body: some View {
+        let tomorrow = model.time.startOfDay(model.time.addDays(model.now, 1))
+        Form {
+            Section("自動アラームを使う日") {
+                Picker("曜日のまとめ", selection: $days) {
+                    Text("毎日").tag(127)
+                    Text("平日").tag(62)
+                    Text("土日").tag(65)
+                    if ![127, 62, 65].contains(days) { Text("曜日を指定").tag(days) }
+                }
+                WeekdayChips(selection: Binding(get: {
+                    (0...6).filter { days & (1 << $0) != 0 }
+                }, set: { values in
+                    days = values.reduce(0) { $0 | (1 << $1) }
+                }))
+                if days == 0 {
+                    Label("自動で鳴る曜日がありません", systemImage: "moon.zzz").foregroundStyle(.secondary)
+                }
+                Toggle("\(model.time.dayLabel(tomorrow))だけ自動アラームを休む", isOn: $skipTomorrow)
+            }
+            Section {
+                Picker("最初のアラーム", selection: $lead) {
+                    Text("既定").tag(-1)
+                    Text("1回だけ鳴らす").tag(0)
+                    ForEach([5, 10, 15, 20, 30], id: \.self) { Text("\($0)分前にも鳴らす").tag($0) }
+                }
+            } footer: {
+                Text("手動で設定したアラームの曜日や時刻は、起床アラームの一覧で設定できます。")
+            }
+        }
+        .navigationTitle("自動アラームの曜日と予告")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    storedDays = days
+                    storedLead = lead
+                    storedQuietDay = skipTomorrow ? Double(tomorrow) : 0
+                    model.refreshWakeOptions()
+                    dismiss()
+                }
+                .disabled(!loaded || (days == storedDays && lead == storedLead && skipTomorrow == (storedQuietDay == Double(tomorrow))))
+                .accessibilityIdentifier("morning.wake.save")
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            days = max(0, storedDays) & 127
+            lead = [-1, 0, 5, 10, 15, 20, 30].contains(storedLead) ? storedLead : -1
+            skipTomorrow = storedQuietDay == Double(tomorrow)
+            loaded = true
+        }
     }
 }

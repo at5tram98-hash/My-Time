@@ -1,6 +1,31 @@
 import XCTest
 @testable import MyTimeCore
 
+final class WakeScheduleRuleTests: XCTestCase {
+    private let time = DomainTime(timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+
+    func testWeekdaysAndOneDaySuppressionAreIndependent() {
+        let monday = time.ms(time.calendar.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 10))!)
+        let tuesday = time.addDays(monday, 1)
+        let wednesday = time.addDays(monday, 2)
+        let sunday = time.addDays(monday, 6)
+        let rule = WakeScheduleRule(weekdays: 62, leadMinutes: 0, quietDay: tuesday, awakeAt: monday)
+        XCTAssertFalse(rule.allows(monday, time: time))
+        XCTAssertFalse(rule.allows(tuesday, time: time))
+        XCTAssertTrue(rule.allows(wednesday, time: time))
+        XCTAssertFalse(rule.allows(sunday, time: time))
+        XCTAssertEqual(rule.leadMinutes, 0)
+    }
+
+    func testDefaultAndAllOffRulesHavePredictableBounds() {
+        let day = time.startOfDay(10 * DAY)
+        XCTAssertTrue(WakeScheduleRule().allows(day, time: time))
+        XCTAssertFalse(WakeScheduleRule(weekdays: 0).allows(day, time: time))
+        XCTAssertNil(WakeScheduleRule(leadMinutes: -1).leadMinutes)
+        XCTAssertEqual(WakeScheduleRule(leadMinutes: Int.max).leadMinutes, 120)
+    }
+}
+
 final class MorningWakePreferenceTests: XCTestCase {
     func testLeadCanBeDisabledOrCustomizedWithoutMovingPreparation() {
         let time = DomainTime(timeZone: TimeZone(secondsFromGMT: 0)!)

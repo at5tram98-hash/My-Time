@@ -248,6 +248,26 @@ public struct WakeAlarm: Equatable, Hashable, Sendable {
     }
 }
 
+public struct WakeScheduleRule: Equatable, Sendable {
+    public let weekdays: Int
+    public let leadMinutes: Int?
+    public let quietDay: EpochMs?
+    public let awakeAt: EpochMs?
+
+    public init(weekdays: Int = 127, leadMinutes: Int? = nil, quietDay: EpochMs? = nil, awakeAt: EpochMs? = nil) {
+        self.weekdays = weekdays & 127
+        self.leadMinutes = leadMinutes.flatMap { $0 < 0 ? nil : min(120, $0) }
+        self.quietDay = quietDay
+        self.awakeAt = awakeAt
+    }
+
+    public func allows(_ day: EpochMs, time: DomainTime) -> Bool {
+        weekdays & (1 << time.weekday(day)) != 0 &&
+            quietDay.map { !time.isSameDay($0, day) } != false &&
+            awakeAt.map { !time.isSameDay($0, day) } != false
+    }
+}
+
 public struct WakeAlarmOverride: Codable, Equatable, Sendable {
     public enum Mode: String, Codable, Sendable { case time, off }
     public var mode: Mode

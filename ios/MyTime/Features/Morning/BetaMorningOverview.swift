@@ -62,7 +62,7 @@ struct BetaWakeSettings: View {
                         ForEach(0..<7, id: \.self) { offset in
                             let day = model.time.addDays(model.time.startOfDay(model.now), offset)
                             let matches = preview.filter { $0.day == day }
-                            let rule = SmartWakeSettings.read()
+                            let rule = SmartWakeSettings.read(beta: true)
                             DailyRow(title: model.time.dayLabel(day), icon: matches.isEmpty ? "moon.zzz" : "alarm",
                                      detail: !rule.allows(day, time: model.time) ? "自動を休止" : nil,
                                      value: matches.isEmpty ? "予約予定なし" : matches.map { model.hm($0.at) }.joined(separator: "・"), tint: .orange)
@@ -106,7 +106,7 @@ struct BetaWakeSettings: View {
                 DailyAction(title: woke ? "今日の自動アラームは停止中" : "今日の自動アラームを止める", symbol: "sun.max", tint: .orange) {
                     UserDefaults.standard.set(Double(model.now), forKey: SmartWakeSettings.awakeDayKey)
                     woke = true
-                    model.scheduleNotifications()
+                    model.refreshWakeOptions()
                 }.disabled(woke)
             }
             .betaAnimation(value: authorization)
@@ -116,9 +116,9 @@ struct BetaWakeSettings: View {
         .contentMargins(.bottom, 54, for: .scrollContent)
         .sheet(item: $editing) { MorningAlarmEditor(alarm: $0) }
         .onChange(of: autoWake) { model.scheduleNotifications() }
-        .onChange(of: days) { model.scheduleNotifications() }
-        .onChange(of: lead) { model.scheduleNotifications() }
-        .onChange(of: quiet) { model.scheduleNotifications() }
+        .onChange(of: days) { model.refreshWakeOptions() }
+        .onChange(of: lead) { model.refreshWakeOptions() }
+        .onChange(of: quiet) { model.refreshWakeOptions() }
         .onAppear {
             let previous = UserDefaults.standard.double(forKey: SmartWakeSettings.awakeDayKey)
             woke = previous > 0 && model.time.isSameDay(EpochMs(previous), model.now)

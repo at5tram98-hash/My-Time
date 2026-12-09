@@ -101,6 +101,11 @@ struct MorningHomeView: View {
                         Label("曜日・予告時刻の設定", systemImage: "alarm")
                     }
                     .accessibilityIdentifier("beta.morning.wake")
+                } else {
+                    NavigationLink { MorningWakeOptionsView() } label: {
+                        Label("自動アラームの曜日と予告", systemImage: "calendar.badge.clock")
+                    }
+                    .accessibilityIdentifier("morning.wake.options")
                 }
                 if autoWake && !beta {
                     // 自動の計算（補正の前）を日ごとに。押すと「この回だけ」時刻を変える・オフにできる
@@ -157,10 +162,12 @@ struct MorningHomeView: View {
                         editingAlarm = MorningAlarm(hour: (m / 60) % 24, minute: m % 60, label: "第\(r.alarms.count + 1)アラーム")
                     }
                 }
-                if !r.alarms.isEmpty {
+                if !r.alarms.isEmpty || autoWake {
                     Button { Task { await AlarmService.markAwake(model: model); awake += 1 } } label: {
-                        Label("起床完了（今日の残りのアラームを止める）", systemImage: "sun.max.fill")
+                        let stopped = model.wakeRule.awakeAt.map { model.time.isSameDay($0, model.now) } == true
+                        Label(stopped ? "起床完了済み" : "起床完了（今日の残りのアラームを止める）", systemImage: "sun.max.fill")
                     }
+                    .disabled(model.wakeRule.awakeAt.map { model.time.isSameDay($0, model.now) } == true)
                 }
             } header: {
                 Text("起床アラーム（最大3つ）")
@@ -595,7 +602,7 @@ struct MorningAlarmEditor: View {
         var x = model.morning
         if let i = x.alarms.firstIndex(where: { $0.id == alarm.id }) { x.alarms[i] = alarm }
         else if !x.addAlarm(alarm) { model.errorMessage = "アラームは3つまでです"; return }
-        model.saveMorning(x, message: isNew ? "アラームを追加しました" : "アラームを変更しました")
+        guard model.saveMorning(x, message: isNew ? "アラームを追加しました" : "アラームを変更しました") else { return }
         Task {
             if await !TaskAlarms.requestAuthorization() { _ = await NotificationScheduler.requestAuthorization() }
             await AlarmService.sync(model: model)
