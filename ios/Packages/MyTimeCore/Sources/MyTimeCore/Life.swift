@@ -40,6 +40,8 @@ public struct CleanFrequency: Codable, Hashable, Sendable {
     /// 前回から次の目標日（1回の間隔）。月の単位で1回のときは暦の月で数える
     public func next(after last: EpochMs, time: DomainTime = .current) -> EpochMs {
         let day = time.startOfDay(last)
+        let every = min(3_650, max(1, every))
+        let times = max(1, times)
         switch unit {
         case .month where times == 1: return time.addMonths(day, every)
         case .month: return time.addDays(day, max(1, (every * 30) / times))
@@ -54,7 +56,14 @@ public struct CleaningItem: Codable, Hashable, Sendable, Identifiable {
     public var name: String
     public var frequency: CleanFrequency?
     public var lastDone: EpochMs?
-    public init(id: String = UUID().uuidString, name: String, frequency: CleanFrequency? = nil, lastDone: EpochMs? = nil) { self.id = id; self.name = name; self.frequency = frequency; self.lastDone = lastDone }
+    public var estimatedMinutes: Int?
+    public init(id: String = UUID().uuidString, name: String, frequency: CleanFrequency? = nil, lastDone: EpochMs? = nil,
+                estimatedMinutes: Int? = nil) {
+        self.id = id; self.name = name; self.frequency = frequency; self.lastDone = lastDone
+        self.estimatedMinutes = estimatedMinutes
+    }
+
+    public var planningMinutes: Int { max(1, min(180, estimatedMinutes ?? 5)) }
 
     public func nextDue(time: DomainTime = .current) -> EpochMs? {
         guard let f = frequency, let l = lastDone else { return nil }
@@ -64,8 +73,8 @@ public struct CleaningItem: Codable, Hashable, Sendable, Identifiable {
     /// 目標日を過ぎている日数（未記録で頻度があれば「まだ一度も」として nil）
     public func overdueDays(now: EpochMs, time: DomainTime = .current) -> Int? {
         guard let due = nextDue(time: time) else { return nil }
-        let d = Int((time.startOfDay(now) - due) / DAY)
-        return d > 0 ? d : 0
+        let d = time.calendar.dateComponents([.day], from: time.date(due), to: time.date(time.startOfDay(now))).day ?? 0
+        return max(0, d)
     }
 }
 
@@ -83,19 +92,28 @@ public struct CleaningSession: Codable, Hashable, Sendable, Identifiable {
     public var endedAt: EpochMs?
     /// 今回清掃する場所
     public var areaIds: [String]
+    /// nil preserves the all-items behavior of earlier saved sessions.
+    public var selectedItemIDs: Set<String>?
     /// 箇所ごとの状態（選んだ場所の箇所で、まだ選んでいないものは No として数える）
     public var results: [String: CleaningStatus]
     /// 箇所の名前（履歴を後から見るとき、箇所が改名・削除されても分かるように）
     public var names: [String: String]
     /// この清掃を始めた「清掃」のタスク（タスクから始めたときだけ。終えたらタスクも完了にする）
     public var taskID: String?
-    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:], names: [String: String] = [:], taskID: String? = nil) {
+    public init(id: String = UUID().uuidString, startedAt: EpochMs, areaIds: [String], results: [String: CleaningStatus] = [:],
+                names: [String: String] = [:], taskID: String? = nil, selectedItemIDs: Set<String>? = nil) {
         self.id = id; self.startedAt = startedAt; self.areaIds = areaIds; self.results = results; self.names = names; self.taskID = taskID
+        self.selectedItemIDs = selectedItemIDs
+    }
+
+    public func items(in area: CleaningArea) -> [CleaningItem] {
+        guard areaIds.contains(area.id) else { return [] }
+        return area.items.filter { selectedItemIDs?.contains($0.id) ?? true }
     }
 
     /// 選んだ場所の箇所の状態（未選択は No）
     public func statuses(in areas: [CleaningArea]) -> [(item: CleaningItem, status: CleaningStatus)] {
-        areas.filter { areaIds.contains($0.id) }.flatMap { $0.items }.map { ($0, results[$0.id] ?? .no) }
+        areas.flatMap { items(in: $0) }.map { ($0, results[$0.id] ?? .no) }
     }
 
     /// 完了率：Yes ÷（Yes + No）。対象外は分母に入れない。対象が無ければ nil
@@ -131,12 +149,20 @@ public struct CleaningBook: Codable, Hashable, Sendable {
         guard var s = active else { return nil }
         let endedAt = max(s.startedAt, now)
         s.endedAt = endedAt
+        let ids = Set(s.statuses(in: areas).map(\.item.id))
+        if s.selectedItemIDs != nil {
+            s.results = s.results.filter { ids.contains($0.key) }
+            s.names = s.names.filter { ids.contains($0.key) }
+        }
         for ai in areas.indices where s.areaIds.contains(areas[ai].id) {
             for ii in areas[ai].items.indices {
                 let item = areas[ai].items[ii]
+                guard ids.contains(item.id) else { continue }
                 s.names[item.id] = "\(areas[ai].name)・\(item.name)"
                 if s.results[item.id] == nil { s.results[item.id] = .no }
-                if s.results[item.id] == .yes { areas[ai].items[ii].lastDone = endedAt }
+                if s.results[item.id] == .yes {
+                    areas[ai].items[ii].lastDone = max(item.lastDone ?? endedAt, endedAt)
+                }
             }
         }
         history.removeAll { $0.id == s.id }
@@ -148,7 +174,7 @@ public struct CleaningBook: Codable, Hashable, Sendable {
 
     /// 箇所の履歴（新しい順の、清掃した日）
     public func doneDates(itemId: String) -> [EpochMs] {
-        history.compactMap { s in s.results[itemId] == .yes ? s.endedAt : nil }
+        history.compactMap { s in s.results[itemId] == .yes ? s.endedAt : nil }.sorted(by: >)
     }
 
     /// 場所ごとの達成率：頻度のある箇所のうち、目標日を過ぎていない割合

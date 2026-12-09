@@ -88,6 +88,108 @@ extension AppModel {
     @discardableResult
     func saveCleaning(_ b: CleaningBook, message: String? = nil) -> Bool { setLifeValue(.cleaning, b, message: message) }
 
+    func startCleaning(areaIDs: Set<String>, itemIDs: Set<String>?, linkedTaskID: String?) -> Bool {
+        let at = now
+        return updateCleaning { book in
+            guard book.active == nil else { throw RepositoryError("進行中の清掃があります") }
+            let areas = book.areas.filter { areaIDs.contains($0.id) }
+            let items = areas.flatMap(\.items)
+            let picked = itemIDs.map { Set(items.map(\.id)).intersection($0) }
+            guard !items.isEmpty, picked?.isEmpty != true else { throw RepositoryError("清掃する箇所を選んでください") }
+            let linked = linkedTaskID.flatMap { repo.task($0) }.flatMap { task in
+                task.specType == .cleaning && !task.isDone && !task.isCancelled && !task.isArchived ? task : nil
+            }
+            if linkedTaskID != nil && linked == nil { throw RepositoryError("この清掃タスクは開始できません") }
+            if let linked {
+                if linked.status == .notStarted { try repo.taskAction(linked.id, .start) }
+                if linked.status == .paused { try repo.taskAction(linked.id, .resume) }
+            }
+            book.active = CleaningSession(startedAt: at, areaIds: areas.map(\.id),
+                                          taskID: linked?.id, selectedItemIDs: picked)
+        }
+    }
+
+    func finishCleaning(sessionID: String, areaID: String? = nil) -> CleaningSession? {
+        let at = now
+        var saved: CleaningSession?
+        let message = cleaning.active?.taskID == nil ? "清掃を記録しました" : nil
+        let ok = updateCleaning(undoMessage: message) { book in
+            guard let session = book.active, session.id == sessionID else {
+                throw RepositoryError("清掃の状態が変わりました。開き直して確認してください")
+            }
+            if let areaID {
+                saved = book.finishArea(areaID, at: at)
+            } else {
+                saved = book.finish(at: at)
+            }
+            guard saved != nil else { throw RepositoryError("この場所の清掃はすでに記録されています") }
+            if book.active == nil, let taskID = session.taskID, let task = repo.task(taskID),
+               !task.isDone, !task.isCancelled, !task.isArchived, task.status != .notStarted {
+                try repo.taskAction(taskID, .finish)
+            }
+        }
+        return ok ? saved : nil
+    }
+
+    func setCleaningStatus(_ status: CleaningStatus, itemID: String, sessionID: String,
+                           expected: CleaningStatus) -> Bool {
+        updateCleaning { book in
+            guard var session = book.active, session.id == sessionID,
+                  session.statuses(in: book.areas).contains(where: { $0.item.id == itemID && $0.status == expected }) else {
+                throw RepositoryError("清掃箇所の状態が変わりました。開き直して確認してください")
+            }
+            session.results[itemID] = status
+            book.active = session
+        }
+    }
+
+    func addCleaningArea(_ areaID: String, to sessionID: String) -> Bool {
+        updateCleaning { book in
+            guard var session = book.active, session.id == sessionID,
+                  let area = book.areas.first(where: { $0.id == areaID && !$0.items.isEmpty }) else {
+                throw RepositoryError("清掃の状態が変わりました。開き直して確認してください")
+            }
+            guard !session.areaIds.contains(areaID) else { return }
+            session.areaIds.append(areaID)
+            session.selectedItemIDs?.formUnion(area.items.map(\.id))
+            book.active = session
+        }
+    }
+
+    private func updateCleaning(undoMessage: String? = nil, _ edit: (inout CleaningBook) throws -> Void) -> Bool {
+        var revision: (before: JSONValue, after: JSONValue)?
+        let ok = perform {
+            try repo.store.transaction {
+                let previous = repo.settings().raw[LifeKey.cleaning.rawValue]
+                var book = try previous.flatMap { $0 == .null ? nil : try $0.decode(CleaningBook.self) } ?? .template()
+                try edit(&book)
+                var settings = repo.settings()
+                let encoded = try JSONValue.from(book)
+                settings.raw = settings.raw.merging(.object([LifeKey.cleaning.rawValue: encoded]))
+                repo.store.putSettings(settings.json)
+                if book.active?.taskID == nil {
+                    revision = (previous ?? .null, encoded)
+                }
+            }
+        }
+        if ok, let undoMessage, let revision {
+            toast = Toast(text: undoMessage, undo: { [weak self] in
+                self?.perform {
+                    guard let self else { return }
+                    try self.repo.store.transaction {
+                        var current = self.repo.settings()
+                        guard current.raw[LifeKey.cleaning.rawValue] == revision.after else {
+                            throw RepositoryError("このあとに別の清掃記録があるため、元に戻せません")
+                        }
+                        current.raw = current.raw.merging(.object([LifeKey.cleaning.rawValue: revision.before]))
+                        self.repo.store.putSettings(current.json)
+                    }
+                }
+            })
+        }
+        return ok
+    }
+
     // MARK: 朝
 
     var morning: MorningRoutine { lifeValue(.morning, as: MorningRoutine.self) ?? .template() }

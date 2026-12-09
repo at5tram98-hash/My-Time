@@ -150,7 +150,7 @@ extension CleaningBook {
     public func areaState(_ area: CleaningArea, now: EpochMs, time: DomainTime = .current) -> CleaningAreaState {
         guard !area.items.isEmpty else { return .unrecorded }
         if let active, active.areaIds.contains(area.id) {
-            let statuses = area.items.map { active.results[$0.id] ?? .no }
+            let statuses = active.items(in: area).map { active.results[$0.id] ?? .no }
             let completion = CleaningSession.completion(statuses)
             return completion.done > 0 && completion.done < completion.total ? .partial : .inProgress
         }
@@ -172,17 +172,21 @@ extension CleaningBook {
     @discardableResult
     public mutating func finishArea(_ areaID: String, at now: EpochMs) -> CleaningSession? {
         guard var session = active, session.areaIds.contains(areaID), let area = areas.first(where: { $0.id == areaID }) else { return nil }
-        let ids = Set(area.items.map(\.id))
+        let ids = Set(session.items(in: area).map(\.id))
+        guard !ids.isEmpty else { return nil }
         let baseID = "\(session.id)/\(areaID)"
         var recordID = baseID, sequence = 1
         while history.contains(where: { $0.id == recordID }) { sequence += 1; recordID = "\(baseID)/\(sequence)" }
-        let roomSession = CleaningSession(id: recordID, startedAt: session.startedAt, areaIds: [areaID], results: session.results.filter { ids.contains($0.key) }, names: session.names.filter { ids.contains($0.key) })
+        let roomSession = CleaningSession(id: recordID, startedAt: session.startedAt, areaIds: [areaID],
+                                          results: session.results.filter { ids.contains($0.key) },
+                                          names: session.names.filter { ids.contains($0.key) }, selectedItemIDs: session.selectedItemIDs.map { _ in ids })
         var part = CleaningBook(areas: areas, history: history, active: roomSession, layout: layout)
         guard let saved = part.finish(at: max(session.startedAt, now)) else { return nil }
         areas = part.areas; history = part.history
         session.areaIds.removeAll { $0 == areaID }
         session.results = session.results.filter { !ids.contains($0.key) }
         session.names = session.names.filter { !ids.contains($0.key) }
+        session.selectedItemIDs?.subtract(ids)
         active = session.areaIds.isEmpty ? nil : session
         return saved
     }

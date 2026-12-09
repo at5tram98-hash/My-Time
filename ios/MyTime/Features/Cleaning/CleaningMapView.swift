@@ -257,24 +257,26 @@ struct CleaningAreaSheet: View {
     @State private var confirmPartial = false
     @State private var feedback = 0
     private var area: CleaningArea? { model.cleaning.areas.first { $0.id == areaID } }
-    private var isActive: Bool { model.cleaning.active?.areaIds.contains(areaID) == true }
 
     var body: some View {
         NavigationStack {
             Form {
                 if let area {
+                    let session = model.cleaning.active
+                    let isActive = session?.areaIds.contains(areaID) == true
+                    let items = isActive ? session?.items(in: area) ?? [] : area.items
                     Section {
                         let state = model.cleaning.areaState(area, now: model.now, time: model.time)
                         Label(state.label, systemImage: cleaningSymbol(state)).foregroundStyle(cleaningColor(state))
-                        if isActive, let active = model.cleaning.active {
-                            let result = CleaningSession.completion(area.items.map { active.results[$0.id] ?? .no })
+                        if isActive, let active = session {
+                            let result = CleaningSession.completion(items.map { active.results[$0.id] ?? .no })
                             ProgressView(value: Double(result.done), total: Double(max(1, result.total)))
                             Text("\(result.done) / \(result.total)箇所を清掃").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Section("清掃箇所") {
-                        ForEach(area.items) { item in
-                            let status = model.cleaning.active?.results[item.id] ?? .no
+                        ForEach(items) { item in
+                            let status = session?.results[item.id] ?? .no
                             Button { set(item.id, status: status == .yes ? .no : .yes) } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: isActive && status == .yes ? "checkmark.circle.fill" : isActive && status == .skip ? "minus.circle" : "circle")
@@ -298,7 +300,7 @@ struct CleaningAreaSheet: View {
                     Section {
                         if isActive {
                             Button("この部屋の清掃を記録", systemImage: "checkmark") {
-                                let results = area.items.map { model.cleaning.active?.results[$0.id] ?? .no }
+                                let results = items.map { session?.results[$0.id] ?? .no }
                                 if results.contains(.no) { confirmPartial = true } else { finish() }
                             }
                         } else {
@@ -319,20 +321,23 @@ struct CleaningAreaSheet: View {
         }
     }
     private func start() {
-        var book = model.cleaning
-        if book.active == nil { book.active = CleaningSession(startedAt: model.now, areaIds: [areaID]) }
-        else if book.active?.areaIds.contains(areaID) != true { book.active?.areaIds.append(areaID) }
-        if model.saveCleaning(book) { feedback += 1 }
+        if let session = model.cleaning.active {
+            if model.addCleaningArea(areaID, to: session.id) { feedback += 1 }
+        } else if model.startCleaning(areaIDs: [areaID], itemIDs: nil, linkedTaskID: nil) {
+            feedback += 1
+        }
     }
     private func set(_ id: String, status: CleaningStatus) {
-        guard isActive else { return }
-        var book = model.cleaning; book.active?.results[id] = status
-        if model.saveCleaning(book) { feedback += 1 }
+        guard let session = model.cleaning.active else { return }
+        let before = session.results[id] ?? .no
+        guard before != status else { return }
+        if model.setCleaningStatus(status, itemID: id, sessionID: session.id, expected: before) { feedback += 1 }
     }
     private func finish() {
-        var book = model.cleaning
-        guard book.finishArea(areaID, at: model.now) != nil else { return }
-        if model.saveCleaning(book, message: "清掃を記録しました") { feedback += 1; dismiss() }
+        if let session = model.cleaning.active, model.finishCleaning(sessionID: session.id, areaID: areaID) != nil {
+            feedback += 1
+            dismiss()
+        }
     }
 }
 

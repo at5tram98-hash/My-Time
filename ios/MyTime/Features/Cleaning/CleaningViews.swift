@@ -9,6 +9,7 @@ struct CleaningHomeView: View {
     @Environment(\.myTimeBeta) private var beta
     @State private var choosing = false
     @State private var running = false
+    @State private var planning = false
     @State private var displayMapState = true
     /// マップ・リストのどちらを出すか（次に開いたときも同じ）
     @AppStorage("cleaning.displayMap") private var displayMapSaved = true
@@ -34,6 +35,13 @@ struct CleaningHomeView: View {
         List {
             // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
             if !beta { hero(book, neglected: neglectedAll.count) }
+            if book.active == nil {
+                Section {
+                    Button("空き時間でできる清掃", systemImage: "timer") { planning = true }
+                        .disabled(CleaningPlan.dueItems(in: book, at: now, time: model.time).isEmpty)
+                        .accessibilityIdentifier("cleaning.plan")
+                }
+            }
             Section {
                 Picker("表示", selection: displayBinding.animation(.snappy)) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
             }.listRowBackground(Color.clear)
@@ -79,6 +87,9 @@ struct CleaningHomeView: View {
             }
 
             if !displayMap || dynamicTypeSize.isAccessibilitySize {
+            if book.areas.isEmpty {
+                ContentUnavailableView("清掃する場所を追加してください", systemImage: "house")
+            }
             ForEach(book.areas) { a in
                 Section {
                     ForEach(a.items) { i in
@@ -145,6 +156,7 @@ struct CleaningHomeView: View {
         .betaAnimation(value: displayMap)
         .betaAnimation(value: book.active?.id)
         .sheet(isPresented: $choosing) { CleaningStartSheet { running = true }.environment(model) }
+        .sheet(isPresented: $planning) { CleaningQuickPlanSheet { running = true }.environment(model) }
         .sheet(item: $selectedArea) { CleaningAreaSheet(areaID: $0.id).environment(model) }
         .navigationDestination(isPresented: $running) { CleaningSessionView() }
     }
@@ -279,6 +291,7 @@ struct CleaningStartSheet: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String> = []
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -286,15 +299,16 @@ struct CleaningStartSheet: View {
                 HStack {
                     Text("今回清掃する場所を選んでください").font(.subheadline).foregroundStyle(.secondary)
                     Spacer()
-                    Button(selected.count == book.areas.count ? "すべて外す" : "すべて選ぶ") {
-                        selected = selected.count == book.areas.count ? [] : Set(book.areas.map(\.id))
+                    Button(selected == available ? "すべて外す" : "すべて選ぶ") {
+                        selected = selected == available ? [] : available
                     }
                     .font(.subheadline.weight(.semibold))
+                    .disabled(available.isEmpty)
                 }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
                     ForEach(book.areas) { a in
                         let on = selected.contains(a.id)
-                        let due = a.items.filter { ($0.overdueDays(now: model.now, time: model.time) ?? 0) > 0 || ($0.frequency != nil && $0.lastDone == nil) }.count
+                        let due = dueItems.filter { $0.areaID == a.id }.count
                         Button {
                             if on { selected.remove(a.id) } else { selected.insert(a.id) }
                         } label: {
@@ -306,7 +320,7 @@ struct CleaningStartSheet: View {
                                         .contentTransition(.symbolEffect(.replace))
                                 }
                                 Text(a.name).font(.headline).foregroundStyle(on ? .white : .primary)
-                                Text("\(a.items.count)箇所" + (due > 0 ? "・\(due)箇所が目標日を過ぎています" : ""))
+                                Text("\(a.items.count)箇所" + (due > 0 ? "・今日までに\(due)箇所" : ""))
                                     .font(.caption).foregroundStyle(on ? .white.opacity(0.85) : .secondary).lineLimit(2).multilineTextAlignment(.leading)
                             }
                             .padding(14)
@@ -315,7 +329,14 @@ struct CleaningStartSheet: View {
                         }
                         .buttonStyle(PressableStyle())
                         .accessibilityAddTraits(on ? .isSelected : [])
+                        .disabled(a.items.isEmpty)
+                        .accessibilityIdentifier("cleaning.pick.\(a.id)")
                     }
+                }
+                if !selected.isEmpty {
+                    let items = book.areas.filter { selected.contains($0.id) }.flatMap(\.items)
+                    Text("\(items.count)箇所・約\(items.reduce(0) { $0 + $1.planningMinutes })分")
+                        .font(.subheadline.weight(.medium)).monospacedDigit()
                 }
             }
             .padding()
@@ -329,7 +350,7 @@ struct CleaningStartSheet: View {
                         start()
                     }
                     .fontWeight(.semibold)
-                    .disabled(selected.isEmpty)
+                    .disabled(available.isDisjoint(with: selected) || book.active != nil)
                 }
             }
         }
@@ -338,26 +359,85 @@ struct CleaningStartSheet: View {
 
     /// 清掃の回とタスクの開始を1回の保存で（どちらかだけが始まった状態を作らない。失敗したらこの画面のまま）
     private func start() {
-        let task = router.cleaningTaskID.flatMap { id in model.tasks.first { $0.id == id && !$0.isDone } }
-        var b = model.cleaning
-        b.active = CleaningSession(startedAt: model.now, areaIds: book.areas.map(\.id).filter { selected.contains($0) }, taskID: task?.id)
-        let json: JSONValue
-        do { json = try JSONValue.from(b) } catch { model.errorMessage = error.localizedDescription; return }
-        let ok = model.perform {
-            try model.repo.store.transaction {
-                if let task, task.status == .notStarted { try model.repo.taskAction(task.id, .start) }
-                else if let task, task.status == .paused { try model.repo.taskAction(task.id, .resume) }
-                var current = model.repo.settings()
-                current.raw = current.raw.merging(.object([LifeKey.cleaning.rawValue: json]))
-                model.repo.store.putSettings(current.json)
-            }
-        }
-        guard ok else { return }
+        guard model.startCleaning(areaIDs: selected.intersection(available), itemIDs: nil, linkedTaskID: router.cleaningTaskID) else { return }
         router.cleaningTaskID = nil
         dismiss(); onStart()
     }
 
     private var book: CleaningBook { model.cleaning }
+    private var available: Set<String> { Set(book.areas.filter { !$0.items.isEmpty }.map(\.id)) }
+    private var dueItems: [CleaningPlan.Entry] { CleaningPlan.dueItems(in: book, at: model.now, time: model.time) }
+}
+
+private struct CleaningQuickPlanSheet: View {
+    var onStart: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
+    @State private var budget = 15
+
+    var body: some View {
+        let due = CleaningPlan.dueItems(in: model.cleaning, at: model.now, time: model.time)
+        let plan = CleaningPlan.fitting(due, minutes: budget)
+        NavigationStack {
+            List {
+                Section {
+                    Picker("使える時間", selection: $budget) {
+                        ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0)分").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("cleaning.minutes")
+                } header: { Text("使える時間") }
+
+                if plan.entries.isEmpty {
+                    ContentUnavailableView("この時間に入る清掃はありません", systemImage: "timer",
+                                           description: Text("使える時間を長くすると候補が出ます。"))
+                } else {
+                    Section {
+                        ForEach(plan.entries) { entry in
+                            LabeledContent {
+                                Text("約\(entry.item.planningMinutes)分")
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(entry.item.name)
+                                    Text("\(entry.areaName)・\(timingLabel(entry.timing))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("\(plan.entries.count)箇所・約\(plan.totalMinutes)分")
+                    } footer: {
+                        Text("目標日を過ぎた箇所や、まだ記録がない箇所から選びます。時間の設定がない箇所は5分を目安にします。")
+                    }
+                }
+            }
+            .navigationTitle("空き時間で清掃")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("開始") {
+                        if model.startCleaning(areaIDs: Set(plan.entries.map(\.areaID)), itemIDs: Set(plan.entries.map(\.item.id)),
+                                               linkedTaskID: router.cleaningTaskID) {
+                            router.cleaningTaskID = nil
+                            dismiss()
+                            onStart()
+                        }
+                    }
+                    .disabled(plan.entries.isEmpty || model.cleaning.active != nil)
+                }
+            }
+        }
+    }
+
+    private func timingLabel(_ timing: CleaningPlan.Entry.Timing) -> String {
+        switch timing {
+        case .overdue(let days): return "\(days)日過ぎ"
+        case .dueToday: return "今日が目標日"
+        case .unrecorded: return "記録なし"
+        }
+    }
 }
 
 // MARK: - 清掃中：箇所ごとのカード（Yes／No／対象外）
@@ -368,6 +448,16 @@ struct CleaningSessionView: View {
     @State private var summary: CleaningSession?
     @State private var tap = 0
     @State private var confirmFinish = false
+    @State private var onlyRemaining = false
+    @State private var lastChange: Change?
+
+    private struct Change {
+        let sessionID: String
+        let itemID: String
+        let name: String
+        let before: CleaningStatus
+        let after: CleaningStatus
+    }
 
     var body: some View {
         let book = model.cleaning
@@ -390,9 +480,26 @@ struct CleaningSessionView: View {
                         }
                         .padding(16)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        ForEach(book.areas.filter { s.areaIds.contains($0.id) }) { a in
+                        Toggle("まだの箇所だけ表示", isOn: $onlyRemaining)
+                            .tint(.teal)
+                        if onlyRemaining && c.done == c.total {
+                            ContentUnavailableView("未完了の箇所はありません", systemImage: "checkmark.circle")
+                        }
+                        if let lastChange, lastChange.sessionID == s.id, s.results[lastChange.itemID] == lastChange.after {
+                            Button("「\(lastChange.name)」を元に戻す", systemImage: "arrow.uturn.backward") {
+                                if model.setCleaningStatus(lastChange.before, itemID: lastChange.itemID, sessionID: s.id,
+                                                           expected: lastChange.after) {
+                                    self.lastChange = nil
+                                    tap += 1
+                                }
+                            }.buttonStyle(.bordered)
+                        }
+                        ForEach(book.areas.filter { a in
+                            s.items(in: a).contains { !onlyRemaining || (s.results[$0.id] ?? .no) == .no }
+                        }) { a in
                             VStack(alignment: .leading, spacing: 10) {
-                                let ac = CleaningSession.completion(a.items.map { s.results[$0.id] ?? .no })
+                                let selected = s.items(in: a)
+                                let ac = CleaningSession.completion(selected.map { s.results[$0.id] ?? .no })
                                 HStack {
                                     Label(a.name, systemImage: a.symbol).font(.headline).foregroundStyle(.teal)
                                     Spacer()
@@ -400,7 +507,9 @@ struct CleaningSessionView: View {
                                         .contentTransition(.numericText())
                                 }
                                 ProgressView(value: ac.ratio ?? 0).tint(.teal).animation(Motion.value, value: ac.done)
-                                ForEach(a.items) { i in card(i, status: s.results[i.id] ?? .no) }
+                                ForEach(selected.filter { !onlyRemaining || (s.results[$0.id] ?? .no) == .no }) { item in
+                                    card(item, status: s.results[item.id] ?? .no, sessionID: s.id)
+                                }
                             }
                         }
                     }
@@ -439,10 +548,10 @@ struct CleaningSessionView: View {
         } message: { Text("「No」の箇所は清掃していないものとして記録します。") }
     }
 
-    private func card(_ i: CleaningItem, status: CleaningStatus) -> some View {
+    private func card(_ i: CleaningItem, status: CleaningStatus, sessionID: String) -> some View {
         HStack(spacing: 10) {
             // 名前を押すだけで「Yes」（もう一度押すと「No」に戻す）
-            Button { set(i.id, status == .yes ? .no : .yes) } label: {
+            Button { set(i, to: status == .yes ? .no : .yes, from: status, sessionID: sessionID) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(i.name).font(.body.weight(.semibold)).strikethrough(status == .skip).foregroundStyle(status == .skip ? .secondary : .primary)
                     Text(i.lastDone.map { "前回 \(model.time.dayLabel($0))" } ?? "未記録").font(.caption).foregroundStyle(.secondary)
@@ -456,9 +565,9 @@ struct CleaningSessionView: View {
             HStack(spacing: 4) {
                 ForEach(CleaningStatus.allCases, id: \.self) { x in
                     let on = x == status
-                    Button { set(i.id, x) } label: {
+                    Button { set(i, to: x, from: status, sessionID: sessionID) } label: {
                         Text(x.label).font(.caption.weight(.bold))
-                            .frame(minWidth: x == .skip ? 50 : 40, minHeight: 34)
+                            .frame(minWidth: x == .skip ? 50 : 44, minHeight: 44)
                             .scaleEffect(on ? 1.06 : 1)
                             .foregroundStyle(on ? .white : color(x))
                             .background(Capsule().fill(on ? AnyShapeStyle(color(x).gradient) : AnyShapeStyle(color(x).opacity(0.12))))
@@ -477,37 +586,21 @@ struct CleaningSessionView: View {
 
     private func color(_ x: CleaningStatus) -> Color { x == .yes ? .green : x == .no ? .orange : .gray }
 
-    private func set(_ id: String, _ x: CleaningStatus) {
-        var b = model.cleaning
-        b.active?.results[id] = x
-        if model.saveCleaning(b) { tap += 1 }
+    private func set(_ item: CleaningItem, to status: CleaningStatus, from previous: CleaningStatus, sessionID: String) {
+        guard status != previous else { return }
+        if model.setCleaningStatus(status, itemID: item.id, sessionID: sessionID, expected: previous) {
+            lastChange = Change(sessionID: sessionID, itemID: item.id, name: item.name, before: previous, after: status)
+            tap += 1
+        }
     }
 
     /// 清掃の記録と、清掃のタスクの完了を1回の保存で（タスクから始めた回だけ。ほかのタスクは変えない）
     private func finish() {
-        var b = model.cleaning
-        let taskID = b.active?.taskID
-        let s = b.finish(at: model.now)
-        guard let taskID, let task = model.tasks.first(where: { $0.id == taskID }), !task.isDone, task.status != .notStarted else {
-            if model.saveCleaning(b, message: "清掃を記録しました") { withAnimation(.snappy) { summary = s } }
-            return
-        }
-        let json: JSONValue
-        do { json = try JSONValue.from(b) } catch { model.errorMessage = error.localizedDescription; return }
-        let ok = model.perform {
-            try model.repo.store.transaction {
-                var current = model.repo.settings()
-                current.raw = current.raw.merging(.object([LifeKey.cleaning.rawValue: json]))
-                model.repo.store.putSettings(current.json)
-                try model.repo.taskAction(taskID, .finish)
-            }
-        }
-        if ok { withAnimation(.snappy) { summary = s } }
+        guard let active = model.cleaning.active, let result = model.finishCleaning(sessionID: active.id) else { return }
+        withAnimation(.snappy) { summary = result }
     }
 
     private func summaryView(_ s: CleaningSession) -> some View {
-        let done = s.results.filter { $0.value == .yes }.map { s.names[$0.key] ?? "" }.sorted()
-        let undone = s.results.filter { $0.value == .no }.map { s.names[$0.key] ?? "" }.sorted()
         let mins = Int(((s.endedAt ?? s.startedAt) - s.startedAt) / MINUTE)
         return List {
             Section {
@@ -519,8 +612,7 @@ struct CleaningSessionView: View {
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 8)
             }
-            Section("清掃した（\(done.count)）") { ForEach(done, id: \.self) { Label($0, systemImage: "checkmark.circle.fill").foregroundStyle(.green) } }
-            if !undone.isEmpty { Section("まだの箇所（\(undone.count)）") { ForEach(undone, id: \.self) { Label($0, systemImage: "circle").foregroundStyle(.orange) } } }
+            CleaningResultSections(session: s)
             Section { Button("閉じる") { dismiss() } }
         }
     }
@@ -530,13 +622,29 @@ struct CleaningSessionView: View {
 
 struct CleaningHistoryView: View {
     @Environment(AppModel.self) private var model
+    @State private var query = ""
+    @State private var recentOnly = true
+
     var body: some View {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let from = model.time.startOfDay(model.time.addDays(model.now, -29))
         let h = model.cleaning.history
+            .filter { !recentOnly || ($0.endedAt ?? $0.startedAt) >= from }
+            .filter { search.isEmpty || $0.names.values.contains { $0.localizedStandardContains(search) } }
+            .sorted { (($0.endedAt ?? $0.startedAt), $0.id) > (($1.endedAt ?? $1.startedAt), $1.id) }
         List {
-            if h.isEmpty { ContentUnavailableView("まだ記録がありません", systemImage: "clock") }
+            Toggle("過去30日だけ", isOn: $recentOnly)
+            if h.isEmpty {
+                ContentUnavailableView(search.isEmpty ? "この期間に記録がありません" : "一致する清掃がありません",
+                                       systemImage: search.isEmpty ? "clock" : "magnifyingglass")
+            }
             ForEach(h) { s in
                 let c = CleaningSession.completion(Array(s.results.values))
-                VStack(alignment: .leading, spacing: 3) {
+                NavigationLink {
+                    List { CleaningResultSections(session: s) }
+                        .navigationTitle("清掃の記録")
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text("\(model.time.dayLabel(s.startedAt)) \(model.hm(s.startedAt))").font(.subheadline.weight(.semibold))
                         Spacer()
@@ -544,10 +652,34 @@ struct CleaningHistoryView: View {
                     }
                     Text("清掃 \(c.done)・まだ \(c.total - c.done)・対象外 \(s.results.values.filter { $0 == .skip }.count)・\(Int(((s.endedAt ?? s.startedAt) - s.startedAt) / MINUTE))分")
                         .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .navigationTitle("清掃の履歴")
+        .searchable(text: $query, prompt: "場所・箇所で検索")
+    }
+}
+
+private struct CleaningResultSections: View {
+    let session: CleaningSession
+
+    var body: some View {
+        resultSection("清掃した", status: .yes, symbol: "checkmark.circle.fill", tint: .green)
+        resultSection("まだの箇所", status: .no, symbol: "circle", tint: .orange)
+        resultSection("今回は対象外", status: .skip, symbol: "minus.circle", tint: .secondary)
+    }
+
+    @ViewBuilder private func resultSection(_ title: String, status: CleaningStatus, symbol: String, tint: Color) -> some View {
+        let ids = session.results.keys.filter { session.results[$0] == status }
+            .sorted { (session.names[$0] ?? "", $0) < (session.names[$1] ?? "", $1) }
+        if !ids.isEmpty {
+            Section("\(title)（\(ids.count)）") {
+                ForEach(ids, id: \.self) { id in
+                    Label(session.names[id] ?? "名前の記録なし", systemImage: symbol).foregroundStyle(tint)
+                }
+            }
+        }
     }
 }
 
@@ -622,6 +754,14 @@ struct CleaningItemEditor: View {
     var body: some View {
         Form {
             Section { TextField("箇所の名前", text: $item.name) }
+            Section("かかる時間") {
+                Toggle("目安を設定", isOn: Binding(get: { item.estimatedMinutes != nil }, set: { item.estimatedMinutes = $0 ? 5 : nil }))
+                if item.estimatedMinutes != nil {
+                    Stepper("約\(item.planningMinutes)分", value: Binding(get: { item.planningMinutes }, set: { item.estimatedMinutes = $0 }), in: 1...180)
+                } else {
+                    Text("空き時間の提案では5分として計算します。").foregroundStyle(.secondary)
+                }
+            }
             Section {
                 Toggle("頻度の目標", isOn: Binding(get: { item.frequency != nil }, set: { item.frequency = $0 ? .weekly : nil }))
                 if let f = item.frequency {
