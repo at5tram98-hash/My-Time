@@ -257,7 +257,7 @@ struct CalendarScreen: View {
         .accessibilityHint("押すたびに日、週、月の表示が切り替わります")
         .contextMenu {
             Button("今日へ移動", systemImage: "calendar.badge.clock") { goToday() }
-            Button("日付を指定して移動", systemImage: "calendar.badge.magnifyingglass") { pickingDate = true }
+            Button("日付を指定して移動", systemImage: "arrowshape.turn.up.right") { pickingDate = true }
             Button("年の表示", systemImage: "calendar") {
                 visibleMonth = mode == "month" ? visibleMonth : selected
                 mode = "month"
@@ -513,7 +513,7 @@ struct CalendarScreen: View {
                 if !beta { modeButton("年", "square.grid.3x3", "year") }
             }
             Section {
-                Button("日付を指定して移動", systemImage: "calendar.badge.magnifyingglass") { pickingDate = true }
+                Button("日付を指定して移動", systemImage: "arrowshape.turn.up.right") { pickingDate = true }
             }
             if mode == "month" {
                 Section("月の表示") {
@@ -711,9 +711,9 @@ struct AgendaList: View {
                 // 空の日を隠していて、どの日にも何もないとき：何もない画面にしない
                 if allEmpty {
                     ContentUnavailableView {
-                        Label("この先\(total)日は予定がありません", systemImage: "calendar")
+                        Label("予定はありません", systemImage: "calendar")
                     } description: {
-                        Text("\(model.time.dayLabel(from))から\(model.time.dayLabel(model.time.addDays(to, -1)))まで")
+                        Text("\(model.time.dayLabel(from))〜\(model.time.dayLabel(model.time.addDays(to, -1)))\n（\(total)日間）")
                     } actions: {
                         let st = model.defaultStart(on: from)
                         Button("予定を追加") { router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) }

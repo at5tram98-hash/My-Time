@@ -12,6 +12,9 @@ struct EventDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var confirmDelete = false
+    /// 準備のタスクを書き足す欄
+    @State private var prepTitle = ""
+    @FocusState private var prepFocused: Bool
     @State private var openBelongings = false
     @State private var deleted = 0
     @State private var copyOccurrence: EventOccurrence?
@@ -138,7 +141,7 @@ struct EventDetailView: View {
                         }
                         // この予定のための準備のタスク（文章で追加などで作ったもの）。押すとそのタスク
                         let prep = model.tasks.filter { $0.sourceEventId == ev.id && !$0.isCancelled }.sorted { (taskAnchor($0) ?? .max) < (taskAnchor($1) ?? .max) }
-                        if !prep.isEmpty {
+                        if !prep.isEmpty || end > model.now {
                             Section {
                                 ForEach(prep, id: \.id) { t in
                                     Button { router.open(.task(t.id)) } label: {
@@ -149,9 +152,27 @@ struct EventDetailView: View {
                                             if let s = t.plannedStart { Text("\(model.time.dayLabel(s)) \(model.hm(s))").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
                                         }
                                     }
+                                    // 右へなぞって完了（もう一度なぞると戻す）。開かずに片づけられる
+                                    .swipeActions(edge: .leading) {
+                                        Button(t.isDone ? "戻す" : "完了", systemImage: t.isDone ? "arrow.uturn.backward" : "checkmark") { togglePrep(t) }
+                                            .tint(t.isDone ? .gray : .green)
+                                    }
+                                }
+                                // この予定の準備を書き足す（予定の日のタスクになる。続けて入力できる）
+                                if end > model.now {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "plus.circle.fill").foregroundStyle(Color.accentColor)
+                                        TextField("準備を追加（例：資料を印刷）", text: $prepTitle)
+                                            .focused($prepFocused)
+                                            .submitLabel(.done)
+                                            .onSubmit { addPrep(ev, deadline: start) }
+                                    }
                                 }
                             } header: {
-                                HStack { Text("準備"); Spacer(); Text("\(prep.filter(\.isDone).count)/\(prep.count)").monospacedDigit() }
+                                HStack {
+                                    Text("準備"); Spacer()
+                                    if !prep.isEmpty { Text("\(prep.filter(\.isDone).count)/\(prep.count)").monospacedDigit() }
+                                }
                             }
                         }
                         // カレンダーのその日・時刻で見る（検索や通知から開いたとき）
@@ -439,13 +460,48 @@ struct EventDetailView: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    /// 準備のタスクを完了にする・戻す（振ると取り消せる）
+    private func togglePrep(_ t: MTTask) {
+        let snap = t
+        if t.isDone {
+            model.perform("未完了に戻しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.taskAction(t.id, .undoFinish) }
+        } else {
+            model.perform("「\(t.title)」を完了しました", undo: { try model.repo.saveTask(snap, isNew: false) }) {
+                if t.status == .notStarted { try model.repo.taskAction(t.id, .start) }
+                try model.repo.taskAction(t.id, .finish)
+            }
+        }
+    }
+
+    /// 準備のタスクを作る（この予定につながり、予定の日に入る）
+    private func addPrep(_ ev: MTEvent, deadline: EpochMs) {
+        let title = prepTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        var t = MTTask.make(title: title, now: model.now, id: model.repo.newId())
+        t.sourceEventId = ev.id
+        // その予定の日に入れる（今日より前にはしない）
+        let day = model.time.startOfDay(max(deadline, model.now))
+        t.extra = .object(["onDay": .number(Double(day))])
+        let id = t.id
+        if model.perform("準備を追加しました", undo: { try model.repo.deleteTask(id) }, { try model.repo.saveTask(t, isNew: true) }) {
+            prepTitle = ""
+            prepFocused = true
+        }
+    }
+
     private func duplicate(_ ev: MTEvent, start: EpochMs, end: EpochMs) {
         var copy = MTEvent.make(title: ev.title, calendarId: ev.calendarId, start: end, end: end + (end - start), now: model.now, id: model.repo.newId())
         copy.notes = ev.notes
         copy.extra = ev.extra
         copy.employerId = ev.employerId
+        // 授業の教室・科目、終わったら隠す設定も引き継ぐ（複製すると授業の情報が消えていた）
+        copy.classInfo = ev.classInfo
+        copy.hideAfterEnd = ev.hideAfterEnd
         let id = copy.id
-        if model.perform("複製しました（\(model.hm(copy.start))〜）", undo: { try model.repo.deleteEvent(id) }, { try model.repo.saveEvent(copy, isNew: true) }) { dismiss() }
+        // 複製したら、そのまま複製した方を開く（時刻を直しやすい）
+        if model.perform("複製しました（\(model.time.dayLabel(copy.start)) \(model.hm(copy.start))〜）", undo: { try model.repo.deleteEvent(id) }, { try model.repo.saveEvent(copy, isNew: true) }) {
+            router.replace(.event(id))
+        }
     }
 
     private func shareText(_ ev: MTEvent, start: EpochMs, end: EpochMs) -> String {

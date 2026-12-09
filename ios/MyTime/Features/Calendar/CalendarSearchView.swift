@@ -40,10 +40,18 @@ struct CalendarSearchView: View {
                 if query != settled && !query.trimmingCharacters(in: .whitespaces).isEmpty {
                     Section { ForEach(0..<4, id: \.self) { _ in SkeletonRow() } }
                 } else if query.trimmingCharacters(in: .whitespaces).isEmpty && !recent.isEmpty {
-                    Section("最近の検索") {
+                    Section {
                         ForEach(recent, id: \.self) { w in
                             Button { query = w } label: { Label(w, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary) }
                                 .swipeActions { Button("消す", systemImage: "xmark", role: .destructive) { recentRaw = recent.filter { $0 != w }.joined(separator: "\n") } }
+                        }
+                    } header: {
+                        HStack {
+                            Text("最近の検索")
+                            Spacer()
+                            // 最近の検索をまとめて消す
+                            Button("すべて消す") { withAnimation(.snappy) { recentRaw = "" } }
+                                .font(.caption.weight(.semibold)).textCase(nil)
                         }
                     }
                 } else if query.trimmingCharacters(in: .whitespaces).isEmpty {

@@ -915,10 +915,10 @@ struct EditorView: View {
 
     /// 入力の内容をまとめた文字（変更の有無を比べるだけ）
     private var signature: String {
-        [title, notes, spec?.rawValue ?? "", "\(details.count)", "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
+        [title, notes, spec?.rawValue ?? "", details.keys.sorted().map { "\($0)=\(String(describing: details[$0]))" }.joined(separator: ","), "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
          "\(hasDeadline)", "\(deadline.timeIntervalSince1970)", "\(estimate)", "\(hasEstimate)", calendarId, "\(String(describing: rule))", place?.name ?? "", "\(travel ?? -1)",
          "\(notifies)", meetingUrl, "\(links.map { $0.title + $0.url })", color ?? "", category, hideAfterEnd ? "1" : "0", subjectName, room, flagged ? "1" : "0", icon,
-         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", "\(studioValues.count)", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
+         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", studioValues.keys.sorted().map { "\($0)=\(String(describing: studioValues[$0]))" }.joined(separator: ","), taskCalendarId ?? "", place?.address ?? "", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
     }
     private var hasChanges: Bool { loaded && !initialSignature.isEmpty && signature != initialSignature }
 

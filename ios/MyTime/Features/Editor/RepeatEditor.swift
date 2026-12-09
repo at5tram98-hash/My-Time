@@ -35,6 +35,15 @@ struct RepeatEditor: View {
         return a.freq == b.freq && a.interval == b.interval && Set(a.byWeekday ?? []) == Set(b.byWeekday ?? [])
     }
 
+    /// この決まりで次に来る回（はじめの4回）。決めた内容がその場で確かめられる
+    private var nextStarts: [EpochMs] {
+        guard let rule else { return [] }
+        let s = model.time.ms(start)
+        var ev = MTEvent(json: .object(["id": .string("repeat-preview"), "start": .number(Double(s)), "end": .number(Double(s + 3_600_000))]))
+        ev.recurrence = rule
+        return Array(ruleStarts(ev, from: s, to: model.time.addDays(s, 800), time: model.time).sorted().prefix(4))
+    }
+
     var body: some View {
         Form {
             Section {
@@ -117,6 +126,12 @@ struct RepeatEditor: View {
             }
 
             if rule != nil {
+                Section("次の回") {
+                    ForEach(nextStarts, id: \.self) { t in
+                        Text(model.relativeDayLabel(t))
+                            .font(.subheadline).monospacedDigit()
+                    }
+                }
                 Section {
                     Toggle("終わる日を決める", isOn: Binding(get: { rule?.until != nil }, set: { on in
                         withAnimation(.snappy) {
