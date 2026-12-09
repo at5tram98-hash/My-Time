@@ -229,12 +229,13 @@ public struct MorningAlarm: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// now より後の次の鳴る時刻
-    public func next(after now: EpochMs, time: DomainTime = .current) -> EpochMs? {
+    public func next(after now: EpochMs, suppressingDay: EpochMs? = nil, time: DomainTime = .current) -> EpochMs? {
         guard enabled, (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
         var day = time.startOfDay(now)
         for _ in 0..<8 {
             let at = time.at(day: day, hour: hour, minute: minute)
-            if at > now && (weekdays.isEmpty || weekdays.contains(time.weekday(day))) { return at }
+            if at > now && suppressingDay.map({ !time.isSameDay($0, day) }) != false &&
+                (weekdays.isEmpty || weekdays.contains(time.weekday(day))) { return at }
             day = time.addDays(day, 1)
         }
         return nil
@@ -460,8 +461,9 @@ public struct DeparturePlan: Equatable, Sendable {
         guard let travel = travelMinutes, travel >= 0 else {
             return DeparturePlan(eventStart: eventStart, leaveAt: nil, prepStartAt: nil, prepMinutes: est.minutes, travelUnknown: true, unknownSteps: est.unknown)
         }
-        let leave = eventStart - EpochMs(travel) * MINUTE
-        let prep = leave - EpochMs(est.minutes + max(0, routine.bufferMinutes) + MorningAuto.belongingsMinutes) * MINUTE
+        let leave = MorningAuto.scheduleTimes(anchor: eventStart, travel: travel, prep: 0, buffer: 0)?.leave
+        let prep = MorningAuto.scheduleTimes(anchor: eventStart, travel: travel, prep: est.minutes,
+                                             buffer: max(0, routine.bufferMinutes))?.start
         return DeparturePlan(eventStart: eventStart, leaveAt: leave, prepStartAt: prep, prepMinutes: est.minutes, travelUnknown: false, unknownSteps: est.unknown)
     }
 }

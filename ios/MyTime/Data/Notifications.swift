@@ -155,13 +155,12 @@ enum NotificationScheduler {
         // 朝のアラーム：本物のアラーム（AlarmKit）で予約できなかったときだけ、通知で代わりに知らせる
         // （通知はマナーモード・集中モードで鳴らないことがあり、目覚ましと同じではない）
         do {
-            let wokeAt = SmartWakeSettings.read().awakeAt
+            let wokeAt = BetaSettings.isEnabled ? nil : model.wakeRule.awakeAt
             for a in model.morning.alarms where a.enabled && !AlarmService.confirmed.contains("morning:\(a.id)") {
                 var t = now
                 for _ in 0..<7 {
-                    guard let at = a.next(after: t, time: model.time), at <= horizon else { break }
+                    guard let at = a.next(after: t, suppressingDay: wokeAt, time: model.time), at <= horizon else { break }
                     t = at
-                    if !BetaSettings.isEnabled, wokeAt.map({ model.time.isSameDay($0, at) }) == true { continue }
                     all.append(Plan(id: "morning:\(a.id)@\(at)", title: "起床", body: "朝の準備を始める時刻です", at: at, alarm: true, subtitle: model.hm(at)))
                 }
             }

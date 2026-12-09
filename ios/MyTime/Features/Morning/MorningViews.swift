@@ -395,7 +395,7 @@ struct MorningHomeView: View {
                     .foregroundStyle(a.enabled ? Color.primary : Color.secondary)
                 Text((a.label.isEmpty ? "アラーム" : a.label) + "・" + alarmWeekdays(a) + (a.snoozeMinutes > 0 ? "・スヌーズ\(a.snoozeMinutes)分" : ""))
                     .font(.caption).foregroundStyle(.secondary)
-                if let n = a.next(after: model.now, time: model.time) {
+                if let n = a.next(after: model.now, suppressingDay: beta ? nil : model.wakeRule.awakeAt, time: model.time) {
                     Label(nextText(n), systemImage: "alarm").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                 } else {
                     Text("オフ（鳴りません）").font(.caption2).foregroundStyle(.secondary)
@@ -444,7 +444,7 @@ struct MorningHomeView: View {
 
     /// 起床アラームの1行：次に鳴る時刻（大きく）・自動かどうか・数
     private func alarmSummaryRow(_ r: MorningRoutine) -> some View {
-        let next = (r.alarms.filter(\.enabled).compactMap { $0.next(after: model.now, time: model.time) }
+        let next = (r.alarms.filter(\.enabled).compactMap { $0.next(after: model.now, suppressingDay: model.wakeRule.awakeAt, time: model.time) }
                     + (autoWake ? model.autoWakeAlarms.map(\.at).filter { $0 > model.now } : [])).min()
         return HStack(spacing: 12) {
             Image(systemName: "alarm.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)

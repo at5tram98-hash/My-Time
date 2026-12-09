@@ -24,6 +24,29 @@ final class WakeScheduleRuleTests: XCTestCase {
         XCTAssertNil(WakeScheduleRule(leadMinutes: -1).leadMinutes)
         XCTAssertEqual(WakeScheduleRule(leadMinutes: Int.max).leadMinutes, 120)
     }
+
+    func testACompletedWakeKeepsTheFollowingWeeklyOccurrence() {
+        let friday = time.ms(time.calendar.date(from: DateComponents(year: 2026, month: 12, day: 11, hour: 7))!)
+        let alarm = MorningAlarm(hour: 8, minute: 0, weekdays: [5])
+        XCTAssertEqual(alarm.next(after: friday, time: time), friday + HOUR)
+        XCTAssertEqual(alarm.next(after: friday, suppressingDay: friday, time: time), time.addDays(friday + HOUR, 7))
+    }
+
+    func testInvalidPreparationTimesCannotOverflowWakePlanning() {
+        let day = time.startOfDay(10 * DAY)
+        XCTAssertNil(MorningAuto.slot(anchor: day + 10 * HOUR, minutes: Int.max, day: day, time: time))
+        XCTAssertNil(MorningAuto.wakeMinute(firstStart: day + 10 * HOUR, travelMinutes: Int.max, prepMinutes: 15, day: day, time: time))
+        let result = DeparturePlan.make(eventStart: day + 10 * HOUR, travelMinutes: Int.max, routine: .template())
+        XCTAssertNil(result.leaveAt)
+        XCTAssertNil(result.prepStartAt)
+    }
+
+    func testWakeMinuteUsesLocalClockAfterADaylightSavingChange() {
+        let west = DomainTime(timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let anchor = west.ms(west.calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 8))!)
+        let day = west.startOfDay(anchor)
+        XCTAssertEqual(MorningAuto.wakeMinute(firstStart: anchor, travelMinutes: 20, prepMinutes: 38, day: day, time: west), 7 * 60)
+    }
 }
 
 final class MorningWakePreferenceTests: XCTestCase {
