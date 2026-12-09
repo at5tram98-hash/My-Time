@@ -154,7 +154,14 @@ final class LiveActivityCoordinator {
     var activeSummaries: [String] {
         #if canImport(ActivityKit)
         return Activity<MyTimeActivityAttributes>.activities.filter { $0.activityState == .active || "\($0.activityState)" == "pending" }
-            .map { "\(LiveKind(rawValue: $0.attributes.kind)?.label ?? "")：\($0.content.state.title)" + ("\($0.activityState)" == "pending" ? "（予約）" : "") }
+            .map { a in
+                let st = a.content.state
+                // 診断用に、小さい表示の左・状態・次に続くものも添える（何が出ているかを確かめられる）
+                let parts = [st.compactLeading.map { "左:\($0)" }, st.status.map { "状態:\($0)" }, st.after.map { "次:\($0)" },
+                             st.progressSkipped.flatMap { $0 > 0 ? "スキップ:\($0)" : nil }].compactMap { $0 }
+                return "\(LiveKind(rawValue: a.attributes.kind)?.label ?? "")：\(st.title)" + ("\(a.activityState)" == "pending" ? "（予約）" : "")
+                    + (parts.isEmpty ? "" : "［" + parts.joined(separator: "・") + "］")
+            }
         #else
         return []
         #endif
@@ -210,13 +217,21 @@ final class LiveActivityCoordinator {
             let until = c.start + EpochMs(prefs.classEndAfterStart) * MINUTE
             let quiz = c.event.extra?["spec"]?["details"]?["quizAt"]?.intValue.map { time.isSameDay($0, c.start) } ?? false
             let t = timed(start: c.start, end: until)
+            // 同じ日のこの後の授業（授業中・休み時間に「次」が分かる）
+            let after: String? = privacy ? nil : occ
+                .filter { $0.id != c.id && $0.start >= c.end && time.isSameDay($0.start, c.start) && !$0.event.allDay && isClass($0.event) }
+                .min { $0.start < $1.start }
+                .map { n in
+                    let r = (n.event.extra?["spec"]?["details"]?["room"]?.stringValue ?? n.event.classInfo?["room"]?.stringValue).flatMap { $0.isEmpty ? nil : Self.roomText($0).code }
+                    return "\(n.title) \(time.hm(n.start))" + (r.map { "・\($0)" } ?? "")
+                }
             out.append(Item(
                 candidate: LiveCandidate(id: "class:\(c.id)@\(from)", kind: .classNext, showFrom: from, showUntil: until, start: c.start),
                 content: .init(title: privacy ? "授業" : c.title, headline: privacy ? nil : room?.full, detail: range(c.start, c.end),
                                countdownTo: date(c.start), status: quiz && !privacy ? "小テストあり" : nil, endsAt: date(c.end),
                                tint: model.eventColor(c.event), symbol: "graduationcap.fill", url: "mytime://event/\(c.id)", canComplete: false,
                                compactLeading: privacy ? nil : room?.code, phase: t.phase,
-                               subNow: sub(c).now, subNext: sub(c).next, routeURL: route(c)),
+                               subNow: sub(c).now, subNext: sub(c).next, routeURL: route(c), after: after),
                 staleAt: t.stale))
         }
 
