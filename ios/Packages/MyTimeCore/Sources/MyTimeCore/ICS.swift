@@ -64,14 +64,21 @@ public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs, includeD
         lines.append(recurrence)
         let exceptions = Dictionary(event.exceptions.map { ($0.originalStart, $0) }, uniquingKeysWith: { _, latest in latest })
         let sorted = exceptions.values.sorted { $0.originalStart < $1.originalStart }
-        for exception in sorted where exception.kind != .override || exception.raw["struck"]?.boolValue == true {
-            lines.append(icsTime("EXDATE", exception.originalStart, event: event))
+        let time = DomainTime(timeZone: TimeZone(identifier: event.timeZone) ?? .current)
+        var overrides: [(RecurrenceException, EpochMs, EpochMs)] = []
+        for exception in sorted {
+            let original = exception.originalStart
+            guard original < .max,
+                  ruleStarts(event, from: original, to: original + 1, time: time).contains(original) else { continue }
+            guard exception.kind == .override, exception.raw["struck"]?.boolValue != true,
+                  let interval = occurrenceTimes(event, originalStart: original, exception: exception, time: time) else {
+                lines.append(icsTime("EXDATE", original, event: event))
+                continue
+            }
+            overrides.append((exception, interval.start, interval.end))
         }
         lines.append("END:VEVENT")
-        for exception in sorted where exception.kind == .override && exception.raw["struck"]?.boolValue != true {
-            let start = exception.start ?? exception.originalStart
-            let end = exception.end ?? (exception.originalStart + (event.end - event.start))
-            guard end > start else { continue }
+        for (exception, start, end) in overrides {
             appendEvent(event.applyingOccurrence(exception), start: start, end: end, uid: uid, stamp: stamp, includeDetails: includeDetails, to: &lines)
             lines.append(icsTime("RECURRENCE-ID", exception.originalStart, event: event))
             lines.append("END:VEVENT")

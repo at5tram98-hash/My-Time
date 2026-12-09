@@ -97,6 +97,61 @@ final class CalendarReliabilityTests: XCTestCase {
         XCTAssertEqual(contents.tasks.map(\.id), [open.id])
     }
 
+    func testStartOnlyRecurringOverrideKeepsDurationInCalendarAndExport() throws {
+        let origin = date(2026, 12, 8, 9)
+        let original = tokyo.addDays(origin, 1)
+        let moved = tokyo.addDays(original, 3) + 2 * HOUR
+        var event = MTEvent.make(title: "予定", calendarId: MTCalendar.selfId, start: origin,
+                                 end: origin + HOUR, now: origin, timeZone: tokyo.calendar.timeZone.identifier)
+        event.recurrence = .init(freq: .daily, until: original)
+        event.exceptions = [.init(originalStart: original, kind: .override, start: moved)]
+
+        XCTAssertTrue(expandEvent(event, from: original, to: original + HOUR, time: tokyo).isEmpty)
+        let occurrence = try XCTUnwrap(expandEvent(event, from: moved, to: moved + HOUR, time: tokyo).first)
+        XCTAssertEqual(occurrence.originalStart, original)
+        XCTAssertEqual(occurrence.start, moved)
+        XCTAssertEqual(occurrence.end, moved + HOUR)
+        let ics = exportICS(events: [event], tasks: [], now: origin)
+        XCTAssertTrue(ics.contains("DTSTART:\(icsUTC(moved))\r\nDTEND:\(icsUTC(moved + HOUR))\r\n"))
+        XCTAssertTrue(ics.contains("RECURRENCE-ID:\(icsUTC(original))\r\n"))
+    }
+
+    func testStartOnlyAllDayOverrideKeepsLocalDayAcrossClockChange() throws {
+        let time = DomainTime(timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let origin = date(2026, 3, 1, time: time)
+        let original = date(2026, 3, 2, time: time)
+        let moved = date(2026, 3, 8, time: time)
+        let end = date(2026, 3, 9, time: time)
+        var event = MTEvent.make(title: "終日", calendarId: MTCalendar.selfId, start: origin,
+                                 end: original, now: origin, timeZone: time.calendar.timeZone.identifier)
+        event.extra = .object(["allDay": .bool(true)])
+        event.recurrence = .init(freq: .daily, until: original)
+        event.exceptions = [.init(originalStart: original, kind: .override, start: moved)]
+
+        let occurrence = try XCTUnwrap(expandEvent(event, from: moved, to: end, time: time).first)
+        XCTAssertEqual(occurrence.end, end)
+        XCTAssertEqual(occurrence.end - occurrence.start, 23 * HOUR)
+        let ics = exportICS(events: [event], tasks: [], now: origin)
+        XCTAssertTrue(ics.contains("DTSTART;VALUE=DATE:20260308\r\nDTEND;VALUE=DATE:20260309\r\n"))
+    }
+
+    func testInvalidAndUnmatchedOverridesCannotResurrectInExport() {
+        let origin = date(2026, 12, 8, 9)
+        let original = tokyo.addDays(origin, 1)
+        let nonOccurrence = tokyo.addDays(origin, 2)
+        var event = MTEvent.make(title: "予定", calendarId: MTCalendar.selfId, start: origin,
+                                 end: origin + HOUR, now: origin, timeZone: tokyo.calendar.timeZone.identifier)
+        event.recurrence = .init(freq: .daily, until: original)
+        event.exceptions = [
+            .init(originalStart: original, kind: .override, end: original - MINUTE),
+            .init(originalStart: nonOccurrence, kind: .override, title: "範囲外"),
+        ]
+        XCTAssertTrue(expandEvent(event, from: original, to: nonOccurrence + HOUR, time: tokyo).isEmpty)
+        let ics = exportICS(events: [event], tasks: [], now: origin)
+        XCTAssertTrue(ics.contains("EXDATE:\(icsUTC(original))\r\n"))
+        XCTAssertFalse(ics.contains("範囲外"))
+    }
+
     func testLongGraphemeFoldsWithoutBreakingUTF8OrExceedingByteLimit() {
         let raw = "SUMMARY:" + "A" + String(repeating: "\u{0301}", count: 100)
         let folded = icsFold(raw)

@@ -291,8 +291,11 @@ public func overlaps(_ a: TimedItem, _ b: TimedItem) -> Bool { a.start < b.end &
 public func ruleStarts(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EpochMs] {
     guard from < to, ev.end > ev.start, ev.start < to else { return [] }
     guard let rule = ev.recurrence else { return ev.end > from ? [ev.start] : [] }
-    let duration = ev.end - ev.start
-    let (threshold, overflow) = from.subtractingReportingOverflow(duration + (ev.allDay ? DAY : 0))
+    let (duration, invalidDuration) = ev.end.subtractingReportingOverflow(ev.start)
+    guard !invalidDuration else { return [] }
+    let (lookback, invalidLookback) = duration.addingReportingOverflow(ev.allDay ? DAY : 0)
+    guard !invalidLookback else { return [] }
+    let (threshold, overflow) = from.subtractingReportingOverflow(lookback)
     let firstDate = time.date(overflow ? ev.start : max(ev.start, threshold))
     let lastDate = time.date(min(to, rule.until ?? to))
     guard lastDate >= firstDate else { return [] }
@@ -344,13 +347,13 @@ public func ruleStarts(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTi
         for offset in offsets {
             let start = offset == 0 ? time.ms(date) : time.addDays(time.ms(date), offset)
             guard start >= ev.start, start < to, start <= (rule.until ?? .max) else { continue }
-            if recurrenceEnd(ev, start: start, time: time) > from { starts.append(start) }
+            if let end = recurrenceEnd(ev, start: start, time: time), end > from { starts.append(start) }
         }
     }
     return starts
 }
 
-private func recurrenceEnd(_ event: MTEvent, start: EpochMs, time: DomainTime) -> EpochMs {
+private func recurrenceEnd(_ event: MTEvent, start: EpochMs, time: DomainTime) -> EpochMs? {
     if event.allDay {
         let calendar = time.calendar
         let from = calendar.startOfDay(for: time.date(event.start))
@@ -359,11 +362,21 @@ private func recurrenceEnd(_ event: MTEvent, start: EpochMs, time: DomainTime) -
             return time.addDays(start, days)
         }
     }
-    return start + (event.end - event.start)
+    let (duration, invalidDuration) = event.end.subtractingReportingOverflow(event.start)
+    guard !invalidDuration, duration > 0 else { return nil }
+    let (end, overflow) = start.addingReportingOverflow(duration)
+    return overflow ? nil : end
+}
+
+func occurrenceTimes(_ event: MTEvent, originalStart: EpochMs, exception: RecurrenceException?,
+                     time: DomainTime) -> (start: EpochMs, end: EpochMs)? {
+    let start = exception?.start ?? originalStart
+    guard let end = exception?.end ?? recurrenceEnd(event, start: start, time: time), end > start else { return nil }
+    return (start, end)
 }
 
 public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EventOccurrence] {
-    guard from < to else { return [] }
+    guard from < to, ev.end > ev.start else { return [] }
     guard ev.recurrence != nil else {
         return ev.start < to && ev.end > from ? [EventOccurrence(id: ev.id, masterId: ev.id, originalStart: nil, event: ev, start: ev.start, end: ev.end, title: ev.title)] : []
     }
@@ -371,20 +384,21 @@ public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainT
     for x in ev.exceptions { byStart[x.originalStart] = x }
     var starts = Set(ruleStarts(ev, from: from, to: to, time: time))
     for exception in byStart.values where exception.kind == .override {
-        let start = exception.start ?? exception.originalStart
-        let end = exception.end ?? recurrenceEnd(ev, start: exception.originalStart, time: time)
-        if start < to && end > from, !starts.contains(exception.originalStart),
-           ruleStarts(ev, from: exception.originalStart, to: exception.originalStart + 1, time: time).contains(exception.originalStart) {
-            starts.insert(exception.originalStart)
-        }
+        let original = exception.originalStart
+        guard !starts.contains(original), original < .max,
+              let interval = occurrenceTimes(ev, originalStart: original, exception: exception, time: time),
+              interval.start < to, interval.end > from,
+              ruleStarts(ev, from: original, to: original + 1, time: time).contains(original) else { continue }
+        starts.insert(original)
     }
     return starts.sorted().compactMap { s in
         let x = byStart[s]
         if let x, x.kind == .cancelled || x.kind == .archived { return nil }
-        let start = x?.start ?? s, end = x?.end ?? recurrenceEnd(ev, start: s, time: time)
-        guard start < to && end > from else { return nil }
+        guard let interval = occurrenceTimes(ev, originalStart: s, exception: x, time: time),
+              interval.start < to, interval.end > from else { return nil }
         let effective = ev.applyingOccurrence(x)
-        return EventOccurrence(id: "\(ev.id)@\(s)", masterId: ev.id, originalStart: s, event: effective, start: start, end: end, title: effective.title)
+        return EventOccurrence(id: "\(ev.id)@\(s)", masterId: ev.id, originalStart: s, event: effective,
+                               start: interval.start, end: interval.end, title: effective.title)
     }
 }
 
