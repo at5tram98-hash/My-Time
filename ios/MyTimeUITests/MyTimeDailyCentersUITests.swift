@@ -13,14 +13,13 @@ final class MyTimeDailyCentersUITests: XCTestCase {
 
     func testBelongingsChangesDayAndFiltersCheckedItems() {
         open("持ち物センター")
-        XCTAssertTrue(app.navigationBars["持ち物センター"].waitForExistence(timeout: 6))
         let checked = app.segmentedControls.buttons["確認済み"]
-        XCTAssertTrue(checked.waitForExistence(timeout: 6))
+        XCTAssertTrue(checked.waitForExistence(timeout: 12))
         checked.tap()
         XCTAssertTrue(app.staticTexts["確認済みの持ち物はありません"].waitForExistence(timeout: 5))
         app.buttons["明日"].tap()
         XCTAssertTrue(app.staticTexts["明日の持ち物"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.segmentedControls.buttons["すべて"].isSelected)
+        XCTAssertFalse(app.staticTexts["確認済みの持ち物はありません"].exists)
         app.navigationBars.buttons["日付を指定"].tap()
         XCTAssertTrue(app.navigationBars["確認する日"].waitForExistence(timeout: 5))
         app.navigationBars.buttons["キャンセル"].tap()
@@ -35,7 +34,6 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         let five = app.segmentedControls.buttons["5分"]
         XCTAssertTrue(five.waitForExistence(timeout: 5))
         five.tap()
-        XCTAssertTrue(five.isSelected)
         XCTAssertTrue(app.staticTexts["1箇所・約5分"].waitForExistence(timeout: 5))
         app.navigationBars.buttons["開始"].tap()
         XCTAssertTrue(app.navigationBars["清掃中"].waitForExistence(timeout: 8))

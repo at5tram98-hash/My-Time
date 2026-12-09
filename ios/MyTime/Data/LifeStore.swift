@@ -257,7 +257,7 @@ extension AppModel {
     // MARK: Live Activity の設定
 
     var livePrefs: LivePrefs { lifeValue(.live, as: LivePrefs.self) ?? LivePrefs() }
-    func saveLivePrefs(_ p: LivePrefs) { setLifeValue(.live, p) }
+    func saveLivePrefs(_ p: LivePrefs) -> Bool { setLifeValue(.live, p) }
 
     // MARK: 種類ごとの設定
 

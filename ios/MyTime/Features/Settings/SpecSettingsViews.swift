@@ -167,6 +167,7 @@ struct LiveActivitySettingsView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var p = LivePrefs()
+    @State private var initialTimings = LivePrefs()
     @State private var loaded = false
     @State private var active: [String] = []
     @State private var confirmEnd = false
@@ -182,7 +183,7 @@ struct LiveActivitySettingsView: View {
             Section {
                 LabeledContent("この iPhone") {
                     HStack(spacing: 6) {
-                        Circle().fill(canDisplay ? Color.green : Color.orange).frame(width: 8, height: 8)
+                        Circle().fill(canDisplay ? Color.green : Color.orange).frame(width: 8, height: 8).accessibilityHidden(true)
                         Text(canDisplay ? "使えます" : "オフ")
                     }
                 }
@@ -226,18 +227,18 @@ struct LiveActivitySettingsView: View {
             footer: { Text("通常は上の種類から選びます。急ぎのチェックポイントは優先度が上がります。") }
             Section {
                 Picker("同時に出す数", selection: $p.maxConcurrent) { Text("1つ").tag(1); Text("2つ").tag(2) }
-                GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: p.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
+                GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: initialTimings.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
                 Picker("授業：開始の何分後に終える", selection: $p.classEndAfterStart) {
-                    ForEach(timingChoices([0, 5, 10, 15, 30], including: p.classEndAfterStart), id: \.self) {
+                    ForEach(timingChoices([0, 5, 10, 15, 30], including: initialTimings.classEndAfterStart), id: \.self) {
                         Text($0 == 0 ? "開始時刻" : "\($0)分後").tag($0)
                     }
                 }
-                if p.classLeadMinutes == 0 && p.classEndAfterStart == 0 {
+                if !p.disabled.contains(.classNext) && p.classLeadMinutes == 0 && p.classEndAfterStart == 0 {
                     Label("授業の表示時間がありません。開始前か開始後の時間を選んでください。", systemImage: "clock")
                         .foregroundStyle(.secondary)
                 }
-                GlassSlider(value: $p.transitLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: p.transitLeadMinutes), label: leadLabel, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
-                GlassSlider(value: $p.checkpointLeadMinutes, steps: timingChoices([5, 10, 15, 20, 30, 45, 60], including: p.checkpointLeadMinutes),
+                GlassSlider(value: $p.transitLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: initialTimings.transitLeadMinutes), label: leadLabel, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
+                GlassSlider(value: $p.checkpointLeadMinutes, steps: timingChoices([5, 10, 15, 20, 30, 45, 60], including: initialTimings.checkpointLeadMinutes),
                             label: { $0 == 0 ? "事前表示なし" : leadLabel($0) }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
                 NavigationLink { EmployersView() } label: { Text("バイト：勤務先ごとに設定") }
             } header: { Text("タイミング") } footer: {
@@ -267,11 +268,18 @@ struct LiveActivitySettingsView: View {
         .navigationTitle("ロック画面の表示")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if !loaded { p = model.livePrefs; loaded = true }
+            if !loaded {
+                p = model.livePrefs
+                initialTimings = p
+                loaded = true
+            }
             refreshStatus()
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { refreshStatus() } }
-        .onChange(of: p) { _, v in if v != model.livePrefs { model.saveLivePrefs(v) } }
+        .onChange(of: p) { _, value in
+            guard value != model.livePrefs else { return }
+            if !model.saveLivePrefs(value) { p = model.livePrefs }
+        }
         .confirmationDialog("ロック画面の表示をすべて終えますか？", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("すべて終える", role: .destructive) { Task { await LiveActivityCoordinator.shared.endAll(); active = []; result = "すべて終えました" } }
             Button("キャンセル", role: .cancel) {}
