@@ -97,10 +97,7 @@ final class MyTimeDailyCentersUITests: XCTestCase {
     }
 
     func testLiveActivityPresetsChangeOnlyTheSelectedKinds() {
-        app.tabBars.buttons["その他"].tap()
-        let settings = app.staticTexts["ロック画面の表示"].firstMatch
-        scrollTo(settings)
-        settings.tap()
+        openLiveSettings()
         let presets = app.buttons["live.kindPresets"]
         scrollTo(presets)
         presets.tap()
@@ -110,6 +107,38 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         presets.tap()
         app.buttons["すべての種類"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "8 / 8")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testPublicModeReplacesAReservedClassTitle() {
+        openLiveSettings()
+        reconcileActivities()
+        let before = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "グローバル経済（予約）")).firstMatch
+        scrollUpTo(before)
+        XCTAssertTrue(before.exists)
+
+        let privacy = app.switches["人前モード"]
+        scrollTo(privacy)
+        let offset = privacy.frame.width > 150 ? 0.86 : 0.5
+        privacy.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
+        reconcileActivities()
+        let masked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "授業：授業（予約）")).firstMatch
+        scrollUpTo(masked)
+        XCTAssertTrue(masked.exists)
+        XCTAssertFalse(before.exists)
+    }
+
+    private func openLiveSettings() {
+        app.tabBars.buttons["その他"].tap()
+        let settings = app.staticTexts["ロック画面の表示"].firstMatch
+        scrollTo(settings)
+        settings.tap()
+    }
+
+    private func reconcileActivities() {
+        let reconcile = app.buttons["いま照合する"]
+        scrollTo(reconcile)
+        reconcile.tap()
+        XCTAssertTrue(reconcile.waitForExistence(timeout: 12))
     }
 
     private func open(_ name: String) {
