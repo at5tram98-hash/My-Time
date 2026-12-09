@@ -45,6 +45,44 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         capture("la-active-top")
     }
 
+    /// 本物の照合：見本データの授業中に、Live Activity の中身へ「次の授業」と教室の短い表示が入る
+    func testReconcileFillsNextClassAndRoom() {
+        app.launchArguments += ["-v4Fixture"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["その他"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["その他"].tap()
+        let row = any("ロック画面の表示")
+        for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
+        // 授業を開始の30分後まで出す（見本の授業は15分前に始まっている）
+        let endAfter = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "授業：開始の何分後に終える")).firstMatch
+        for _ in 0..<8 where !(endAfter.exists && endAfter.isHittable) { edgeScroll(up: true) }
+        tap(endAfter)
+        tap(app.buttons["30分後"])
+        let reconcile = any("いま照合する")
+        for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
+        sleep(2)
+        let cls = any("授業：ドイツ語基礎")
+        // 設定の保存を待って、出るまで照合を押し直す（最大3回）
+        for _ in 0..<3 where !cls.exists {
+            for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
+            tap(reconcile)
+            sleep(2)
+            for _ in 0..<6 where !cls.waitForExistence(timeout: 1) { edgeScroll(up: false) }
+        }
+        XCTAssertTrue(cls.waitForExistence(timeout: 10), "授業の Live Activity が出ていない")
+        capture("la-reconcile")
+        XCTAssertTrue(cls.label.contains("次:グローバル経済"), "次の授業が入っていない：\(cls.label)")
+        XCTAssertTrue(cls.label.contains("左:12410"), "教室の短い表示が入っていない：\(cls.label)")
+    }
+
+    /// 左の端をなぞってスクロール（スライダーに触れない）
+    private func edgeScroll(up: Bool) {
+        let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: up ? 0.8 : 0.3))
+        let b = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: up ? 0.3 : 0.8))
+        a.press(forDuration: 0.05, thenDragTo: b)
+    }
+
     private func any(_ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
