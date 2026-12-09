@@ -265,11 +265,13 @@ extension Repository {
         return book
     }
 
-    public func migrateBelongings(time: DomainTime = .current) throws {
+    @discardableResult
+    public func migrateBelongings(time: DomainTime = .current) throws -> Bool {
         let book = try belongingsSnapshot(time: time)
         if let existing = settings().raw[BelongingsBook.settingsKey], existing != .null,
-           try existing.decode(BelongingsBook.self) == book { return }
+           try existing.decode(BelongingsBook.self) == book { return false }
         try store.transaction { try putBelongings(book) }
+        return true
     }
 
     private func putBelongings(_ book: BelongingsBook) throws {

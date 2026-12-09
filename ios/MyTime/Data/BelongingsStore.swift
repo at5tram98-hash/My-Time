@@ -22,7 +22,16 @@ extension AppModel {
     }
 
     @discardableResult
-    func ensureBelongingsCatalog() -> Bool { perform { try repo.migrateBelongings(time: time) } }
+    func ensureBelongingsCatalog() -> Bool {
+        do {
+            if try repo.migrateBelongings(time: time) { reload() }
+            return true
+        } catch {
+            errorMessage = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            if !(error is RepositoryError) { Diagnostics.failure("save", error, context: "持ち物の移行") }
+            return false
+        }
+    }
 
     func belongingsSelection(source: String) -> [BelongingItem] { belongingsBook.selection(for: source) }
 

@@ -101,11 +101,26 @@ final class AppModel {
 
     func morningPlanning(on day: EpochMs) -> MorningPlanningResult {
         let day = time.startOfDay(day)
-        let estimate = morning.estimate()
+        let routine = morning
+        let estimate = routine.estimate()
         let occurrences = myEvents(from: time.addDays(day, -1), to: time.addDays(day, 1))
         return MorningAuto.planning(day: day, events: occurrences, tasks: tasks,
                                     prepMinutes: estimate.minutes, unknownSteps: estimate.unknown,
-                                    bufferMinutes: morning.bufferMinutes, time: time)
+                                    bufferMinutes: routine.bufferMinutes, time: time)
+    }
+
+    func morningPlanning(for days: [EpochMs]) -> [EpochMs: MorningPlanningResult] {
+        let days = Array(Set(days.map { time.startOfDay($0) })).sorted()
+        guard let first = days.first, let last = days.last else { return [:] }
+        let occurrences = myEvents(from: time.addDays(first, -1), to: time.addDays(last, 1))
+        let routine = morning
+        let estimate = routine.estimate()
+        return Dictionary(uniqueKeysWithValues: days.map { day in
+            let plan = MorningAuto.planning(day: day, events: occurrences, tasks: tasks,
+                                            prepMinutes: estimate.minutes, unknownSteps: estimate.unknown,
+                                            bufferMinutes: routine.bufferMinutes, time: time)
+            return (day, plan)
+        })
     }
 
     var nextMorningAnchor: MorningAnchor? {
@@ -132,9 +147,13 @@ final class AppModel {
         guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
         let beta = BetaSettings.isEnabled
         let rules = wakeRule
+        let today = time.startOfDay(now)
+        let days = (0..<7).map { time.addDays(today, $0) }
+        let planned = morningPlanning(for: days)
+        let routine = morning
+        let duration = max(0, routine.estimate().minutes)
         var plans: [MorningPlan] = []
-        for offset in 0..<7 {
-            let day = time.addDays(time.startOfDay(now), offset)
+        for day in days {
             guard rules.allows(day, time: time) else { continue }
             guard !repo.isAutoMorningSkipped(day: day, time: time) else { continue }
             let dayMornings = tasks.filter {
@@ -143,15 +162,14 @@ final class AppModel {
             if dayMornings.contains(where: { $0.isDone || $0.status == .running || $0.status == .paused }) { continue }
             let fixed = dayMornings.filter { !$0.isAutoMorning || !MorningAuto.canReposition($0) }
                 .sorted { ($0.plannedStart ?? 0, $0.id) < ($1.plannedStart ?? 0, $1.id) }.first
-            var plan = morningPlanning(on: day).plan
+            var plan = planned[day]?.plan
             if let fixed, let start = fixed.plannedStart {
-                let duration = max(0, morning.estimate().minutes)
                 if plan == nil {
                     let anchor = MorningAnchor(id: "manual:\(fixed.id)", kind: .task, title: fixed.title,
                                                start: fixed.plannedEnd ?? start, travelMinutes: 0)
                     plan = MorningPlan(anchor: anchor, start: start, end: fixed.plannedEnd ?? start,
                                        leaveAt: fixed.plannedEnd ?? start, prepMinutes: duration,
-                                       belongingsMinutes: MorningAuto.belongingsMinutes, bufferMinutes: morning.bufferMinutes)
+                                       belongingsMinutes: MorningAuto.belongingsMinutes, bufferMinutes: routine.bufferMinutes)
                 } else {
                     plan?.start = start
                     plan?.end = fixed.plannedEnd ?? start + EpochMs(duration) * MINUTE
@@ -162,7 +180,7 @@ final class AppModel {
         let wakes = MorningAuto.wakeAlarms(plans: plans, now: .min, time: time, leadMinutes: rules.leadMinutes)
         guard beta else { return wakes }
         // At the same minute the manually configured alarm takes priority.
-        let manual = morning.alarms.filter(\.enabled)
+        let manual = routine.alarms.filter(\.enabled)
         return wakes.filter { wake in
             let minute = time.minutesOfDay(wake.at)
             return !manual.contains { alarm in

@@ -98,6 +98,8 @@ struct MorningWeekView: View {
 
     var body: some View {
         let weekStart = model.time.addDays(model.time.startOfDay(model.now), offset)
+        let days = (0..<7).map { model.time.addDays(weekStart, $0) }
+        let plans = model.morningPlanning(for: days)
         let applied = model.autoWakeAlarms
         let editDays = Set(model.autoWakeAlarmsComputed.map(\.day))
         List {
@@ -108,15 +110,15 @@ struct MorningWeekView: View {
                 }.pickerStyle(.segmented)
             }
             ForEach(0..<7, id: \.self) { i in
-                let day = model.time.addDays(weekStart, i)
-                let result = model.morningPlanning(on: day)
+                let day = days[i]
+                let result = plans[day]
                 let wakes = applied.filter { $0.day == day }.sorted { $0.at < $1.at }
                 Section {
-                    if let plan = result.plan {
+                    if let plan = result?.plan {
                         LabeledContent("準備", value: "\(model.hm(plan.start))〜\(model.hm(plan.end))")
                         LabeledContent("出発", value: model.hm(plan.leaveAt))
                         LabeledContent(plan.anchor.title, value: model.hm(plan.anchor.start))
-                    } else if let issue = result.issue {
+                    } else if let issue = result?.issue {
                         Label(issue.message, systemImage: issue == .noAnchor ? "calendar" : "exclamationmark.circle")
                             .foregroundStyle(.secondary)
                     }

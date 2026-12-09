@@ -62,9 +62,55 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全1工程中 1工程目"].waitForExistence(timeout: 5))
     }
 
+    func testBelongingsUndoRestoresTheLatestItemStatus() {
+        open("持ち物センター")
+        let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "belongings.item.")).firstMatch
+        scrollTo(item)
+        let identifier = item.identifier
+        item.tap()
+        let same = app.buttons[identifier]
+        XCTAssertTrue((same.value as? String)?.contains("確認済み") == true)
+        let undo = app.buttons["belongings.undo"]
+        scrollTo(undo)
+        undo.tap()
+        scrollUpTo(same)
+        XCTAssertEqual(same.value as? String, "まだ")
+        XCTAssertFalse(undo.exists)
+    }
+
+    func testMorningShowsMoreDaysAndOpensWakePreferences() {
+        open("朝")
+        let week = app.staticTexts["今後の朝を確認"].firstMatch
+        scrollTo(week)
+        week.tap()
+        XCTAssertTrue(app.navigationBars["今後の朝"].waitForExistence(timeout: 5))
+        let tomorrow = app.segmentedControls.buttons["明日から"]
+        tomorrow.tap()
+        XCTAssertTrue(tomorrow.isSelected)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let wake = app.staticTexts["起床アラーム"].firstMatch
+        scrollTo(wake)
+        wake.tap()
+        let options = app.descendants(matching: .any)["morning.wake.options"].firstMatch
+        scrollTo(options)
+        options.tap()
+        XCTAssertTrue(app.navigationBars["自動アラームの曜日と予告"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["morning.wake.save"].isEnabled)
+    }
+
     private func open(_ name: String) {
         let row = app.staticTexts[name].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
+    }
+
+    private func scrollTo(_ element: XCUIElement) {
+        for _ in 0..<7 where !element.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(element.isHittable)
+    }
+
+    private func scrollUpTo(_ element: XCUIElement) {
+        for _ in 0..<7 where !element.isHittable { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(element.isHittable)
     }
 }
