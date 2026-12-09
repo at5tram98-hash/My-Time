@@ -25,6 +25,8 @@ struct CalendarScreen: View {
     /// 年の表示（純正カレンダーの「< 2026年」）
     @State private var showYear = false
     @State private var searching = false
+    /// 日付を指定して移動するシート
+    @State private var pickingDate = false
     @State private var showCalendars = false
     @AppStorage("calendar.showTodayFocus") private var showTodayFocus = true
     @AppStorage("today.showTomorrow") private var showPlan = false
@@ -139,6 +141,18 @@ struct CalendarScreen: View {
                 MainToolbar(addKind: .event)
             }
             .sheet(isPresented: $searching) { CalendarSearchView().environment(model).environment(router) }
+            .sheet(isPresented: $pickingDate) {
+                JumpToDateSheet(initial: selected) { d in
+                    zoomingOut = false
+                    withAnimation(reduceMotion ? nil : Motion.sheet) {
+                        showYear = false
+                        selected = d
+                        visibleMonth = d
+                    }
+                    todayTick += 1
+                }
+                .environment(model)
+            }
             .sheet(item: $editingPlan) { item in
                 let day = model.time.startOfDay(item.start)
                 let plan = model.dayPlan(day) ?? DayPlan()
@@ -243,6 +257,7 @@ struct CalendarScreen: View {
         .accessibilityHint("押すたびに日、週、月の表示が切り替わります")
         .contextMenu {
             Button("今日へ移動", systemImage: "calendar.badge.clock") { goToday() }
+            Button("日付を指定して移動", systemImage: "arrowshape.turn.up.right") { pickingDate = true }
             Button("年の表示", systemImage: "calendar") {
                 visibleMonth = mode == "month" ? visibleMonth : selected
                 mode = "month"
@@ -497,6 +512,9 @@ struct CalendarScreen: View {
                 modeButton("リスト", "list.bullet", "list")
                 if !beta { modeButton("年", "square.grid.3x3", "year") }
             }
+            Section {
+                Button("日付を指定して移動", systemImage: "arrowshape.turn.up.right") { pickingDate = true }
+            }
             if mode == "month" {
                 Section("月の表示") {
                     densityButton("コンパクト", "rectangle.compress.vertical", 56)
@@ -660,6 +678,8 @@ struct AgendaList: View {
     let selected: EpochMs
     var hideEmpty = false
     let select: (EpochMs) -> Void
+    /// 下の「さらに先を表示」で足した日数
+    @State private var more = 0
 
     private enum Item: Identifiable {
         case event(EventOccurrence), task(MTTask, EpochMs), due(MTTask, EpochMs), others([EventOccurrence])
@@ -681,11 +701,26 @@ struct AgendaList: View {
     }
 
     var body: some View {
-        let to = model.time.addDays(from, days)
+        let total = days + more
+        let to = model.time.addDays(from, total)
         let occ = model.visibleEvents(from: from, to: to, includeStruck: true)
-        let dayList = (0..<days).map { model.time.addDays(from, $0) }
+        let dayList = (0..<total).map { model.time.addDays(from, $0) }
+        let allEmpty = hideEmpty && dayList.allSatisfy { items(on: $0, occ: occ).isEmpty }
         ScrollViewReader { proxy in
             List {
+                // 空の日を隠していて、どの日にも何もないとき：何もない画面にしない
+                if allEmpty {
+                    ContentUnavailableView {
+                        Label("予定はありません", systemImage: "calendar")
+                    } description: {
+                        Text("\(model.time.dayLabel(from))〜\(model.time.dayLabel(model.time.addDays(to, -1)))\n（\(total)日間）")
+                    } actions: {
+                        let st = model.defaultStart(on: from)
+                        Button("予定を追加") { router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .listRowBackground(Color.clear)
+                }
                 ForEach(dayList, id: \.self) { d in
                     let items = items(on: d, occ: occ)
                     if !(hideEmpty && items.isEmpty) {
@@ -720,6 +755,20 @@ struct AgendaList: View {
                             .buttonStyle(.plain)
                         }
                         .id(d)
+                    }
+                }
+                // さらに先を表示（30日ずつ。最大1年）
+                if total < 365 {
+                    Section {
+                        Button {
+                            withAnimation(.snappy) { more += 30 }
+                        } label: {
+                            Label("さらに30日先まで表示", systemImage: "chevron.down.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                    } footer: {
+                        Text("\(model.time.dayLabel(model.time.addDays(to, -1)))まで表示しています").frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -1089,5 +1138,58 @@ struct OthersAgendaRow: View {
             }
         }
         .tint(.secondary)
+    }
+}
+
+/// 日付を指定して移動（大きなカレンダーで日を選ぶ。よく使う先は上のボタンで）
+private struct JumpToDateSheet: View {
+    var initial: Date
+    var onPick: (Date) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var day = Date()
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    quick("今日", 0); quick("来週", 7); quick("2週間後", 14); quick("来月", 30)
+                }
+                .padding(.horizontal)
+                DatePicker("日付", selection: $day, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .padding(.horizontal)
+                Text(gapText).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                Spacer(minLength: 0)
+            }
+            .navigationTitle("日付へ移動")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("移動") { onPick(day); dismiss() }.fontWeight(.semibold)
+                }
+            }
+            .onAppear { day = initial }
+        }
+        .presentationDetents([.large])
+    }
+
+    /// 今日から何日か（「今日から12日後」）
+    private var gapText: String {
+        let today = model.time.startOfDay(model.now)
+        let d = model.time.startOfDay(model.time.ms(day))
+        let n = Int(((Double(d - today) / Double(DAY))).rounded())
+        return n == 0 ? "今日" : n > 0 ? "今日から\(n)日後" : "今日の\(-n)日前"
+    }
+
+    private func quick(_ title: String, _ days: Int) -> some View {
+        Button(title) {
+            let base = model.time.startOfDay(model.now)
+            day = model.time.date(days == 30 ? model.time.ms(model.time.calendar.date(byAdding: .month, value: 1, to: model.time.date(base)) ?? Date()) : model.time.addDays(base, days))
+        }
+        .buttonStyle(.bordered)
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity)
     }
 }

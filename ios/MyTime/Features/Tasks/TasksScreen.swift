@@ -713,6 +713,8 @@ struct TasksScreen: View {
                 return words.allSatisfy { hay.contains($0) }
             }
             .sorted { a, b in
+                // 検索の結果は、まだ終わっていないものを先に（済んだものは下へ）
+                if !words.isEmpty, a.isDone != b.isDone { return !a.isDone }
                 switch sort {
                 case "deadline":
                     let x = a.deadline ?? .max, y = b.deadline ?? .max
