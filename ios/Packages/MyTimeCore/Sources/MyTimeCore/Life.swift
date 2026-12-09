@@ -222,7 +222,7 @@ public struct MorningAlarm: Codable, Hashable, Sendable, Identifiable {
 
     /// now より後の次の鳴る時刻
     public func next(after now: EpochMs, time: DomainTime = .current) -> EpochMs? {
-        guard enabled else { return nil }
+        guard enabled, (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
         var day = time.startOfDay(now)
         for _ in 0..<8 {
             let at = time.at(day: day, hour: hour, minute: minute)
@@ -283,8 +283,13 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var current: MorningStep? { steps.indices.contains(index) ? steps[index] : nil }
-    public var next: MorningStep? { steps.indices.contains(index + 1) ? steps[index + 1] : nil }
-    public var doneCount: Int { min(index, steps.count) }
+    public var next: MorningStep? {
+        guard steps.indices.contains(index), index < steps.count - 1 else { return nil }
+        return steps[index + 1]
+    }
+    public var doneCount: Int { max(0, min(index, steps.count)) }
+    public var skippedCount: Int { records.filter(\.skipped).count }
+    public var measuredCount: Int { records.filter { !$0.skipped }.count }
     public var isPaused: Bool { pausedAt != nil }
     /// 放置された実績を勝手に完了させない。再開・終了は本人が確定する。
     public func needsReview(now: EpochMs, after hours: Int = 6) -> Bool {
@@ -293,10 +298,11 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
 
     /// 準備の経過（一時停止を除く）
     public func elapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? cancelledAt ?? pausedAt ?? now) - startedAt - pausedTotal) }
-    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? pausedAt ?? now) - stepStartedAt - stepPaused) }
+    public func stepElapsed(now: EpochMs) -> EpochMs { max(0, (finishedAt ?? cancelledAt ?? pausedAt ?? now) - stepStartedAt - stepPaused) }
 
     public mutating func complete(now: EpochMs, skipped: Bool = false) {
-        guard let s = current, finishedAt == nil else { return }
+        guard let s = current, finishedAt == nil, cancelledAt == nil else { return }
+        let now = max(now, startedAt, stepStartedAt, pausedAt ?? startedAt)
         if isPaused { resume(now: now) }
         records.removeAll { $0.stepId == s.id }
         records.append(MorningStepRecord(stepId: s.id, name: s.name, ms: skipped ? 0 : stepElapsed(now: now), skipped: skipped))
@@ -307,7 +313,8 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
     }
 
     public mutating func back(now: EpochMs) {
-        guard index > 0 else { return }
+        guard index > 0, index <= steps.count, cancelledAt == nil else { return }
+        let now = max(now, stepStartedAt, pausedAt ?? stepStartedAt)
         if isPaused { resume(now: now) }
         if finishedAt != nil { finishedAt = nil }
         index -= 1
@@ -317,7 +324,9 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
         stepPaused = 0
     }
 
-    public mutating func pause(now: EpochMs) { if pausedAt == nil && finishedAt == nil { pausedAt = now } }
+    public mutating func pause(now: EpochMs) {
+        if pausedAt == nil && finishedAt == nil && cancelledAt == nil { pausedAt = max(now, stepStartedAt) }
+    }
     public mutating func resume(now: EpochMs) {
         guard let p = pausedAt else { return }
         pausedTotal += max(0, now - p)
@@ -349,6 +358,17 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
 
     public var enabledSteps: [MorningStep] { steps.filter(\.enabled) }
 
+    public func stepsForRun(selectedIDs: Set<String>?) throws -> [MorningStep] {
+        let enabled = enabledSteps
+        guard let selectedIDs else { return enabled }
+        let selection = enabled.filter { selectedIDs.contains($0.id) }
+        guard !selection.isEmpty else { throw RepositoryError("今朝行う工程を1つ以上選んでください") }
+        guard Set(selection.map(\.id)) == selectedIDs, selection.count == selectedIDs.count else {
+            throw RepositoryError("工程の設定が変わりました。選び直してください")
+        }
+        return selection
+    }
+
     /// 工程の並べ替え（from の工程を to の位置へ）
     public mutating func moveStep(from: Int, to: Int) {
         guard steps.indices.contains(from) else { return }
@@ -366,17 +386,18 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
 
     /// 工程ごとの平均（実測のみ。スキップした回は数えない）。記録が無ければ nil
     public func average(stepId: String) -> (ms: EpochMs, count: Int)? {
-        let xs = history.flatMap(\.records).filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 }.map(\.ms)
+        let xs = history.filter { $0.cancelledAt == nil }.flatMap(\.records)
+            .filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 && $0.ms <= DAY }.map(\.ms)
         guard !xs.isEmpty else { return nil }
         return (xs.reduce(0, +) / EpochMs(xs.count), xs.count)
     }
 
     /// 準備にかかる見込み：実測の平均があればそれ、無ければ自分で決めた目安。どちらも無い工程は「未確認」として数を返す
-    public func estimate() -> (minutes: Int, measured: Int, planned: Int, unknown: Int) {
+    public func estimate(steps selected: [MorningStep]? = nil) -> (minutes: Int, measured: Int, planned: Int, unknown: Int) {
         var total: EpochMs = 0, measured = 0, planned = 0, unknown = 0
-        for s in enabledSteps {
-            if let a = average(stepId: s.id) { total += a.ms; measured += 1 }
-            else if let p = s.plannedMinutes { total += EpochMs(p) * MINUTE; planned += 1 }
+        for s in selected ?? enabledSteps {
+            if let a = average(stepId: s.id) { total = min(DAY, total + a.ms); measured += 1 }
+            else if let p = s.plannedMinutes, p > 0 { total = min(DAY, total + EpochMs(min(1_440, p)) * MINUTE); planned += 1 }
             else { unknown += 1 }
         }
         // 短い実測（合計30秒未満など）を丸めて 0分＝「工程なし」にしない。実測がある限り1分以上として扱う
@@ -397,6 +418,21 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
         history.insert(r, at: 0)
         if history.count > 60 { history.removeLast(history.count - 60) }
         active = nil
+    }
+
+    public func comparableMedian(for run: MorningRun) -> EpochMs? {
+        let ids = run.steps.map(\.id)
+        guard !ids.isEmpty, run.skippedCount == 0, run.measuredCount == ids.count, run.cancelledAt == nil else { return nil }
+        let before = history.compactMap { sample -> EpochMs? in
+            guard sample.id != run.id, sample.startedAt < run.startedAt, sample.steps.map(\.id) == ids,
+                  sample.cancelledAt == nil, let end = sample.finishedAt, sample.skippedCount == 0,
+                  sample.measuredCount == ids.count else { return nil }
+            let elapsed = sample.elapsed(now: end)
+            return elapsed > 0 && elapsed <= DAY ? elapsed : nil
+        }.sorted()
+        guard before.count >= 2 else { return nil }
+        let low = before[(before.count - 1) / 2], high = before[before.count / 2]
+        return low + (high - low) / 2
     }
 }
 

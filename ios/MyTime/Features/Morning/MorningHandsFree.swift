@@ -18,20 +18,21 @@ struct MorningHandsFree: ViewModifier {
     @AppStorage(Prefs.morningFlip) private var flip = true
     @AppStorage(Prefs.morningSpeak) private var speak = false
     @Environment(AudioCenter.self) private var audio
+    @Environment(\.scenePhase) private var scenePhase
     @State private var motion = FaceDownWatcher()
     @State private var hint = true
+    @State private var previousSignal: ContinuousClock.Instant?
+
+    private var shouldWatch: Bool { enabled && flip && scenePhase == .active }
 
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
-                if enabled && shake { onNext() }
+                if enabled && shake && scenePhase == .active { advance() }
             }
-            .onAppear {
-                guard enabled && flip else { return }
-                motion.start { onNext() }
-            }
+            .onAppear { updateWatcher() }
             .onDisappear { motion.stop() }
-            .onChange(of: flip) { _, on in if on && enabled { motion.start { onNext() } } else { motion.stop() } }
+            .onChange(of: shouldWatch) { updateWatcher() }
             .onChange(of: stepIndex) { _, _ in
                 if enabled && speak, let stepName { audio.speakNow(stepName) }
             }
@@ -56,13 +57,24 @@ struct MorningHandsFree: ViewModifier {
                 }
             }
     }
+
+    private func updateWatcher() {
+        if shouldWatch { motion.start { advance() } } else { motion.stop() }
+    }
+
+    private func advance() {
+        let now = ContinuousClock.now
+        if let previousSignal, previousSignal.duration(to: now) < .milliseconds(700) { return }
+        previousSignal = now
+        onNext()
+    }
 }
 
 /// 画面を下にして置いたことを知らせる（加速度。向きが下になって0.6秒続いたら1回）
 @MainActor
 final class FaceDownWatcher {
     private let manager = CMMotionManager()
-    private var since: Date?
+    private var since: TimeInterval?
     /// はじめは一度表を上にしてから（伏せたまま開いたときに、いきなり進まないように）
     private var armed = false
 
@@ -70,10 +82,11 @@ final class FaceDownWatcher {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
         manager.deviceMotionUpdateInterval = 0.1
         manager.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
-            guard let self, let g = m?.gravity else { return }
+            guard let self, let sample = m else { return }
+            let g = sample.gravity
             if g.z > 0.85 {
-                if self.since == nil { self.since = Date() }
-                if self.armed, let s = self.since, Date().timeIntervalSince(s) > 0.6 {
+                if self.since == nil { self.since = sample.timestamp }
+                if self.armed, let s = self.since, sample.timestamp - s > 0.6 {
                     self.armed = false
                     action()
                 }
@@ -81,6 +94,8 @@ final class FaceDownWatcher {
                 // 起こしたら、また伏せられるように
                 self.since = nil
                 self.armed = true
+            } else {
+                self.since = nil
             }
         }
     }

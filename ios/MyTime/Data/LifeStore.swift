@@ -204,9 +204,9 @@ extension AppModel {
     }
 
     @discardableResult
-    func startMorning(taskID: String? = nil) -> Bool {
+    func startMorning(taskID: String? = nil, stepIDs: Set<String>? = nil) -> Bool {
         let at = now
-        return perform { try repo.beginMorning(taskID: taskID, at: at, time: time) }
+        return perform { try repo.beginMorning(taskID: taskID, stepIDs: stepIDs, at: at, time: time) }
     }
 
     @discardableResult

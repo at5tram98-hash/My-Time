@@ -56,6 +56,73 @@ final class MorningLifecycleTests: XCTestCase {
         XCTAssertEqual(repo.task("linked")?.status, .running)
     }
 
+    func testSelectedStepsStartInTemplateOrderWithoutRewritingTheTemplate() throws {
+        var configured = steps
+        configured.append(.init(id: "off", name: "任意", group: "その他", plannedMinutes: 2, enabled: false))
+        try repo.saveMorningConfiguration(MorningRoutine(steps: configured))
+        XCTAssertThrowsError(try repo.beginMorning(stepIDs: []))
+        XCTAssertThrowsError(try repo.beginMorning(stepIDs: ["off"]))
+        XCTAssertTrue(repo.tasks().isEmpty)
+        let run = try repo.beginMorning(stepIDs: ["clothes"])
+        XCTAssertEqual(run.steps.map(\.id), ["clothes"])
+        XCTAssertEqual(repo.morningRoutine().steps, configured)
+        XCTAssertEqual(repo.task(try XCTUnwrap(run.taskID))?.plannedEnd, now + 5 * MINUTE)
+        XCTAssertThrowsError(try repo.beginMorning(stepIDs: ["face"]))
+        XCTAssertEqual(try repo.beginMorning(stepIDs: ["clothes"]).id, run.id)
+        let complete = try XCTUnwrap(repo.advanceMorning(runID: run.id, expectedStepID: "clothes", at: now + MINUTE))
+        XCTAssertEqual(complete.measuredCount, 1)
+        XCTAssertEqual(complete.skippedCount, 0)
+        XCTAssertEqual(try repo.beginMorning(stepIDs: ["clothes", "face"], at: now + 2 * MINUTE).steps.map(\.id), ["face", "clothes"])
+    }
+
+    func testCancelledMorningIsNeverLinkedByAutomaticStart() throws {
+        var cancelled = try task("cancelled")
+        cancelled.extra = (cancelled.extra ?? .object([:])).merging(.object(["cancelled": .bool(true)]))
+        try repo.saveTask(cancelled, isNew: false)
+        XCTAssertThrowsError(try repo.beginMorning(taskID: cancelled.id))
+        let active = try repo.beginMorning()
+        XCTAssertNotEqual(active.taskID, cancelled.id)
+        XCTAssertThrowsError(try repo.beginMorning(taskID: cancelled.id))
+        XCTAssertEqual(repo.task(cancelled.id)?.status, .notStarted)
+    }
+
+    func testRunTimeRemainsOrderedWhenDeviceClockMovesBackward() throws {
+        let run = try repo.beginMorning(stepIDs: ["clothes"])
+        let finished = try XCTUnwrap(repo.advanceMorning(runID: run.id, expectedStepID: "clothes", at: now - 5 * MINUTE))
+        XCTAssertEqual(finished.finishedAt, now)
+        XCTAssertEqual(finished.records.first?.ms, 0)
+        XCTAssertEqual(repo.task(try XCTUnwrap(run.taskID))?.actualEnd, now)
+    }
+
+    func testComparisonUsesOnlyPriorFullyMeasuredRunsWithTheSameSteps() {
+        func run(_ id: String, _ start: EpochMs, _ duration: EpochMs, steps: [MorningStep], skipped: Bool = false) -> MorningRun {
+            var run = MorningRun(id: id, startedAt: start, steps: steps)
+            while run.finishedAt == nil { run.complete(now: start + duration, skipped: skipped) }
+            return run
+        }
+        let selected = [steps[0]]
+        let short = run("short", 0, 2 * MINUTE, steps: selected)
+        let long = run("long", DAY, 6 * MINUTE, steps: selected)
+        let skipped = run("skipped", 2 * DAY, MINUTE, steps: selected, skipped: true)
+        let different = run("different", 3 * DAY, MINUTE, steps: steps)
+        let current = run("current", 4 * DAY, 5 * MINUTE, steps: selected)
+        let future = run("future", 5 * DAY, MINUTE, steps: selected)
+        let routine = MorningRoutine(steps: steps, history: [future, current, different, skipped, long, short])
+        XCTAssertEqual(routine.comparableMedian(for: current), 4 * MINUTE)
+        XCTAssertNil(routine.comparableMedian(for: skipped))
+        XCTAssertNil(MorningRoutine(steps: steps, history: [short]).comparableMedian(for: current))
+    }
+
+    func testForecastDoesNotInventEndTimeFromInvalidDurationOrClock() {
+        let zero = MorningRoutine(steps: [.init(name: "零", group: "顔", plannedMinutes: 0)])
+        XCTAssertEqual(zero.estimate().unknown, 1)
+        XCTAssertNil(zero.forecast(now: 0).estimatedFinishAt)
+        let large = MorningRoutine(steps: [.init(name: "長い", group: "顔", plannedMinutes: Int.max)])
+        XCTAssertEqual(large.estimate().minutes, 1_440)
+        XCTAssertNil(large.forecast(now: .max - MINUTE).estimatedFinishAt)
+        XCTAssertNil(MorningAlarm(hour: 38, minute: 99).next(after: now))
+    }
+
     func testDT01FinalSaveFailureRollsBackTaskRunAndPendingHandoff() throws {
         try task("linked"); let run = try repo.beginMorning(taskID: "linked", at: now)
         now += 4 * MINUTE; try repo.advanceMorning(runID: run.id, expectedStepID: "face", at: now)
