@@ -4,12 +4,20 @@ import MyTimeCore
 /// 繰り返しの説明（Web 版 describeRule と同じ言い方）
 func describeRule(_ r: RecurrenceRule?) -> String {
     guard let r else { return "しない" }
-    if r.freq == .weekly, r.interval == 1, let w = r.byWeekday, Set(w) == [1, 2, 3, 4, 5] { return "平日" + (r.until != nil ? "・期限あり" : "") }
+    if r.freq == .weekly, r.interval == 1, let w = r.byWeekday, Set(w) == [1, 2, 3, 4, 5] { return "平日" + untilText(r.until) }
     let every = r.interval > 1
         ? "\(r.interval)\(r.freq == .daily ? "日" : r.freq == .weekly ? "週" : "か月")ごと"
         : (r.freq == .daily ? "毎日" : r.freq == .weekly ? "毎週" : "毎月")
     let days = r.freq == .weekly ? (r.byWeekday.map { w in w.isEmpty ? "" : "（" + w.sorted().map { DomainTime.weekdayJa[$0] }.joined(separator: "・") + "）" } ?? "") : ""
-    return every + days + (r.until != nil ? "・期限あり" : "")
+    return every + days + untilText(r.until)
+}
+
+/// 終わる日の言い方（「・3/31まで」。年が違えば年も）
+private func untilText(_ u: EpochMs?) -> String {
+    guard let u else { return "" }
+    let d = Date(timeIntervalSince1970: Double(u) / 1000)
+    let sameYear = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year)
+    return "・" + d.formatted(sameYear ? .dateTime.month(.defaultDigits).day() : .dateTime.year().month(.defaultDigits).day()) + "まで"
 }
 
 /// 繰り返しを選ぶ画面。よく使う形と、自分で決める（間隔・曜日・終わる日）
@@ -28,6 +36,14 @@ struct RepeatEditor: View {
          ("平日（月〜金）", RecurrenceRule(freq: .weekly, byWeekday: [1, 2, 3, 4, 5])),
          ("隔週（\(DomainTime.weekdayJa[wd])曜日）", RecurrenceRule(freq: .weekly, interval: 2, byWeekday: [wd])),
          ("毎月（\(Calendar.current.component(.day, from: start))日）", RecurrenceRule(freq: .monthly))]
+    }
+
+    /// t の次の回が終わる日までにあるか
+    private func nextAfter(_ t: EpochMs, until u: EpochMs) -> Bool {
+        guard let rule else { return false }
+        var ev = MTEvent(json: .object(["id": .string("repeat-preview"), "start": .number(Double(model.time.ms(start))), "end": .number(Double(model.time.ms(start) + 3_600_000))]))
+        ev.recurrence = rule
+        return ruleStarts(ev, from: t + 1, to: u + 1, time: model.time).contains { $0 > t }
     }
 
     private func same(_ a: RecurrenceRule?, _ b: RecurrenceRule?) -> Bool {
@@ -127,9 +143,19 @@ struct RepeatEditor: View {
 
             if rule != nil {
                 Section("次の回") {
-                    ForEach(nextStarts, id: \.self) { t in
-                        Text(model.relativeDayLabel(t))
-                            .font(.subheadline).monospacedDigit()
+                    let next = nextStarts
+                    if next.isEmpty {
+                        Text("終わる日までに回がありません").foregroundStyle(.orange)
+                    }
+                    ForEach(next, id: \.self) { t in
+                        HStack {
+                            Text(model.relativeDayLabel(t))
+                            Spacer()
+                            if t == next.last, let u = rule?.until, nextAfter(t, until: u) == false {
+                                Text("最後の回").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.subheadline).monospacedDigit()
                     }
                 }
                 Section {

@@ -127,6 +127,12 @@ struct TasksScreen: View {
             // 選んでいるときは、見出しに選んだ数
             .navigationTitle(selecting ? (picked.isEmpty ? "項目を選択" : "\(picked.count)件を選択") : "タスク")
             .refreshable { await model.refreshAll() }
+            // 選んでいる途中で絞り込み・検索を変えたら、見えなくなったものは選択から外す（見えないものをまとめて消さない）
+            .onChange(of: list.map(\.id)) { _, ids in
+                guard selecting, !picked.isEmpty else { return }
+                let keep = picked.intersection(ids)
+                if keep != picked { withAnimation(.snappy) { picked = keep } }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -653,6 +659,8 @@ struct TasksScreen: View {
                 return words.allSatisfy { hay.contains($0) }
             }
             .sorted { a, b in
+                // 検索の結果は、まだ終わっていないものを先に（済んだものは下へ）
+                if !words.isEmpty, a.isDone != b.isDone { return !a.isDone }
                 switch sort {
                 case "deadline":
                     let x = a.deadline ?? .max, y = b.deadline ?? .max
