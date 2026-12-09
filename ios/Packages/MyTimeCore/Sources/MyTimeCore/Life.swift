@@ -179,7 +179,15 @@ public struct CleaningBook: Codable, Hashable, Sendable {
 
     /// 場所ごとの達成率：頻度のある箇所のうち、目標日を過ぎていない割合
     public func areaAchievement(_ area: CleaningArea, now: EpochMs, time: DomainTime = .current) -> Double? {
-        let targets = area.items.filter { $0.frequency != nil }
+        achievement(for: area.items, now: now, time: time)
+    }
+
+    public func overallAchievement(now: EpochMs, time: DomainTime = .current) -> Double? {
+        achievement(for: areas.flatMap(\.items), now: now, time: time)
+    }
+
+    private func achievement(for items: [CleaningItem], now: EpochMs, time: DomainTime) -> Double? {
+        let targets = items.filter { $0.frequency != nil }
         guard !targets.isEmpty else { return nil }
         let ok = targets.filter { i in (i.overdueDays(now: now, time: time) ?? 1) == 0 && i.lastDone != nil }.count
         return Double(ok) / Double(targets.count)

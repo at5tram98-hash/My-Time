@@ -31,17 +31,18 @@ struct CleaningHomeView: View {
         let book = model.cleaning
         let now = model.now
         let neglectedAll = book.neglected(now: now, time: model.time)
+        let dueCount = CleaningPlan.dueItems(in: book, at: now, time: model.time).count
         let positions = Dictionary(book.areas.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let neglected = neglectedOrder == "area" ? neglectedAll.sorted { a, b in
             (positions[a.area.id] ?? 0) < (positions[b.area.id] ?? 0)
         } : neglectedAll
         List {
             // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
-            if !beta { hero(book, neglected: neglectedAll.count) }
+            if !beta { hero(book, dueCount: dueCount) }
             if book.active == nil {
                 Section {
                     Button("空き時間でできる清掃", systemImage: "timer") { planning = true }
-                        .disabled(CleaningPlan.dueItems(in: book, at: now, time: model.time).isEmpty)
+                        .disabled(dueCount == 0)
                         .accessibilityIdentifier("cleaning.plan")
                 }
             }
@@ -173,9 +174,10 @@ struct CleaningHomeView: View {
     }
 
     /// 一番上：全体の達成率の輪・清掃の要る箇所・前回の清掃・「清掃を始める／続ける」
-    private func hero(_ book: CleaningBook, neglected: Int) -> some View {
-        let rates = book.areas.compactMap { book.areaAchievement($0, now: model.now, time: model.time) }
-        let overall = rates.isEmpty ? 0 : rates.reduce(0, +) / Double(rates.count)
+    private func hero(_ book: CleaningBook, dueCount: Int) -> some View {
+        let progress = book.overallAchievement(now: model.now, time: model.time)
+        let overall = progress ?? 0
+        let hasItems = book.areas.contains { !$0.items.isEmpty }
         let last = book.history.first?.endedAt
         return Section {
             VStack(alignment: .leading, spacing: 14) {
@@ -185,7 +187,7 @@ struct CleaningHomeView: View {
                         Circle().trim(from: 0, to: ringDrawn ? (book.active.map { CleaningSession.completion($0.statuses(in: book.areas).map(\.status)).ratio ?? 0 } ?? overall) : 0)
                             .stroke(Color.teal.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                             .rotationEffect(.degrees(-90))
-                        Image(systemName: neglected == 0 && book.active == nil ? "checkmark" : "bubbles.and.sparkles.fill")
+                        Image(systemName: dueCount == 0 && progress != nil && book.active == nil ? "checkmark" : "bubbles.and.sparkles.fill")
                             .font(.title3.weight(.bold)).foregroundStyle(.teal)
                             .contentTransition(.symbolEffect(.replace))
                             .symbolEffect(.bounce, value: cleanedFeedback)
@@ -199,10 +201,14 @@ struct CleaningHomeView: View {
                             Text("\(c.done)/\(c.total)箇所").font(.title3.weight(.bold)).monospacedDigit().contentTransition(.numericText())
                             Text("\(model.hm(s.startedAt))から").font(.subheadline).foregroundStyle(.secondary)
                         } else {
-                            Text("達成 \(Int((overall * 100).rounded()))%").font(.caption.weight(.bold)).foregroundStyle(.teal).monospacedDigit()
-                                .contentTransition(.numericText())
-                            Text(neglected == 0 ? "すべて目標どおり" : "清掃の要る箇所 \(neglected)").font(.title3.weight(.bold))
-                                .contentTransition(.numericText())
+                            if progress != nil {
+                                Text("達成 \(Int((overall * 100).rounded()))%").font(.caption.weight(.bold)).foregroundStyle(.teal).monospacedDigit()
+                                    .contentTransition(.numericText())
+                                Text(dueCount == 0 ? "すべて目標どおり" : "今日までの清掃 \(dueCount)箇所").font(.title3.weight(.bold))
+                                    .contentTransition(.numericText())
+                            } else {
+                                Text(hasItems ? "清掃の頻度は設定されていません" : "清掃する場所と箇所を追加").font(.title3.weight(.bold))
+                            }
                             Text(last.map { "前回の清掃 \(model.time.dayLabel($0))" } ?? "まだ清掃の記録はありません").font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
@@ -217,6 +223,7 @@ struct CleaningHomeView: View {
                         .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(PressableStyle())
+                .disabled(!hasItems && book.active == nil)
                 .accessibilityIdentifier("cleaning.start")
             }
             .padding(16)
