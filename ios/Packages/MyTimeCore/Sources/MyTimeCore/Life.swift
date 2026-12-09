@@ -519,6 +519,28 @@ public struct LiveCandidate: Equatable, Sendable, Identifiable {
 }
 
 public enum LivePlanner {
+    public static func kindOrder(_ preferred: [LiveKind] = []) -> [LiveKind] {
+        let defaults = LiveKind.allCases.sorted { $0.basePriority > $1.basePriority }
+        var seen = Set<LiveKind>()
+        return (preferred + defaults).filter { seen.insert($0).inserted }
+    }
+
+    /// Preserve any temporary boost, such as an urgent checkpoint, on top of the chosen order.
+    public static func priorities(for preferred: [LiveKind]) -> [LiveKind: Int] {
+        guard !preferred.isEmpty else { return [:] }
+        let kinds = kindOrder(preferred)
+        return Dictionary(uniqueKeysWithValues: kinds.enumerated().map { ($0.element, (kinds.count - $0.offset) * 10) })
+    }
+
+    public static func applyingPriorities(_ priorities: [LiveKind: Int], to original: LiveCandidate) -> LiveCandidate {
+        guard let chosen = priorities[original.kind] else { return original }
+        let boost = original.priority > original.kind.basePriority ? min(40, original.priority - original.kind.basePriority) : 0
+        var candidate = original
+        let (priority, overflow) = chosen.addingReportingOverflow(boost)
+        candidate.priority = overflow ? .max : priority
+        return candidate
+    }
+
     /// いま出すもの（重要度→開始の早い順）。無効にした種類は除く。limit 件まで
     public static func select(_ cands: [LiveCandidate], now: EpochMs, disabled: Set<LiveKind> = [], limit: Int = 2) -> [LiveCandidate] {
         guard limit > 0 else { return [] }

@@ -235,6 +235,21 @@ final class MorningTests: XCTestCase {
 }
 
 final class LivePlannerTests: XCTestCase {
+    func testCustomActivityOrderKeepsEveryKindAndPreservesAnUrgentBoost() {
+        let kinds = LivePlanner.kindOrder([.shift, .study, .shift])
+        XCTAssertEqual(Array(kinds.prefix(2)), [.shift, .study])
+        XCTAssertEqual(Set(kinds), Set(LiveKind.allCases))
+        XCTAssertEqual(kinds.count, LiveKind.allCases.count)
+        let order = LivePlanner.priorities(for: [.shift, .study])
+        let morning = LiveCandidate(id: "morning", kind: .morning, showFrom: 0, showUntil: 100, start: 0)
+        let shift = LiveCandidate(id: "shift", kind: .shift, showFrom: 0, showUntil: 100, start: 0)
+        let urgent = LiveCandidate(id: "urgent", kind: .checkpoint, showFrom: 0, showUntil: 100, start: 0, priority: 74)
+        let candidates = [morning, shift, urgent].map { LivePlanner.applyingPriorities(order, to: $0) }
+        XCTAssertEqual(LivePlanner.select(candidates, now: 50, limit: 1).map(\.id), [shift.id])
+        XCTAssertEqual(candidates.last?.priority, order[.checkpoint].map { $0 + 34 })
+        XCTAssertEqual(LivePlanner.applyingPriorities(LivePlanner.priorities(for: []), to: morning), morning)
+    }
+
     func testNextClassDoesNotKeepAFinishedShortClassAndPrefersOwnCalendarOnTie() {
         func occurrence(_ id: String, _ calendarID: String, _ start: EpochMs, _ end: EpochMs) -> EventOccurrence {
             let event = MTEvent.make(title: id, calendarId: calendarID, start: start, end: end, now: 0, id: id)

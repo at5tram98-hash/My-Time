@@ -318,9 +318,10 @@ struct LivePrefs: Codable, Equatable {
     var maxConcurrent = 1
     /// 人前モード：ロック画面に名前・教室・場所を出さない
     var privacy = false
+    var priorityOrder: [LiveKind] = []
 
     init() {}
-    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy }
+    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         disabled = (try? c.decode(Set<LiveKind>.self, forKey: .disabled)) ?? []
@@ -330,6 +331,8 @@ struct LivePrefs: Codable, Equatable {
         checkpointLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .checkpointLeadMinutes)) ?? 30))
         maxConcurrent = min(2, max(1, (try? c.decode(Int.self, forKey: .maxConcurrent)) ?? 1))
         privacy = (try? c.decode(Bool.self, forKey: .privacy)) ?? false
+        let savedOrder = (try? c.decode([String].self, forKey: .priorityOrder)) ?? []
+        priorityOrder = savedOrder.compactMap(LiveKind.init(rawValue:))
     }
 }
 

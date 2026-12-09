@@ -176,7 +176,7 @@ struct LiveActivitySettingsView: View {
     @State private var lastChecked: Date?
     @State private var canDisplay = false
 
-    private let kinds = LiveKind.allCases.sorted { $0.basePriority > $1.basePriority }
+    private var kinds: [LiveKind] { LivePlanner.kindOrder(p.priorityOrder) }
 
     var body: some View {
         Form {
@@ -225,6 +225,14 @@ struct LiveActivitySettingsView: View {
                 }
             } header: { Text("出す種類（\(kinds.count - p.disabled.count) / \(kinds.count)）") }
             footer: { Text("通常は上の種類から選びます。急ぎのチェックポイントは優先度が上がります。") }
+            Section {
+                NavigationLink {
+                    LivePriorityOrderView(order: $p.priorityOrder, disabled: p.disabled)
+                } label: {
+                    Label("表示の優先順位", systemImage: "arrow.up.arrow.down")
+                }
+                .accessibilityIdentifier("live.priorityOrder")
+            }
             Section {
                 Picker("同時に出す数", selection: $p.maxConcurrent) { Text("1つ").tag(1); Text("2つ").tag(2) }
                 GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: initialTimings.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
@@ -297,5 +305,37 @@ struct LiveActivitySettingsView: View {
     private func refreshStatus() {
         canDisplay = LiveActivityCoordinator.shared.activitiesEnabled
         active = LiveActivityCoordinator.shared.activeSummaries
+    }
+}
+
+private struct LivePriorityOrderView: View {
+    @Binding var order: [LiveKind]
+    var disabled: Set<LiveKind>
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(LivePlanner.kindOrder(order), id: \.self) { kind in
+                    LabeledContent(kind.label) {
+                        if disabled.contains(kind) { Text("非表示").foregroundStyle(.secondary) }
+                    }
+                }
+                .onMove { offsets, destination in
+                    var kinds = LivePlanner.kindOrder(order)
+                    kinds.move(fromOffsets: offsets, toOffset: destination)
+                    order = kinds
+                }
+            } footer: {
+                Text("同じ時間に候補があるとき、上の種類から表示を始めます。順番は編集から変更できます。")
+            }
+            Section("順番を選ぶ") {
+                Button("作業を先に表示") { order = LivePlanner.kindOrder([.morning, .cleaning, .study, .task]) }
+                Button("時刻のある予定を先に表示") { order = LivePlanner.kindOrder([.shift, .classNext, .transit, .checkpoint]) }
+                Button("最初の順番に戻す") { order = [] }.disabled(order.isEmpty)
+            }
+        }
+        .navigationTitle("表示の優先順位")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .primaryAction) { EditButton() } }
     }
 }
