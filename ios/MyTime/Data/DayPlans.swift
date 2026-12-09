@@ -15,9 +15,13 @@ struct PlanItem: Identifiable, Equatable, Hashable {
     var calendarId: String?
     /// 承認で作った予定・タスクの ID
     var refId: String?
+    /// 前の計画から写した元の項目。もう一度写しても同じ行を増やさない。
+    var copiedFrom: String?
 
-    init(id: String, kind: Kind, title: String, start: EpochMs, end: EpochMs, calendarId: String? = nil, refId: String? = nil) {
+    init(id: String, kind: Kind, title: String, start: EpochMs, end: EpochMs, calendarId: String? = nil,
+         refId: String? = nil, copiedFrom: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.start = start; self.end = end; self.calendarId = calendarId; self.refId = refId
+        self.copiedFrom = copiedFrom
     }
 
     init?(_ v: JSONValue) {
@@ -28,11 +32,13 @@ struct PlanItem: Identifiable, Equatable, Hashable {
         start = s; end = e
         calendarId = v["calendarId"]?.stringValue
         refId = v["refId"]?.stringValue
+        copiedFrom = v["copiedFrom"]?.stringValue
     }
 
     var json: JSONValue {
         .object(["id": .string(id), "kind": .string(kind.rawValue), "title": .string(title), "start": .number(Double(start)), "end": .number(Double(end)),
-                 "calendarId": calendarId.map { .string($0) } ?? .null, "refId": refId.map { .string($0) } ?? .null])
+                 "calendarId": calendarId.map { .string($0) } ?? .null, "refId": refId.map { .string($0) } ?? .null,
+                 "copiedFrom": copiedFrom.map { .string($0) } ?? .null])
     }
 }
 
@@ -76,15 +82,28 @@ extension AppModel {
         return p.isEmpty ? nil : p
     }
 
-    func saveDayPlan(_ day: EpochMs, _ plan: DayPlan?) {
+    @discardableResult
+    func saveDayPlan(_ day: EpochMs, _ plan: DayPlan?) -> Bool {
         let key = planKey(day)
-        updateSettings { s in
-            var all = s.raw[Self.plansKey]?.objectValue ?? [:]
-            all[key] = plan?.json
-            // 古い計画（30日より前）は片づける
-            let cutoff = planKey(time.addDays(time.startOfDay(now), -30))
-            for k in all.keys where k < cutoff { all[k] = nil }
-            s.raw = s.raw.merging(.object([Self.plansKey: .object(all)]))
+        let cutoff = planKey(time.addDays(time.startOfDay(now), -30))
+        do {
+            try repo.store.transaction {
+                guard !DayPlan(repo.settings().raw[Self.plansKey]?[key]).isApproved else {
+                    throw RepositoryError("承認済みの計画は変更できません")
+                }
+                repo.updateSettings { s in
+                    var all = s.raw[Self.plansKey]?.objectValue ?? [:]
+                    all[key] = plan?.json
+                    for k in all.keys where k < cutoff { all[k] = nil }
+                    s.raw = s.raw.merging(.object([Self.plansKey: .object(all)]))
+                }
+            }
+            reload()
+            return true
+        } catch {
+            errorMessage = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            reload()
+            return false
         }
     }
 

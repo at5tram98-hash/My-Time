@@ -9,7 +9,7 @@ struct DayPlanView: View {
     @State private var day: EpochMs = 0
     @State private var editing: PlanItem?
     @State private var approvedFeedback = 0
-    @State private var autofillSummary: String?
+    @State private var draftMessage: String?
 
     var body: some View {
         let plan = model.dayPlan(day) ?? DayPlan()
@@ -31,8 +31,8 @@ struct DayPlanView: View {
             .padding(.bottom, 6)
             goalField(plan)
             analysis(plan)
-            if let autofillSummary {
-                Text(autofillSummary)
+            if let draftMessage {
+                Text(draftMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -76,7 +76,7 @@ struct DayPlanView: View {
             }
         }
         .onAppear { if day == 0 { day = model.time.addDays(model.time.startOfDay(model.now), 1) } }
-        .onChange(of: day) { autofillSummary = nil }
+        .onChange(of: day) { draftMessage = nil }
         .sheet(item: $editing) { item in
             PlanItemEditor(item: item, isNew: !plan.items.contains { $0.id == item.id }, locked: plan.isApproved) { result in
                 update(plan) { p in
@@ -116,8 +116,7 @@ struct DayPlanView: View {
         var p = plan
         change(&p)
         p.items.sort { ($0.start, $0.id) < ($1.start, $1.id) }
-        model.saveDayPlan(day, p.isEmpty ? nil : p)
-        return model.lastSaveSucceeded
+        return model.saveDayPlan(day, p.isEmpty ? nil : p)
     }
 
     // MARK: 目標・分析・道具
@@ -180,20 +179,38 @@ struct DayPlanView: View {
 
     /// 別の日の計画を、同じ時刻でこの日に写す（すでにある計画は残す）
     private func copy(from src: EpochMs, into plan: DayPlan) {
-        guard let p = model.dayPlan(src), !p.items.isEmpty else { model.errorMessage = "\(model.time.dayLabel(src))の計画はありません"; return }
-        let shift = day - src
-        update(plan) { d in
-            for it in p.items {
-                d.items.append(PlanItem(id: model.repo.newId(), kind: it.kind, title: it.title, start: it.start + shift, end: it.end + shift, calendarId: it.calendarId))
-            }
-            if d.goal.isEmpty { d.goal = p.goal }
+        guard let source = model.dayPlan(src), !source.items.isEmpty || !source.goal.isEmpty else {
+            draftMessage = "\(model.time.dayLabel(src))の計画はありません"
+            return
+        }
+        let time = model.time
+        let shift = time.calendar.dateComponents([.day], from: time.date(src), to: time.date(day)).day ?? 0
+        let sourceDay = model.planKey(src)
+        var copied = Set(plan.items.compactMap(\.copiedFrom))
+        let additions = source.items.compactMap { item -> PlanItem? in
+            let origin = "\(sourceDay)/\(item.id)"
+            guard item.end > item.start, copied.insert(origin).inserted else { return nil }
+            let start = time.addDays(item.start, shift)
+            let end = time.addDays(item.end, shift)
+            return PlanItem(id: model.repo.newId(), kind: item.kind, title: item.title, start: start,
+                            end: end > start ? end : start + (item.end - item.start), calendarId: item.calendarId, copiedFrom: origin)
+        }
+        let copiesGoal = plan.goal.isEmpty && !source.goal.isEmpty
+        guard !additions.isEmpty || copiesGoal else {
+            draftMessage = "追加できる計画はありません"
+            return
+        }
+        if update(plan, { target in
+            target.items.append(contentsOf: additions)
+            if copiesGoal { target.goal = source.goal }
+        }) {
+            draftMessage = additions.isEmpty ? "前の計画の目標を写しました" : "前の計画から \(additions.count)件を追加"
         }
     }
 
     /// 未割当のタスクを、活動の時間帯の空いている所へ順に入れる（見積、なければ30分）
     private func autofill(_ plan: DayPlan) {
-        let end = model.time.addDays(day, 1)
-        let existing = model.myEvents(from: day, to: end)
+        let existing = model.myEvents(from: day, to: model.time.addDays(day, 2))
         let ownTasks = model.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
         let booked = busyItems(events: existing, tasks: ownTasks, subtasks: model.subtasks).slots
         let draftSlots = plan.items.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId }
@@ -204,9 +221,9 @@ struct DayPlanView: View {
             PlanItem(id: model.repo.newId(), kind: .task, title: $0.title, start: $0.slot.start, end: $0.slot.end, refId: $0.taskID)
         }
         if added.isEmpty {
-            autofillSummary = result.remaining == 0 ? "時間を決めていないタスクはありません" : "空き時間に入らなかったタスク \(result.remaining)件"
+            draftMessage = result.remaining == 0 ? "時間を決めていないタスクはありません" : "空き時間に入らなかったタスク \(result.remaining)件"
         } else if update(plan, { $0.items.append(contentsOf: added) }) {
-            autofillSummary = "下書きに追加 \(added.count)件" + (result.remaining == 0 ? "" : "・時間未定 \(result.remaining)件")
+            draftMessage = "下書きに追加 \(added.count)件" + (result.remaining == 0 ? "" : "・時間未定 \(result.remaining)件")
         }
     }
 
