@@ -18,13 +18,26 @@ public struct CalendarExportSelection: Sendable {
         self.includeDetails = includeDetails
     }
 
-    public func contents(events: [MTEvent], tasks: [MTTask]) -> (events: [MTEvent], tasks: [MTTask]) {
-        let events = includeEvents ? events.flatMap(scopedEvents) : []
+    public func contents(events: [MTEvent], tasks: [MTTask], interval: Range<EpochMs>? = nil,
+                         time: DomainTime = .current) -> (events: [MTEvent], tasks: [MTTask]) {
+        let events = includeEvents ? events.flatMap { event in
+            if let interval { return scopedOccurrences(event, in: interval, time: time) }
+            return scopedEvents(event)
+        } : []
         let tasks = includeTasks ? tasks.filter { task in
-            calendars.contains(task.calendarId ?? MTCalendar.selfId)
-                && (includeCompletedTasks || !task.isDone) && canExport(task)
+            guard calendars.contains(task.calendarId ?? MTCalendar.selfId), includeCompletedTasks || !task.isDone,
+                  canExport(task), let start = task.plannedStart, let end = task.plannedEnd else { return false }
+            return interval.map { start < $0.upperBound && end > $0.lowerBound && !$0.isEmpty } ?? true
         } : []
         return (events, tasks)
+    }
+
+    private func scopedOccurrences(_ event: MTEvent, in interval: Range<EpochMs>, time: DomainTime) -> [MTEvent] {
+        guard canExport(event) else { return [] }
+        return expandEvent(event, from: interval.lowerBound, to: interval.upperBound, time: time).compactMap { occurrence in
+            guard !occurrence.isStruck, calendars.contains(occurrence.event.calendarId) else { return nil }
+            return singleEvent(occurrence.event, id: occurrence.id, start: occurrence.start, end: occurrence.end)
+        }
     }
 
     private func scopedEvents(_ event: MTEvent) -> [MTEvent] {
@@ -46,18 +59,23 @@ public struct CalendarExportSelection: Sendable {
         let time = DomainTime(timeZone: TimeZone(identifier: event.timeZone) ?? .current)
         return exceptions.compactMap { exception in
             guard exception.kind == .override, exception.raw["struck"]?.boolValue != true else { return nil }
-            var moved = event.applyingOccurrence(exception)
+            let moved = event.applyingOccurrence(exception)
             let original = exception.originalStart
             guard calendars.contains(moved.calendarId), original < .max,
                   ruleStarts(event, from: original, to: original + 1, time: time).contains(original),
                   let interval = occurrenceTimes(event, originalStart: original, exception: exception, time: time) else { return nil }
-            moved.id = "\(event.id)@\(original)"
-            moved.start = interval.start
-            moved.end = interval.end
-            moved.recurrence = nil
-            moved.exceptions = []
-            return moved
+            return singleEvent(moved, id: "\(event.id)@\(original)", start: interval.start, end: interval.end)
         }
+    }
+
+    private func singleEvent(_ event: MTEvent, id: String, start: EpochMs, end: EpochMs) -> MTEvent {
+        var copy = event
+        copy.id = id
+        copy.start = start
+        copy.end = end
+        copy.recurrence = nil
+        copy.exceptions = []
+        return copy
     }
 }
 

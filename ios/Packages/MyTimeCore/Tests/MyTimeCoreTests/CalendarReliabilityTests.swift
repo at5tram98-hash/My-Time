@@ -189,6 +189,46 @@ final class CalendarReliabilityTests: XCTestCase {
         XCTAssertEqual(event.exceptions, [change])
     }
 
+    func testDatedExportKeepsOnlyOverlappingOccurrencesAndScheduledTasks() {
+        let day = date(2026, 12, 8)
+        let end = tokyo.addDays(day, 2)
+        let original = tokyo.addDays(day, -4) + 9 * HOUR
+        var series = MTEvent.make(title: "日課", calendarId: MTCalendar.selfId, start: original,
+                                  end: original + HOUR, now: original, id: "daily")
+        series.recurrence = .init(freq: .daily)
+        let cancelled = day + 9 * HOUR
+        let moved = day + 13 * HOUR
+        series.exceptions = [
+            .init(originalStart: cancelled, kind: .cancelled),
+            .init(originalStart: original, kind: .override, start: moved, title: "移動した日課"),
+        ]
+        let other = MTEvent.make(title: "別のカレンダー", calendarId: MTCalendar.mioId,
+                                 start: day, end: day + HOUR, now: day)
+        var inside = MTTask.make(title: "日付をまたぐタスク", now: day, id: "inside")
+        inside.plannedStart = day - HOUR
+        inside.plannedEnd = day + HOUR
+        var before = MTTask.make(title: "前日だけ", now: day, id: "before")
+        before.plannedStart = day - HOUR
+        before.plannedEnd = day
+        var after = MTTask.make(title: "期間の翌日", now: day, id: "after")
+        after.plannedStart = end
+        after.plannedEnd = end + HOUR
+
+        let scope = CalendarExportSelection(calendars: [MTCalendar.selfId])
+        let contents = scope.contents(events: [series, other], tasks: [inside, before, after], interval: day..<end, time: tokyo)
+        XCTAssertEqual(Set(contents.events.map(\.start)), [moved, tokyo.addDays(cancelled, 1)])
+        XCTAssertEqual(contents.events.count, 2)
+        XCTAssertTrue(contents.events.allSatisfy { $0.recurrence == nil })
+        XCTAssertEqual(contents.tasks.map(\.id), [inside.id])
+        let ics = exportICS(events: contents.events, tasks: contents.tasks, now: day)
+        XCTAssertTrue(ics.contains("SUMMARY:移動した日課"))
+        XCTAssertFalse(ics.contains("RRULE"))
+
+        let empty = scope.contents(events: [series], tasks: [inside], interval: day..<day, time: tokyo)
+        XCTAssertTrue(empty.events.isEmpty)
+        XCTAssertTrue(empty.tasks.isEmpty)
+    }
+
     func testLongGraphemeFoldsWithoutBreakingUTF8OrExceedingByteLimit() {
         let raw = "SUMMARY:" + "A" + String(repeating: "\u{0301}", count: 100)
         let folded = icsFold(raw)

@@ -358,13 +358,32 @@ private struct NotificationPolicyView: View {
 }
 
 private struct CalendarExportView: View {
+    private enum Period: String, CaseIterable {
+        case all = "すべての期間"
+        case today = "今日"
+        case week = "今日から7日間"
+        case month = "今日から30日間"
+
+        func interval(now: EpochMs, time: DomainTime) -> Range<EpochMs>? {
+            let from = time.startOfDay(now)
+            switch self {
+            case .all: return nil
+            case .today: return from..<time.addDays(from, 1)
+            case .week: return from..<time.addDays(from, 7)
+            case .month: return from..<time.addDays(from, 30)
+            }
+        }
+    }
+
     @Environment(AppModel.self) private var model
     @State private var selection = CalendarExportSelection(calendars: [MTCalendar.selfId])
+    @State private var period: Period = .all
     @State private var document: ICSDocument?
     @State private var exporting = false
 
     var body: some View {
-        let contents = selection.contents(events: model.events, tasks: model.tasks)
+        let interval = period.interval(now: model.now, time: model.time)
+        let contents = selection.contents(events: model.events, tasks: model.tasks, interval: interval, time: model.time)
         Form {
             Section("カレンダー") {
                 ForEach(model.calendars) { calendar in
@@ -381,6 +400,16 @@ private struct CalendarExportView: View {
                 }
             }
             Section {
+                Picker("対象期間", selection: $period) {
+                    ForEach(Period.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                }
+                if let interval {
+                    let lastDay = model.time.addDays(interval.upperBound, -1)
+                    let days = interval.lowerBound == lastDay
+                        ? model.time.dayLabel(lastDay)
+                        : "\(model.time.dayLabel(interval.lowerBound))〜\(model.time.dayLabel(lastDay))"
+                    LabeledContent("書き出す日付", value: days)
+                }
                 Toggle("予定", isOn: $selection.includeEvents)
                 Toggle("時刻のあるタスク", isOn: $selection.includeTasks)
                 if selection.includeTasks {
@@ -404,7 +433,7 @@ private struct CalendarExportView: View {
                 }
                 .disabled(contents.events.isEmpty && contents.tasks.isEmpty)
             } footer: {
-                Text("繰り返す予定は一連の予定を1件として表示します。")
+                Text(interval == nil ? "繰り返す予定は一連の予定を1件として数えます。" : "繰り返す予定は、選んだ期間に入る回を1件ずつ書き出します。")
             }
         }
         .navigationTitle("カレンダーを書き出す")
