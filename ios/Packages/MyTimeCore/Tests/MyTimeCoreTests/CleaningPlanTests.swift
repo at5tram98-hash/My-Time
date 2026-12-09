@@ -85,4 +85,36 @@ final class CleaningPlanTests: XCTestCase {
         XCTAssertEqual(book.finish(at: 100)?.endedAt, 200)
         XCTAssertEqual(book.areas[0].items[0].lastDone, 500)
     }
+
+    func testQuickCleaningJoinsItsScopeAndKeepsAnotherSessionOpen() throws {
+        let area = CleaningArea(id: "a", name: "部屋", symbol: "house",
+                                items: [.init(id: "i", name: "机"), .init(id: "j", name: "棚")])
+        var book = CleaningBook(areas: [area], active: .init(id: "ongoing", startedAt: 100, areaIds: ["a"], selectedItemIDs: ["i"]))
+        try book.markCleaned(areaID: "a", itemID: "i", at: 200)
+        XCTAssertEqual(book.active?.results, ["i": .yes])
+        XCTAssertTrue(book.history.isEmpty)
+        try book.markCleaned(areaID: "a", itemID: "j", at: 210)
+        XCTAssertEqual(book.active?.id, "ongoing")
+        XCTAssertEqual(book.history.first?.results, ["j": .yes])
+        XCTAssertEqual(book.doneDates(itemId: "j"), [210])
+        XCTAssertThrowsError(try book.markCleaned(areaID: "a", itemID: "missing", at: 300))
+        XCTAssertEqual(book.history.count, 1)
+    }
+
+    func testUpcomingIncludesTheLastDayAndExcludesTodayAndUnknown() {
+        let today = time.startOfDay(100 * DAY)
+        let end = time.addDays(today, 7)
+        let area = CleaningArea(id: "a", name: "部屋", symbol: "house", items: [
+            .init(id: "weekly", name: "机", frequency: .weekly, lastDone: today),
+            .init(id: "today", name: "窓", frequency: .daily, lastDone: time.addDays(today, -1)),
+            .init(id: "first", name: "壁", frequency: .weekly),
+            .init(id: "tomorrow", name: "棚", frequency: .daily, lastDone: today),
+            .init(id: "outside", name: "ドア", frequency: .monthly, lastDone: today),
+        ])
+        let book = CleaningBook(areas: [area])
+        let rows = CleaningPlan.upcoming(in: book, after: today, through: end, time: time)
+        XCTAssertEqual(rows.map(\.item.id), ["tomorrow", "weekly"])
+        XCTAssertEqual(rows.last?.due, end)
+        XCTAssertTrue(CleaningPlan.upcoming(in: book, after: today, through: today, time: time).isEmpty)
+    }
 }

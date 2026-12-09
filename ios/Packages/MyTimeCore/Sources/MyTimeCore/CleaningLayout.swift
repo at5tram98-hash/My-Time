@@ -129,7 +129,7 @@ extension CleaningBook {
         if let active {
             let keptAreas = Set(edited.map(\.id)), keptItems = Set(itemIDs)
             let activeAreas = areas.filter { active.areaIds.contains($0.id) }
-            guard activeAreas.allSatisfy({ keptAreas.contains($0.id) && $0.items.allSatisfy { keptItems.contains($0.id) } }) else {
+            guard activeAreas.allSatisfy({ keptAreas.contains($0.id) && active.items(in: $0).allSatisfy { keptItems.contains($0.id) } }) else {
                 throw RepositoryError("清掃中の場所や箇所は、記録を終えてから削除できます")
             }
         }
@@ -168,6 +168,22 @@ extension CleaningBook {
             return area.items.contains { $0.lastDone == nil || ($0.nextDue(time: time).map { $0 <= time.startOfDay(now) } ?? false) }
         }
     }
+    /// Home's quick action joins an active session when the item is in scope.
+    /// Otherwise it records a one-item completed session and leaves active work intact.
+    public mutating func markCleaned(areaID: String, itemID: String, at now: EpochMs) throws {
+        guard let area = areas.first(where: { $0.id == areaID && $0.items.contains { $0.id == itemID } }) else {
+            throw RepositoryError("清掃箇所が見つかりません")
+        }
+        if let active, active.items(in: area).contains(where: { $0.id == itemID }) {
+            self.active?.results[itemID] = .yes
+            return
+        }
+        let ongoing = active
+        active = CleaningSession(startedAt: now, areaIds: [areaID], results: [itemID: .yes], selectedItemIDs: [itemID])
+        _ = finish(at: now)
+        active = ongoing
+    }
+
     /// Commit one room without completing other rooms in the active session.
     @discardableResult
     public mutating func finishArea(_ areaID: String, at now: EpochMs) -> CleaningSession? {

@@ -31,7 +31,10 @@ struct CleaningHomeView: View {
         let book = model.cleaning
         let now = model.now
         let neglectedAll = book.neglected(now: now, time: model.time)
-        let neglected = neglectedOrder == "area" ? neglectedAll.sorted { a, b in (book.areas.firstIndex { $0.id == a.area.id } ?? 0) < (book.areas.firstIndex { $0.id == b.area.id } ?? 0) } : neglectedAll
+        let positions = Dictionary(book.areas.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let neglected = neglectedOrder == "area" ? neglectedAll.sorted { a, b in
+            (positions[a.area.id] ?? 0) < (positions[b.area.id] ?? 0)
+        } : neglectedAll
         List {
             // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
             if !beta { hero(book, neglected: neglectedAll.count) }
@@ -119,6 +122,7 @@ struct CleaningHomeView: View {
             }
 
             Section {
+                NavigationLink { CleaningAgendaView() } label: { Label("清掃の目標日", systemImage: "calendar") }
                 NavigationLink { CleaningHistoryView() } label: { Label("清掃の履歴", systemImage: "clock.arrow.circlepath") }
                 NavigationLink { CleaningAreasEditor() } label: { Label("場所と箇所を編集", systemImage: "square.and.pencil") }
             }
@@ -163,11 +167,8 @@ struct CleaningHomeView: View {
 
     /// いま清掃した（前回の日を今日にする）。取り消せる
     private func markCleaned(areaId: String, itemId: String) {
-        var b = model.cleaning
-        guard let ai = b.areas.firstIndex(where: { $0.id == areaId }), let ii = b.areas[ai].items.firstIndex(where: { $0.id == itemId }) else { return }
-        b.areas[ai].items[ii].lastDone = model.now
         withAnimation(Motion.pop) {
-            if model.saveCleaning(b, message: "「\(b.areas[ai].name)・\(b.areas[ai].items[ii].name)」を清掃済みにしました") { cleanedFeedback += 1 }
+            if model.markCleaned(areaID: areaId, itemID: itemId) { cleanedFeedback += 1 }
         }
     }
 
@@ -400,7 +401,7 @@ private struct CleaningQuickPlanSheet: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(entry.item.name)
-                                    Text("\(entry.areaName)・\(timingLabel(entry.timing))")
+                                    Text("\(entry.areaName)・\(entry.timing.label)")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -431,13 +432,6 @@ private struct CleaningQuickPlanSheet: View {
         }
     }
 
-    private func timingLabel(_ timing: CleaningPlan.Entry.Timing) -> String {
-        switch timing {
-        case .overdue(let days): return "\(days)日過ぎ"
-        case .dueToday: return "今日が目標日"
-        case .unrecorded: return "記録なし"
-        }
-    }
 }
 
 // MARK: - 清掃中：箇所ごとのカード（Yes／No／対象外）

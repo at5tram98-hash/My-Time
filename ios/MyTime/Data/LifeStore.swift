@@ -94,8 +94,11 @@ extension AppModel {
             guard book.active == nil else { throw RepositoryError("進行中の清掃があります") }
             let areas = book.areas.filter { areaIDs.contains($0.id) }
             let items = areas.flatMap(\.items)
-            let picked = itemIDs.map { Set(items.map(\.id)).intersection($0) }
-            guard !items.isEmpty, picked?.isEmpty != true else { throw RepositoryError("清掃する箇所を選んでください") }
+            let available = Set(items.map(\.id))
+            let picked = itemIDs.map { available.intersection($0) } ?? available
+            guard !picked.isEmpty else { throw RepositoryError("清掃する箇所を選んでください") }
+            guard itemIDs == nil || itemIDs == picked else { throw RepositoryError("清掃箇所が変わりました。候補を選び直してください") }
+            let scopedAreas = areas.filter { area in area.items.contains { picked.contains($0.id) } }
             let linked = linkedTaskID.flatMap { repo.task($0) }.flatMap { task in
                 task.specType == .cleaning && !task.isDone && !task.isCancelled && !task.isArchived ? task : nil
             }
@@ -104,7 +107,7 @@ extension AppModel {
                 if linked.status == .notStarted { try repo.taskAction(linked.id, .start) }
                 if linked.status == .paused { try repo.taskAction(linked.id, .resume) }
             }
-            book.active = CleaningSession(startedAt: at, areaIds: areas.map(\.id),
+            book.active = CleaningSession(startedAt: at, areaIds: scopedAreas.map(\.id),
                                           taskID: linked?.id, selectedItemIDs: picked)
         }
     }
@@ -153,6 +156,13 @@ extension AppModel {
             session.areaIds.append(areaID)
             session.selectedItemIDs?.formUnion(area.items.map(\.id))
             book.active = session
+        }
+    }
+
+    func markCleaned(areaID: String, itemID: String) -> Bool {
+        let at = now
+        return updateCleaning(undoMessage: "清掃済みにしました") { book in
+            try book.markCleaned(areaID: areaID, itemID: itemID, at: at)
         }
     }
 
