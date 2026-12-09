@@ -98,6 +98,22 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         XCTAssertFalse(app.buttons["morning.wake.save"].isEnabled)
     }
 
+    func testLiveActivityPresetsChangeOnlyTheSelectedKinds() {
+        app.tabBars.buttons["その他"].tap()
+        let settings = app.staticTexts["ロック画面の表示"].firstMatch
+        scrollTo(settings)
+        settings.tap()
+        let presets = app.buttons["live.kindPresets"]
+        scrollTo(presets)
+        presets.tap()
+        app.buttons["実行中の作業"].tap()
+        let count = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "4 / 8")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        presets.tap()
+        app.buttons["すべての種類"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "8 / 8")).firstMatch.waitForExistence(timeout: 5))
+    }
+
     private func open(_ name: String) {
         let row = app.staticTexts[name].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))

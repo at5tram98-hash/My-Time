@@ -324,11 +324,11 @@ struct LivePrefs: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         disabled = (try? c.decode(Set<LiveKind>.self, forKey: .disabled)) ?? []
-        classLeadMinutes = (try? c.decode(Int.self, forKey: .classLeadMinutes)) ?? 60
-        classEndAfterStart = (try? c.decode(Int.self, forKey: .classEndAfterStart)) ?? 10
-        transitLeadMinutes = (try? c.decode(Int.self, forKey: .transitLeadMinutes)) ?? 30
-        checkpointLeadMinutes = (try? c.decode(Int.self, forKey: .checkpointLeadMinutes)) ?? 30
-        maxConcurrent = (try? c.decode(Int.self, forKey: .maxConcurrent)) ?? 1
+        classLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .classLeadMinutes)) ?? 60))
+        classEndAfterStart = min(120, max(0, (try? c.decode(Int.self, forKey: .classEndAfterStart)) ?? 10))
+        transitLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .transitLeadMinutes)) ?? 30))
+        checkpointLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .checkpointLeadMinutes)) ?? 30))
+        maxConcurrent = min(2, max(1, (try? c.decode(Int.self, forKey: .maxConcurrent)) ?? 1))
         privacy = (try? c.decode(Bool.self, forKey: .privacy)) ?? false
     }
 }

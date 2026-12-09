@@ -164,24 +164,42 @@ struct SpecSettingsView: View {
 
 struct LiveActivitySettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var p = LivePrefs()
     @State private var loaded = false
     @State private var active: [String] = []
     @State private var confirmEnd = false
     @State private var result: String?
+    @State private var checking = false
+    @State private var lastChecked: Date?
+    @State private var canDisplay = false
+
+    private let kinds = LiveKind.allCases.sorted { $0.basePriority > $1.basePriority }
 
     var body: some View {
         Form {
             Section {
-                let on = LiveActivityCoordinator.shared.activitiesEnabled
                 LabeledContent("この iPhone") {
                     HStack(spacing: 6) {
-                        Circle().fill(on ? Color.green : Color.orange).frame(width: 8, height: 8)
-                        Text(on ? "使えます" : "オフ（設定アプリ › My Time で許可）")
+                        Circle().fill(canDisplay ? Color.green : Color.orange).frame(width: 8, height: 8)
+                        Text(canDisplay ? "使えます" : "オフ")
+                    }
+                }
+                if !canDisplay {
+                    Button("iPhoneの設定を開く", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }
                 }
                 if !active.isEmpty {
-                    ForEach(active, id: \.self) { Text($0).font(.subheadline) }
+                    ForEach(Array(active.enumerated()), id: \.offset) { row in
+                        Text(row.element).font(.subheadline)
+                    }
+                } else {
+                    Text("いま表示・予約しているものはありません").foregroundStyle(.secondary)
+                }
+                if let lastChecked {
+                    LabeledContent("最後に確認した時刻", value: lastChecked.formatted(date: .omitted, time: .shortened))
                 }
             } header: { Text("状態") } footer: {
                 Text("ロック画面とダイナミックアイランドに出します。どれをダイナミックアイランドに出すかは iPhone（OS）が決めるため、ここで決めるのは「どれを先に始めるか」です。")
@@ -190,32 +208,59 @@ struct LiveActivitySettingsView: View {
                 Toggle(isOn: $p.privacy) { Label("人前モード", systemImage: "eye.slash") }
             } footer: { Text("オンにすると、ロック画面とダイナミックアイランドに予定の名前・教室・場所を出さず「授業」「勤務」などだけを出します。") }
             Section {
-                ForEach(LiveKind.allCases, id: \.self) { k in
+                Menu("表示する種類をまとめて選ぶ", systemImage: "line.3.horizontal.decrease.circle") {
+                    Button("すべての種類") { p.disabled = [] }
+                    Button("実行中の作業") {
+                        p.disabled = Set(kinds).subtracting([.morning, .cleaning, .study, .task])
+                    }
+                    Button("時刻のある予定") {
+                        p.disabled = Set(kinds).subtracting([.shift, .classNext, .transit, .checkpoint])
+                    }
+                    Button("すべて非表示") { p.disabled = Set(kinds) }
+                }
+                .accessibilityIdentifier("live.kindPresets")
+                ForEach(kinds, id: \.self) { k in
                     Toggle(k.label, isOn: Binding(get: { !p.disabled.contains(k) }, set: { on in if on { p.disabled.remove(k) } else { p.disabled.insert(k) } }))
                 }
-            } header: { Text("出す種類（上から重要な順）") }
+            } header: { Text("出す種類（\(kinds.count - p.disabled.count) / \(kinds.count)）") }
+            footer: { Text("通常は上の種類から選びます。急ぎのチェックポイントは優先度が上がります。") }
             Section {
                 Picker("同時に出す数", selection: $p.maxConcurrent) { Text("1つ").tag(1); Text("2つ").tag(2) }
-                GlassSlider(value: $p.classLeadMinutes, steps: [10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
-                Picker("授業：開始の何分後に終える", selection: $p.classEndAfterStart) { ForEach([0, 5, 10, 15, 30], id: \.self) { Text($0 == 0 ? "開始時刻" : "\($0)分後").tag($0) } }
-                GlassSlider(value: $p.transitLeadMinutes, steps: [5, 10, 15, 20, 30, 45, 60], label: { "\($0)分前" }, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
-                GlassSlider(value: $p.checkpointLeadMinutes, steps: [5, 10, 15, 20, 30, 45, 60], label: { "\($0)分前" }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
+                GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: p.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
+                Picker("授業：開始の何分後に終える", selection: $p.classEndAfterStart) {
+                    ForEach(timingChoices([0, 5, 10, 15, 30], including: p.classEndAfterStart), id: \.self) {
+                        Text($0 == 0 ? "開始時刻" : "\($0)分後").tag($0)
+                    }
+                }
+                if p.classLeadMinutes == 0 && p.classEndAfterStart == 0 {
+                    Label("授業の表示時間がありません。開始前か開始後の時間を選んでください。", systemImage: "clock")
+                        .foregroundStyle(.secondary)
+                }
+                GlassSlider(value: $p.transitLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: p.transitLeadMinutes), label: leadLabel, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
+                GlassSlider(value: $p.checkpointLeadMinutes, steps: timingChoices([5, 10, 15, 20, 30, 45, 60], including: p.checkpointLeadMinutes),
+                            label: { $0 == 0 ? "事前表示なし" : leadLabel($0) }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
                 NavigationLink { EmployersView() } label: { Text("バイト：勤務先ごとに設定") }
             } header: { Text("タイミング") } footer: {
                 Text("iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。それより前の iOS では、アプリを開いたときに出し、通知で代わりに知らせます。終わる時刻を過ぎると「終了」と表示し、次にアプリを開いたときに消えます。")
             }
             Section {
-                Button("いま照合する", systemImage: "arrow.triangle.2.circlepath") {
+                Button(checking ? "表示を確認中" : "いま照合する", systemImage: "arrow.triangle.2.circlepath") {
+                    checking = true
                     Task {
+                        defer { checking = false }
                         let r = await LiveActivityCoordinator.shared.reconcile(model: model)
                         active = LiveActivityCoordinator.shared.activeSummaries
+                        lastChecked = r.at
                         result = r.failed > 0 ? "表示 \(r.active)・予約 \(r.scheduled)・失敗 \(r.failed)（くわしくは診断）" : "表示 \(r.active)件・予約 \(r.scheduled)件・終了 \(r.ended)件"
                     }
                 }
+                .disabled(checking || !canDisplay)
                 if let result { Text(result).font(.footnote).foregroundStyle(.secondary).transition(.opacity) }
                 NavigationLink { LivePreviewView() } label: { Label("表示の見本（9種類）", systemImage: "eye") }
+                    .accessibilityIdentifier("live.preview")
                 NavigationLink { DiagnosticsView() } label: { Label("診断", systemImage: "stethoscope") }
                 Button("いま出ているものをすべて終える", systemImage: "xmark.circle", role: .destructive) { confirmEnd = true }
+                    .disabled(active.isEmpty || checking)
             }
             .animation(Motion.pop, value: result)
         }
@@ -223,12 +268,26 @@ struct LiveActivitySettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !loaded { p = model.livePrefs; loaded = true }
-            active = LiveActivityCoordinator.shared.activeSummaries
+            refreshStatus()
         }
-        .onChange(of: p) { _, v in model.saveLivePrefs(v) }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { refreshStatus() } }
+        .onChange(of: p) { _, v in if v != model.livePrefs { model.saveLivePrefs(v) } }
         .confirmationDialog("ロック画面の表示をすべて終えますか？", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("すべて終える", role: .destructive) { Task { await LiveActivityCoordinator.shared.endAll(); active = []; result = "すべて終えました" } }
             Button("キャンセル", role: .cancel) {}
-        } message: { Text("予定は消えません。次にアプリを開いたとき、必要なものはまた表示されます。") }
+        } message: { Text("予定はそのままです。必要な表示は設定と時刻に合わせて再開します。") }
+    }
+
+    private func timingChoices(_ defaults: [Int], including current: Int) -> [Int] {
+        Set(defaults + [current]).sorted()
+    }
+
+    private func leadLabel(_ minutes: Int) -> String {
+        minutes == 0 ? "時刻になったら" : "\(minutes)分前"
+    }
+
+    private func refreshStatus() {
+        canDisplay = LiveActivityCoordinator.shared.activitiesEnabled
+        active = LiveActivityCoordinator.shared.activeSummaries
     }
 }
