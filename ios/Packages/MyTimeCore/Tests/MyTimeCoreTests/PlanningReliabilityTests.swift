@@ -166,6 +166,40 @@ final class PlanningReliabilityTests: XCTestCase {
         XCTAssertEqual(repo.history().count, history)
     }
 
+    func testProposalRejectsAStartedTaskOrReassignedCalendarEvenAtTheSameTime() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.day })
+        let first = task("first", at(8), at(9))
+        var second = task("second", at(9), at(10))
+        let proposal = Proposal(id: "manual", title: "移す", reason: "", changes: [
+            taskChange(first, at(12), at(13)), taskChange(second, at(13), at(14)),
+        ])
+        try repo.saveTask(first, isNew: true)
+        try repo.saveTask(second, isNew: true)
+
+        second.status = .running
+        try repo.saveTask(second, isNew: false)
+        XCTAssertThrowsError(try repo.applyProposal(proposal))
+        XCTAssertEqual(repo.task(first.id)?.plannedStart, at(8))
+
+        second.status = .notStarted
+        second.calendarId = MTCalendar.mioId
+        try repo.saveTask(second, isNew: false)
+        XCTAssertThrowsError(try repo.applyProposal(proposal))
+        XCTAssertEqual(repo.task(first.id)?.plannedStart, at(8))
+        XCTAssertEqual(repo.task(second.id)?.calendarId, MTCalendar.mioId)
+    }
+
+    func testOutOfRangeShiftDoesNotProducePartialChanges() {
+        let basic = shiftProposal(entity: .event, id: "event", title: "予定", start: at(9), end: at(10),
+                                  deltaMin: .max, tasks: [], busy: [])
+        XCTAssertTrue(basic.changes.isEmpty)
+        var prep = task("prep", .max - HOUR, .max - MINUTE)
+        prep.sourceEventId = "event"
+        let withPrep = shiftProposal(entity: .event, id: "event", title: "予定", start: at(9), end: at(10),
+                                     deltaMin: 15, tasks: [prep], busy: [])
+        XCTAssertTrue(withPrep.changes.isEmpty)
+    }
+
     func testSessionOrderFollowsHighestExistingOrderAndUndoDoesNotDeleteEditedSession() throws {
         let repo = Repository(store: InMemoryStore(), clock: { self.day })
         let item = task("課題", at(8), at(9))

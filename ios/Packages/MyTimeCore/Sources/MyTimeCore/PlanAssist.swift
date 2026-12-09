@@ -108,11 +108,15 @@ public struct PlanChange: Sendable, Equatable, Identifiable {
     public var title: String
     public var before: (start: EpochMs?, end: EpochMs?)
     public var after: (start: EpochMs?, end: EpochMs?)
+    var expectedTaskStatus: TaskStatus? = nil
+    var expectedCalendar: String? = nil
     public init(entity: Entity, id: String, title: String, before: (start: EpochMs?, end: EpochMs?), after: (start: EpochMs?, end: EpochMs?)) {
         self.entity = entity; self.id = id; self.title = title; self.before = before; self.after = after
     }
     public static func == (a: PlanChange, b: PlanChange) -> Bool {
-        a.entity == b.entity && a.id == b.id && a.before.start == b.before.start && a.before.end == b.before.end && a.after.start == b.after.start && a.after.end == b.after.end
+        a.entity == b.entity && a.id == b.id && a.before.start == b.before.start && a.before.end == b.before.end &&
+            a.after.start == b.after.start && a.after.end == b.after.end &&
+            a.expectedTaskStatus == b.expectedTaskStatus && a.expectedCalendar == b.expectedCalendar
     }
 }
 
@@ -140,7 +144,10 @@ public struct Proposal: Sendable, Equatable, Identifiable {
 }
 
 func taskChange(_ t: MTTask, _ start: EpochMs?, _ end: EpochMs?) -> PlanChange {
-    PlanChange(entity: .task, id: t.id, title: t.title, before: (t.plannedStart, t.plannedEnd), after: (start, end))
+    var change = PlanChange(entity: .task, id: t.id, title: t.title, before: (t.plannedStart, t.plannedEnd), after: (start, end))
+    change.expectedTaskStatus = t.status
+    change.expectedCalendar = t.calendarId ?? MTCalendar.selfId
+    return change
 }
 
 func md(_ t: EpochMs, _ time: DomainTime = .current) -> String {
@@ -290,12 +297,25 @@ public func replanDay(_ day: EpochMs, events: [EventOccurrence], tasks: [MTTask]
 
 /// 指定した分だけずらす差分と、つながっている準備タスク・重なりの影響
 public func shiftProposal(entity: PlanChange.Entity, id: String, title: String, start: EpochMs, end: EpochMs, deltaMin: Int, tasks: [MTTask], busy: [BusyItem]) -> Proposal {
-    let d = EpochMs(deltaMin) * MINUTE
-    var changes = [PlanChange(entity: entity, id: id, title: title, before: (start, end), after: (start + d, end + d))]
+    let (d, invalidDelta) = EpochMs(deltaMin).multipliedReportingOverflow(by: MINUTE)
+    func shifted(_ time: EpochMs) -> EpochMs? {
+        let (value, invalidTime) = time.addingReportingOverflow(d)
+        return invalidTime ? nil : value
+    }
+    func invalid() -> Proposal {
+        Proposal(id: "shift:\(id):invalid", title: "移動できません", reason: "変更する時刻が範囲を超えています", changes: [])
+    }
+    guard !invalidDelta, let newStart = shifted(start), let newEnd = shifted(end), newEnd > newStart else { return invalid() }
+    let source = entity == .task ? tasks.first { $0.id == id } : nil
+    var initial = PlanChange(entity: entity, id: id, title: title, before: (start, end), after: (newStart, newEnd))
+    initial.expectedTaskStatus = source?.status
+    initial.expectedCalendar = source.map { $0.calendarId ?? MTCalendar.selfId }
+    var changes = [initial]
     if entity == .event {
         for task in tasks where task.sourceEventId == id && task.status == .notStarted && !task.isCancelled && !task.isArchived {
             guard let start = task.plannedStart, let end = task.plannedEnd, end > start else { continue }
-            changes.append(taskChange(task, start + d, end + d))
+            guard let newStart = shifted(start), let newEnd = shifted(end) else { return invalid() }
+            changes.append(taskChange(task, newStart, newEnd))
         }
     }
     let moved = Set(changes.map(\.id))

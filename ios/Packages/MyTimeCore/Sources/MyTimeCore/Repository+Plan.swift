@@ -87,6 +87,15 @@ public extension Repository {
                 guard before[startKey]?.intValue == change.before.start, before[endKey]?.intValue == change.before.end else {
                     throw RepositoryError("「\(change.title)」の日時が変わっています。変更案を作り直してください")
                 }
+                if entity == .task {
+                    let task = MTTask(json: before)
+                    if let expected = change.expectedTaskStatus, task.status != expected {
+                        throw RepositoryError("「\(change.title)」の状態が変わっています。変更案を作り直してください")
+                    }
+                    if let calendar = change.expectedCalendar, calendar != (task.calendarId ?? MTCalendar.selfId) {
+                        throw RepositoryError("「\(change.title)」のカレンダーが変わっています。変更案を作り直してください")
+                    }
+                }
                 switch (change.after.start, change.after.end) {
                 case let (start?, end?) where start < end: break
                 case (nil, nil) where entity != .event: break
