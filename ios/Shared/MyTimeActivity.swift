@@ -50,6 +50,12 @@ struct MyTimeActivityAttributes: ActivityAttributes {
         var routeURL: String? = nil
         /// 移動の段取り（家を出てから着くまでの区間）。時刻が来るとそれぞれの行の残りが0になる
         var legs: [LegState]? = nil
+        /// この後に続くもの（授業中なら「次の授業」）。「グローバル経済 11:20・5201」のように短く
+        var after: String? = nil
+        /// 終わりを過ぎて延長している（予定より長く続けているタスクなど）
+        var overrun: Bool? = nil
+        /// 進んだ数（progressDone）のうち、スキップしたもの（朝の工程）
+        var progressSkipped: Int? = nil
     }
 
     /// 移動の1区間

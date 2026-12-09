@@ -3,18 +3,22 @@ import MyTimeCore
 
 /// ロック画面・ダイナミックアイランドの見本（9種類）。本物の Live Activity は始めない
 struct LivePreviewView: View {
-    @State private var showActive = false
+    /// 見本の段階：開始前・進行中・終了
+    @State private var stage = 0
 
     var body: some View {
         List {
             Section {
-                Picker("見本の段階", selection: $showActive) {
-                    Text("開始前").tag(false)
-                    Text("進行中・終了後").tag(true)
+                Picker("見本の段階", selection: $stage) {
+                    Text("開始前").tag(0)
+                    Text("進行中").tag(1)
+                    Text("終了").tag(2)
                 }
                 .pickerStyle(.segmented)
             } footer: { Text("見本の表示です（本物の表示は始めません）。実際にどれをダイナミックアイランドに出すかは iPhone が決めます。") }
-            ForEach(Array(Self.samples().enumerated()), id: \.offset) { _, s in
+            ForEach(Array(Self.samples().map { staged($0) }.enumerated()), id: \.offset) { _, x in
+                let s = x.sample
+                let showActive = x.stale
                 Section(kindLabel(s.kind)) {
                     VStack(alignment: .leading, spacing: 12) {
                         // ダイナミックアイランド（Compact：左右の短い表示）
@@ -38,6 +42,8 @@ struct LivePreviewView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("ダイナミックアイランドの見本")
                         // ロック画面
+                        // ダイナミックアイランド（長押しで開いたとき）
+                        ExpandedIslandSample(kind: s.kind, state: s.state, stale: showActive)
                         LockScreenView(kind: s.kind, state: s.state, stale: showActive)
                             .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(.secondarySystemBackground)))
                             .environment(\.colorScheme, .dark)
@@ -56,6 +62,21 @@ struct LivePreviewView: View {
 
     struct Sample { var kind: String; var state: MyTimeActivityAttributes.ContentState }
 
+    /// 段階に合わせて見本を置き換える（時間で段階が移る仕組みを、そのまま見せる）
+    private func staged(_ s: Sample) -> (sample: Sample, stale: Bool) {
+        var x = s
+        let run = s.state.phase == "run"
+        switch stage {
+        case 0: return (x, false)
+        case 1: return (x, !run)
+        default:
+            // 終わった時刻を少し前にして、時間切れの表示にする
+            x.state.endsAt = Date().addingTimeInterval(-5 * 60)
+            if !run { x.state.phase = "active" }
+            return (x, true)
+        }
+    }
+
     static func samples() -> [Sample] {
         let now = Date()
         func st(_ title: String, headline: String? = nil, detail: String? = nil, to: Date? = nil, ends: Date? = nil, from: Date? = nil,
@@ -67,9 +88,17 @@ struct LivePreviewView: View {
         }
         let m = 60.0
         return [
-            Sample(kind: "classNext", state: st("マクロ経済学", headline: "5302教室", detail: "10:45〜12:15", to: now + 8 * m, ends: now + 98 * m, status: "小テストあり", tint: "#5E5CE6", symbol: "graduationcap.fill", lead: "5302", phase: "before")),
+            Sample(kind: "classNext", state: {
+                var x = st("マクロ経済学", headline: "5302教室", detail: "10:45〜12:15", to: now + 8 * m, ends: now + 98 * m, status: "小テストあり", tint: "#5E5CE6", symbol: "graduationcap.fill", lead: "5302", phase: "before")
+                x.after = "統計学 13:15・4104"
+                return x
+            }()),
             Sample(kind: "shift", state: st("GU勤務", headline: "18:30 出勤", detail: "18:30〜22:00", to: now + 15 * m, ends: now + 225 * m, tint: "#FF9F0A", symbol: "briefcase.fill", lead: "GU", phase: "before")),
-            Sample(kind: "morning", state: st("洗顔", detail: "顔・全11工程中 2工程目", from: now - 6 * m, done: 1, total: 11, next: "化粧水・乳液", tint: "#FF9F0A", symbol: "sunrise.fill", lead: "洗顔", trail: "2/11", phase: "run", canComplete: true, token: "sample:1")),
+            Sample(kind: "morning", state: {
+                var x = st("髪を整える", detail: "髪・全11工程中 4工程目", from: now - 9 * m, done: 3, total: 11, next: "着替え", tint: "#FF9F0A", symbol: "sunrise.fill", lead: "髪を整え", trail: "4/11", phase: "run", canComplete: true, token: "sample:3")
+                x.progressSkipped = 1
+                return x
+            }()),
             Sample(kind: "cleaning", state: st("清掃", headline: "浴室・排水口", detail: "残り 5箇所", from: now - 12 * m, done: 3, total: 8, tint: "#30B0C7", symbol: "bubbles.and.sparkles.fill", trail: "3/8", phase: "run")),
             Sample(kind: "transit", state: st("ゼミへ出発", headline: "16:25発", detail: "本館・16:50開始", to: now + 5 * m, ends: now + 10 * m, tint: "#0A84FF", symbol: "figure.walk", lead: "16:25", phase: "before")),
             // 移動の段取りあり：家を出る前は、最初に乗るバス停と時刻を大きく。区間ごとに残りの分
@@ -88,5 +117,41 @@ struct LivePreviewView: View {
             Sample(kind: "task", state: st("レポートの下書き", detail: "17:00までの予定", from: now - 40 * m, status: "実行中", tint: "#34C759", symbol: "checklist", phase: "run", token: "sample")),
             Sample(kind: "checkpoint", state: st("バスに乗る", headline: "12:45", to: now + 10 * m, ends: now + 10 * m, tint: "#FF9F0A", symbol: "flag.checkered", phase: "before")),
         ]
+    }
+}
+
+
+/// 開いたダイナミックアイランドの見本（左・中央・右・下の4つの場所）
+private struct ExpandedIslandSample: View {
+    var kind: String
+    var state: MyTimeActivityAttributes.ContentState
+    var stale: Bool
+    var body: some View {
+        let p = phase(state, stale: stale)
+        VStack(spacing: 6) {
+            HStack(alignment: .top) {
+                Label {
+                    Text(kindLabel(kind)).font(.caption2.weight(.semibold)).lineLimit(1)
+                } icon: {
+                    Image(systemName: p == .ended ? "checkmark.circle.fill" : state.symbol).foregroundStyle(accent(state))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(state.headline ?? state.title).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                    .layoutPriority(1)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(phaseLabel(kind, p)).font(.caption2).foregroundStyle(.secondary)
+                    TimeValue(state: state, stale: stale).font(.callout.weight(.semibold)).monospacedDigit().lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            ExpandedBottom(kind: kind, state: state, stale: stale)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .foregroundStyle(.white)
+        .background(RoundedRectangle(cornerRadius: 40, style: .continuous).fill(.black))
+        .environment(\.colorScheme, .dark)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("開いたダイナミックアイランドの見本")
     }
 }

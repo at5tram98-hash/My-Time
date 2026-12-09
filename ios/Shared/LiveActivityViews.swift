@@ -56,6 +56,76 @@ func phaseLabel(_ k: String, _ p: Phase) -> String {
     }
 }
 
+// MARK: - 状態の札（小テスト・延長・一時停止などは色を変えて目に入るように）
+
+func statusTint(_ text: String) -> Color {
+    if text.contains("小テスト") || text.contains("延長") || text.contains("超過") { return .orange }
+    if text.contains("一時停止") { return .yellow }
+    return .secondary
+}
+
+struct LiveStatusPill: View {
+    var text: String
+    var body: some View {
+        let c = statusTint(text)
+        Text(text)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(c == .secondary ? Color.secondary : c)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill((c == .secondary ? Color.gray : c).opacity(0.18)))
+            .lineLimit(1).fixedSize()
+    }
+}
+
+/// 終わった時刻の言い方（「11:09に終わりました」）
+func endedText(_ s: MyTimeActivityAttributes.ContentState) -> String? {
+    guard let e = s.endsAt else { return nil }
+    return e.formatted(date: .omitted, time: .shortened) + "に終わりました"
+}
+
+/// 次に続くもの（授業中の「次の授業」など）
+struct AfterLine: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var body: some View {
+        if let a = state.after {
+            Label("次：\(a)", systemImage: "arrow.turn.down.right")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .id("after-\(a)").transition(.push(from: .bottom))
+        }
+    }
+}
+
+// MARK: - 進み具合（済んだ分とスキップした分を塗り分け）
+
+struct StepProgress: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var body: some View {
+        let total = max(1, state.progressTotal ?? 1)
+        let done = min(total, state.progressDone ?? 0)
+        let skipped = min(done, state.progressSkipped ?? 0)
+        GeometryReader { g in
+            let w = g.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(accent(state).opacity(0.2))
+                // 済んだ分（スキップを除く）＋スキップした分（縞のように薄く）
+                HStack(spacing: 0) {
+                    Rectangle().fill(accent(state)).frame(width: w * CGFloat(done - skipped) / CGFloat(total))
+                    Rectangle().fill(accent(state).opacity(0.45)).frame(width: w * CGFloat(skipped) / CGFloat(total))
+                }
+                .clipShape(Capsule())
+            }
+        }
+        .frame(height: 5)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: done)
+    }
+}
+
+/// 「スキップ1」のような短い補足（無ければ空）
+func skippedText(_ s: MyTimeActivityAttributes.ContentState) -> String? {
+    guard let k = s.progressSkipped, k > 0 else { return nil }
+    return "スキップ\(k)"
+}
+
 // MARK: - 残り・経過の時間（分の単位）
 
 struct TimeValue: View {
@@ -217,11 +287,12 @@ struct ExpandedBottom: View {
                 if state.headline != nil { Text(state.title).font(.subheadline.weight(.semibold)).lineLimit(1).layoutPriority(1) }
                 if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
                 Spacer(minLength: 0)
-                if let st = state.status { Text(st).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+                if let st = state.status, p != .ended { LiveStatusPill(text: st) }
             }
             if let done = state.progressDone, let total = state.progressTotal, total > 0 {
                 HStack(spacing: 8) {
-                    ProgressView(value: Double(done), total: Double(total)).tint(accent(state))
+                    StepProgress(state: state)
+                    if let sk = skippedText(state) { Text(sk).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).fixedSize() }
                     Text(kind == "morning" ? "\(min(total, done + 1))/\(total)" : "\(done)/\(total)").font(.caption.weight(.semibold)).monospacedDigit()
                         .contentTransition(.numericText()).fixedSize()
                 }
@@ -232,7 +303,7 @@ struct ExpandedBottom: View {
             if let legs = state.legs, !legs.isEmpty {
                 LegsList(state: state, limit: 2)
             } else if state.progressTotal == nil {
-                SubScheduleLine(state: state)
+                if state.subNow == nil && state.subNext == nil { if p != .ended { AfterLine(state: state) } } else { SubScheduleLine(state: state) }
             }
             buttons(p)
         }
@@ -290,7 +361,10 @@ struct LockScreenView: View {
                     .background(accent(state).gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(kindLabel(kind)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(kindLabel(kind)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                        if let st = state.status, p != .ended { LiveStatusPill(text: st) }
+                    }
                     Text(state.title).font(.headline).lineLimit(1).minimumScaleFactor(0.85)
                         .id(state.title)
                         .transition(.push(from: .bottom))
@@ -301,7 +375,7 @@ struct LockScreenView: View {
                     Text(phaseLabel(kind, p)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     TimeValue(state: state, stale: stale)
                         .font(.title3.weight(.bold)).monospacedDigit()
-                        .foregroundStyle(p == .ended ? Color.secondary : accent(state))
+                        .foregroundStyle(p == .ended || state.pausedElapsed != nil ? Color.secondary : accent(state))
                         .multilineTextAlignment(.trailing)
                         .lineLimit(1).minimumScaleFactor(0.7)
                         .frame(maxWidth: 110, alignment: .trailing)
@@ -314,19 +388,24 @@ struct LockScreenView: View {
                     .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .bottom)))
             }
             if let done = state.progressDone, let total = state.progressTotal, total > 0 {
-                ProgressView(value: Double(done), total: Double(total)).tint(accent(state))
+                StepProgress(state: state)
                 HStack {
                     Text(kind == "morning" ? "全\(total)工程中 \(min(total, done + 1))工程目" : "\(done)/\(total)").font(.caption.weight(.semibold)).monospacedDigit()
                         .contentTransition(.numericText())
+                    if let sk = skippedText(state) { Text("（\(sk)）").font(.caption).foregroundStyle(.secondary) }
                     if let n = state.next { Text("次：\(n)").font(.caption).foregroundStyle(.secondary).lineLimit(1).id(n).transition(.push(from: .bottom)) }
                     Spacer()
                 }
             } else if p != .ended {
                 // 時間の帯（開始前は縮み、進行中は伸びる。OS が動かすので、アプリが止まっていても進む）
                 TimeProgressBar(state: state, stale: stale)
+            } else if let t = endedText(state) {
+                Text(t).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             }
             if hasLegs {
                 LegsList(state: state, limit: hasButtons ? 1 : 2)
+            } else if state.subNow == nil && state.subNext == nil {
+                if p != .ended { AfterLine(state: state) }
             } else {
                 SubScheduleLine(state: state)
             }
@@ -343,6 +422,11 @@ struct LockScreenView: View {
             }
             if state.canComplete, let token = state.token, p == .run {
                 HStack(spacing: 8) {
+                    Button(intent: MorningStepIntent(action: "pause:\(token)")) {
+                        Image(systemName: state.pausedElapsed != nil ? "play.fill" : "pause.fill")
+                            .accessibilityLabel(state.pausedElapsed != nil ? "再開" : "一時停止")
+                    }
+                    .tint(.gray)
                     Button(intent: MorningStepIntent(action: "skip:\(token)")) { Label("スキップ", systemImage: "forward.end").frame(maxWidth: .infinity) }
                         .tint(.gray)
                     Button(intent: MorningStepIntent(action: "complete:\(token)")) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
