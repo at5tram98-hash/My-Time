@@ -98,6 +98,55 @@ final class PlanningReliabilityTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.kind == .travel && $0.severity == .alert })
     }
 
+    func testPlanShowsOverlapDuringTravelAndLeavesFixedTasksInPlace() throws {
+        var appointment = event("通学先", at(11), at(12))
+        appointment.extra = .object(["travelMinutes": .number(45)])
+        var fixed = task("固定の作業", at(10, 30), at(10, 50))
+        fixed.extra = .object(["fixed": .bool(true)])
+        let events = expandAll([appointment], from: day, to: at(24), time: time)
+        let issues = detectIssues(events: events, tasks: [fixed], subtasks: [], now: at(7), from: day, to: at(24), time: time)
+        let issue = try XCTUnwrap(issues.first { $0.id == "tovl:\(fixed.id)" })
+        XCTAssertTrue(issue.title.contains("移動時間"))
+        XCTAssertEqual(issue.eventIds, [appointment.id])
+        XCTAssertTrue(issue.proposals.isEmpty)
+    }
+
+    func testPlanSuggestsMovingTheLaterTaskInItsOwnCalendar() throws {
+        let early = task("early", at(9), at(11))
+        let late = task("late", at(10, 30), at(11, 30))
+        var other = task("other", at(10), at(12))
+        other.calendarId = MTCalendar.mioId
+        let issues = detectIssues(events: [], tasks: [early, other, late], subtasks: [], now: at(8), from: day, to: at(24), time: time)
+        let taskIssues = issues.filter { $0.kind == .overlap }
+        let issue = try XCTUnwrap(taskIssues.first)
+        XCTAssertEqual(taskIssues.count, 1)
+        XCTAssertEqual(issue.taskIds, [early.id, late.id])
+        XCTAssertEqual(issue.proposals.first?.changes.first?.id, late.id)
+        XCTAssertTrue(issue.proposals.allSatisfy { $0.changes.allSatisfy { $0.id != other.id } })
+    }
+
+    func testPlanChecksTravelFromAnAppointmentThatEndedTheNightBefore() {
+        let previous = event("late-night", at(23, 30, dayOffset: -1), at(23, 55, dayOffset: -1))
+        var next = event("early-morning", at(0, 20), at(1))
+        next.extra = .object(["travelMinutes": .number(35)])
+        let events = expandAll([next, previous], from: at(22, dayOffset: -1), to: at(24), time: time)
+        let issues = detectIssues(events: events, tasks: [], subtasks: [], now: day, from: day, to: at(24), time: time)
+        XCTAssertEqual(issues.first { $0.kind == .travel }?.eventIds, [previous.id, next.id])
+    }
+
+    func testPlanHonorsDeadlineRangeAndReviewsLoadForTheSelectedCalendar() {
+        var dueOutside = task("outside", at(12), at(12, 5))
+        dueOutside.estimateMinutes = 600
+        dueOutside.special = "assignment"
+        dueOutside.assignment = .object(["deadline": at(1, dayOffset: 1).json])
+        let other = event("other", at(7), at(22), calendar: MTCalendar.mioId)
+        let myEvent = event("mine", at(10), at(11))
+        let events = expandAll([other, myEvent], from: day, to: at(24), time: time)
+        let issues = detectIssues(events: events, tasks: [dueOutside], subtasks: [], now: at(7), from: day, to: at(24), time: time)
+        XCTAssertFalse(issues.contains { $0.kind == .deadline || $0.kind == .unplanned })
+        XCTAssertEqual(issues.filter { $0.kind == .overload }.map(\.id), ["load:\(day):\(MTCalendar.mioId)"])
+    }
+
     func testStaleProposalLeavesAllTasksAsTheyAre() throws {
         let repo = Repository(store: InMemoryStore(), clock: { self.day })
         let first = task("first", at(8), at(9))

@@ -10,7 +10,9 @@ struct PlanAssistView: View {
     @State private var selectedCalendar = MTCalendar.selfId
     @State private var selectedPlanDay = PlanDay.today
     @State private var selectedProposal: Proposal?
-    @State private var savedPlan: ProposalUndo?
+    @State private var savedPlan: (calendarID: String, undo: ProposalUndo)?
+    @State private var issueKind: PlanIssue.Kind?
+    @State private var search = ""
 
     private enum Horizon: Int, CaseIterable, Identifiable {
         case today = 1, week = 7, twoWeeks = 14
@@ -48,7 +50,12 @@ struct PlanAssistView: View {
         let tasks = model.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == selectedCalendar }
         let issues = detectIssues(events: events, tasks: tasks, subtasks: model.subtasks, now: now,
                                   from: today, to: to, opts: model.planOptions, time: model.time)
-        let displayed = issues.filter(scope.includes)
+        let kinds = Array(Set(issues.map(\.kind))).sorted { $0.label < $1.label }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayed = issues.filter { issue in
+            scope.includes(issue) && (issueKind == nil || issueKind == issue.kind) &&
+                (query.isEmpty || issue.title.localizedStandardContains(query) || issue.reason.localizedStandardContains(query))
+        }
         let replan = replanDay(planningDay, events: events, tasks: tasks, subtasks: model.subtasks,
                                now: now, opts: model.planOptions, time: model.time)
         NavigationStack {
@@ -66,6 +73,10 @@ struct PlanAssistView: View {
                         Picker("表示する項目", selection: $scope) {
                             ForEach(Scope.allCases) { item in Text(item.rawValue).tag(item) }
                         }.pickerStyle(.segmented)
+                        Picker("項目の種類", selection: $issueKind) {
+                            Text("すべての種類").tag(PlanIssue.Kind?.none)
+                            ForEach(kinds, id: \.self) { kind in Text(kind.label).tag(Optional(kind)) }
+                        }
                     }
                 } header: { Text("予定とタスクの確認") }
 
@@ -77,12 +88,12 @@ struct PlanAssistView: View {
                         Text(replan.warnings.first ?? "組み直す必要があるタスクはありません。")
                             .foregroundStyle(.secondary)
                     } else {
-                        proposalButton(replan)
+                        if !replan.changes.isEmpty { proposalButton(replan) }
                         ForEach(replan.alternatives) { proposalButton($0) }
                     }
-                    if let savedPlan {
+                    if let savedPlan, savedPlan.calendarID == selectedCalendar {
                         Button("直前の変更を元に戻す", systemImage: "arrow.uturn.backward") {
-                            let undone = model.perform { try model.repo.undoProposal(savedPlan) }
+                            let undone = model.perform { try model.repo.undoProposal(savedPlan.undo) }
                             if undone { self.savedPlan = nil }
                         }
                     }
@@ -94,6 +105,13 @@ struct PlanAssistView: View {
                             systemImage: issues.isEmpty ? "checkmark.seal" : "line.3.horizontal.decrease.circle",
                             description: Text(issues.isEmpty ? "\(horizon.label)の予定とタスクを確認しました。" : "表示する項目を切り替えると、ほかの結果を確認できます。")
                         )
+                        if !issues.isEmpty {
+                            Button("絞り込みを解除") {
+                                search = ""
+                                scope = .all
+                                issueKind = nil
+                            }
+                        }
                     }
                 } else {
                     Section("確認結果（\(displayed.count)件）") {
@@ -105,6 +123,14 @@ struct PlanAssistView: View {
             }
             .navigationTitle("計画の支援")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "確認結果を検索")
+            .onChange(of: selectedCalendar) { issueKind = nil }
+            .onChange(of: horizon) { issueKind = nil }
+            .onChange(of: model.calendars.map(\.id)) {
+                if !model.calendars.contains(where: { $0.id == selectedCalendar }) {
+                    selectedCalendar = model.calendars.first?.id ?? MTCalendar.selfId
+                }
+            }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
             .sheet(item: $selectedProposal) { proposal in
                 PlanProposalReview(proposal: proposal) {
@@ -128,8 +154,23 @@ struct PlanAssistView: View {
         let applied = model.perform("計画を変更しました", undo: { try repo.undoProposal(undo) }) {
             undo = try repo.applyProposal(proposal)
         }
-        if applied { savedPlan = undo }
+        if applied { savedPlan = (selectedCalendar, undo) }
         return applied
+    }
+}
+
+private extension PlanIssue.Kind {
+    var label: String {
+        switch self {
+        case .overlap: return "重なり"
+        case .duplicate: return "二重登録"
+        case .travel: return "移動"
+        case .lateRisk: return "遅れ"
+        case .deadline: return "期限"
+        case .unplanned: return "時間未定"
+        case .overload: return "詰め込み"
+        case .dependency: return "先に終えるタスク"
+        }
     }
 }
 
@@ -165,6 +206,9 @@ private struct IssueRow: View {
                 Label(issue.title, systemImage: symbol)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(tint)
+                if issue.severity == .alert {
+                    Text("要注意").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 if !issue.confident {
                     Text("見込み").font(.caption).foregroundStyle(.secondary)
                 }
@@ -233,6 +277,7 @@ private struct PlanProposalReview: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("変更する") { if apply() { dismiss() } }
+                        .disabled(proposal.changes.isEmpty && proposal.sessions.isEmpty)
                 }
             }
         }
