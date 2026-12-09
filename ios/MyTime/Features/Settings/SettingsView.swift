@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 import MyTimeCore
 
 /// 設定。表示・データの移行（Web 版と同じ「端末間移行ファイル」）・この端末の状態
@@ -8,11 +9,10 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(BetaSettings.self) private var betaSettings
     @State private var importing = false
+    @State private var readingImport = false
     @State private var pending: DeviceTransfer.File?
     @State private var exportDoc: TransferDocument?
     @State private var exporting = false
-    @State private var icsDoc: ICSDocument?
-    @State private var exportingICS = false
 
     private func setNotify(_ on: Bool) {
         guard on else { model.setNotifications(enabled: false); return }
@@ -61,6 +61,10 @@ struct SettingsView: View {
                         exporting = true
                     }
                     Button("移行ファイルを読み込む", systemImage: "square.and.arrow.down") { importing = true }
+                        .disabled(readingImport)
+                    if readingImport {
+                        ProgressView("移行ファイルを確認中")
+                    }
                 } header: {
                     Text("データの移行")
                 } footer: {
@@ -73,10 +77,13 @@ struct SettingsView: View {
                                     steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻" : "\($0)分前" },
                                     tint: .pink, symbol: "bell.fill", title: "予定の通知")
                     }
+                    NavigationLink { NotificationPolicyView() } label: {
+                        Label("通知の種類と時間帯", systemImage: "bell.badge")
+                    }
                 } header: {
                     Text("通知")
                 } footer: {
-                    Text("予定（移動時間があるときは出発の時刻）、タスクを始める時刻、確認の時刻、締切の3時間前に、この iPhone から知らせます。7日先まで予約します。")
+                    Text("通知は、このiPhoneに7日先まで予約します。アラームとチェックポイントは、それぞれの画面で設定できます。")
                 }
                 Section {
                     Stepper("活動の始まり \(model.settings.suggestFromHour)時", value: Binding(get: { model.settings.suggestFromHour }, set: { v in model.updateSettings { $0.suggestFromHour = v } }), in: 0...12)
@@ -88,12 +95,8 @@ struct SettingsView: View {
                 }
                 Section {
                     NavigationLink { HistoryView() } label: { Label("操作履歴", systemImage: "clock.arrow.circlepath") }
-                    Button("カレンダー（.ics）に書き出す", systemImage: "calendar.badge.plus") {
-                        icsDoc = ICSDocument(text: exportICS(events: model.events, tasks: model.tasks, now: model.now))
-                        exportingICS = true
-                    }
-                    .fileExporter(isPresented: $exportingICS, document: icsDoc, contentType: .calendarEvent, defaultFilename: "my-time") { result in
-                        if case .failure(let e) = result { model.errorMessage = e.localizedDescription } 
+                    NavigationLink { CalendarExportView() } label: {
+                        Label("カレンダー（.ics）に書き出す", systemImage: "calendar.badge.plus")
                     }
                 } footer: {
                     Text(".ics はカレンダー App や Google カレンダーに読み込めます。My Time からほかのカレンダーへ自動で書き込むことはしません。")
@@ -118,7 +121,10 @@ struct SettingsView: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 switch result {
                 case .success(let url): read(url)
-                case .failure(let e): model.errorMessage = e.localizedDescription
+                case .failure(let error):
+                    if (error as NSError).code != NSUserCancelledError {
+                        model.errorMessage = error.localizedDescription
+                    }
                 }
             }
             .fileExporter(isPresented: $exporting, document: exportDoc, contentType: .json, defaultFilename: "my-time-transfer-\(model.time.dayLabel(model.now).replacingOccurrences(of: "/", with: "-"))") { result in
@@ -132,15 +138,34 @@ struct SettingsView: View {
     }
 
     private func read(_ url: URL) {
-        let ok = url.startAccessingSecurityScopedResource()
-        defer { if ok { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            guard data.count <= DeviceTransfer.maxBytes else { throw DeviceTransfer.TransferError("ファイルが大きすぎます（50MBまで）") }
-            guard let text = String(data: data, encoding: .utf8) else { throw DeviceTransfer.TransferError("文字コードが UTF-8 ではありません") }
-            pending = try DeviceTransfer.read(text)
-        } catch {
-            model.errorMessage = String(describing: error)
+        readingImport = true
+        Task {
+            defer { readingImport = false }
+            do {
+                pending = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let resources = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    if resources.isRegularFile == false {
+                        throw DeviceTransfer.TransferError("移行ファイルを選んでください。")
+                    }
+                    if let size = resources.fileSize, size > DeviceTransfer.maxBytes {
+                        throw DeviceTransfer.TransferError("移行ファイルが大きすぎます（上限50MB）")
+                    }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    var bytes = Data()
+                    while bytes.count <= DeviceTransfer.maxBytes {
+                        let remaining = DeviceTransfer.maxBytes + 1 - bytes.count
+                        guard let chunk = try handle.read(upToCount: min(256 * 1024, remaining)), !chunk.isEmpty else { break }
+                        bytes.append(chunk)
+                    }
+                    guard !bytes.isEmpty else { throw DeviceTransfer.TransferError("移行ファイルが空です。") }
+                    return try DeviceTransfer.read(bytes)
+                }.value
+            } catch {
+                model.errorMessage = String(describing: error)
+            }
         }
     }
 }
@@ -156,6 +181,7 @@ struct ImportConfirmView: View {
     var onClose: () -> Void
     @Environment(AppModel.self) private var model
     @State private var done = 0
+    @State private var committing = false
     /// 読み込んだ結果（件数）を知らせる
     @State private var result: Int?
 
@@ -163,36 +189,232 @@ struct ImportConfirmView: View {
         NavigationStack {
             List {
                 Section {
-                    LabeledContent("作成元", value: file.origin)
-                    LabeledContent("作成日時", value: "\(model.time.dayLabel(file.createdAt)) \(model.hm(file.createdAt))")
-                    LabeledContent("確認", value: "改ざんなし（SHA-256 一致）")
+                    if !file.origin.isEmpty { LabeledContent("作成元", value: file.origin) }
+                    if file.createdAt > 0 {
+                        LabeledContent("作成日時", value: model.time.date(file.createdAt).formatted(date: .numeric, time: .shortened))
+                    }
+                    LabeledContent("ファイルの整合性", value: "確認済み")
                 }
                 Section("含まれるデータ") {
-                    ForEach(file.summary, id: \.0) { name, n in LabeledContent(name, value: "\(n)件") }
+                    ForEach(file.summary.filter { $0.1 > 0 }, id: \.0) { name, n in LabeledContent(name, value: "\(n)件") }
                 }
                 Section {
                     Button("追加する", systemImage: "plus.circle.fill") {
-                        let f = file
+                        guard !committing, result == nil else { return }
+                        committing = true
+                        defer { committing = false }
                         var added = 0
-                        let ok = model.perform { added = try DeviceTransfer.importAddOnly(f, into: model.repo.store, now: model.now, newId: model.repo.newId) }
+                        let ok = model.perform {
+                            added = try DeviceTransfer.importAddOnly(file, into: model.repo.store, now: model.now, newId: model.repo.newId)
+                        }
                         if ok {
-                            done += 1
+                            if added > 0 { done += 1 }
                             result = added
                         }
                     }
+                    .disabled(committing || result != nil)
                 } footer: {
-                    Text("この端末のデータは消えません。同じIDで内容の違うデータがあるときは、何も変えずに中止します。")
+                    Text("同じIDで内容の違うデータがあるときは、取り込みを中止します。")
                 }
             }
             .navigationTitle("読み込みの確認")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル", action: onClose) } }
             .sensoryFeedback(.success, trigger: done)
-            .alert(result == 0 ? "すでに読み込み済みです" : "読み込みました", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil; onClose() } })) {
+            .alert(result == 0 ? "追加するデータはありません" : "読み込みました", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil; onClose() } })) {
                 Button("OK") { result = nil; onClose() }
             } message: {
                 Text(result == 0 ? "新しく追加するデータはありませんでした（変更なし）。" : "\(result ?? 0)件を追加しました。")
             }
+        }
+    }
+}
+
+private struct NotificationPolicyView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var policy = NotificationPolicy()
+    @State private var authorization: UNAuthorizationStatus?
+    @State private var scheduledCount = 0
+    @State private var nextDate: Date?
+    @State private var loaded = false
+    @State private var saving = false
+
+    var body: some View {
+        Form {
+            Section("通知の予約状況") {
+                LabeledContent("このiPhoneの許可", value: permissionLabel)
+                if authorization == .denied {
+                    Button("iPhoneの通知設定を開く", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                }
+                LabeledContent("予約済み", value: "\(scheduledCount)件")
+                if let nextDate {
+                    LabeledContent("次の通知", value: nextDate.formatted(date: .abbreviated, time: .shortened))
+                }
+                Button("予約状況を読み直す", systemImage: "arrow.clockwise") {
+                    Task { await refreshStatus() }
+                }
+            }
+            Section("通常通知") {
+                ForEach(NoticeKind.allCases) { kind in
+                    Toggle(kind.label, isOn: Binding(
+                        get: { !policy.mutedKinds.contains(kind) },
+                        set: { enabled in
+                            if enabled { policy.mutedKinds.remove(kind) }
+                            else { policy.mutedKinds.insert(kind) }
+                        }
+                    ))
+                }
+                if !policy.mutedKinds.contains(.taskStart) {
+                    Picker("タスクの開始前", selection: $policy.taskMinutes) {
+                        let choices = Set([0, 5, 10, 15, 30, 60, 120, policy.taskMinutes]).sorted()
+                        ForEach(choices, id: \.self) { value in Text(value == 0 ? "開始時刻" : "\(value)分前").tag(value) }
+                    }
+                }
+                if !policy.mutedKinds.contains(.deadline) {
+                    Picker("締切の通知", selection: $policy.deadlineMinutes) {
+                        ForEach([0, 15, 30, 60, 180, 720, 1_440], id: \.self) { value in
+                            Text(value == 0 ? "締切の時刻" : "\(formatDuration(EpochMs(value) * MINUTE))前").tag(value)
+                        }
+                    }
+                }
+                Toggle("通常通知で予定名やメモを隠す", isOn: $policy.hideDetails)
+            }
+            if model.calendars.count > 1 {
+                Section("カレンダーごとの通常通知") {
+                    ForEach(model.calendars) { calendar in
+                        Toggle(calendar.name, isOn: Binding(
+                            get: { !policy.mutedCalendars.contains(calendar.id) },
+                            set: { enabled in
+                                if enabled { policy.mutedCalendars.remove(calendar.id) }
+                                else { policy.mutedCalendars.insert(calendar.id) }
+                            }
+                        ))
+                    }
+                }
+            }
+            Section {
+                Toggle("通常通知を休む時間帯", isOn: $policy.quietHoursEnabled)
+                if policy.quietHoursEnabled {
+                    hourPicker("開始", value: $policy.quietStartHour)
+                    hourPicker("終了", value: $policy.quietEndHour)
+                    if policy.quietStartHour == policy.quietEndHour {
+                        Text("開始と終了に異なる時刻を設定してください。").foregroundStyle(.orange)
+                    }
+                }
+            } footer: {
+                Text("ここでの変更は通常通知に適用されます。個別に設定したアラームとチェックポイントは、それぞれの設定に従います。")
+            }
+        }
+        .navigationTitle("通知の種類と時間帯")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    saving = true
+                    defer { saving = false }
+                    if model.saveNotificationPolicy(policy) { dismiss() }
+                }
+                .disabled(!loaded || saving || policy == model.notificationPolicy
+                          || (policy.quietHoursEnabled && policy.quietStartHour == policy.quietEndHour))
+            }
+        }
+        .task {
+            if !loaded {
+                policy = model.notificationPolicy
+                loaded = true
+            }
+            await refreshStatus()
+        }
+        .refreshable { await refreshStatus() }
+    }
+
+    private func hourPicker(_ title: String, value: Binding<Int>) -> some View {
+        Picker(title, selection: value) {
+            ForEach(0..<24, id: \.self) { hour in Text("\(hour):00").tag(hour) }
+        }
+    }
+
+    private var permissionLabel: String {
+        switch authorization {
+        case .authorized, .ephemeral: return "許可済み"
+        case .provisional: return "目立たない形で配信"
+        case .denied: return "オフ"
+        case .notDetermined: return "未設定"
+        default: return "確認中"
+        }
+    }
+
+    private func refreshStatus() async {
+        let center = UNUserNotificationCenter.current()
+        authorization = await center.notificationSettings().authorizationStatus
+        let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(NotificationScheduler.prefix) }
+        scheduledCount = pending.count
+        nextDate = pending.compactMap { NotificationScheduler.nextDate($0.trigger) }.min()
+    }
+}
+
+private struct CalendarExportView: View {
+    @Environment(AppModel.self) private var model
+    @State private var selection = CalendarExportSelection(calendars: [MTCalendar.selfId])
+    @State private var document: ICSDocument?
+    @State private var exporting = false
+
+    var body: some View {
+        let contents = selection.contents(events: model.events, tasks: model.tasks)
+        Form {
+            Section("カレンダー") {
+                ForEach(model.calendars) { calendar in
+                    Toggle(calendar.name, isOn: Binding(
+                        get: { selection.calendars.contains(calendar.id) },
+                        set: { selected in
+                            if selected {
+                                selection.calendars.insert(calendar.id)
+                            } else {
+                                selection.calendars.remove(calendar.id)
+                            }
+                        }
+                    ))
+                }
+            }
+            Section {
+                Toggle("予定", isOn: $selection.includeEvents)
+                Toggle("時刻のあるタスク", isOn: $selection.includeTasks)
+                if selection.includeTasks {
+                    Toggle("完了したタスクも含める", isOn: $selection.includeCompletedTasks)
+                }
+                if selection.includeEvents {
+                    Toggle("予定のメモと場所を含める", isOn: $selection.includeDetails)
+                }
+            } header: {
+                Text("書き出す内容")
+            }
+            Section {
+                LabeledContent("予定", value: "\(contents.events.count)件")
+                LabeledContent("タスク", value: "\(contents.tasks.count)件")
+                Button("ファイルに書き出す", systemImage: "square.and.arrow.up") {
+                    document = ICSDocument(text: exportICS(
+                        events: contents.events, tasks: contents.tasks, now: model.now,
+                        includeDetails: selection.includeDetails
+                    ))
+                    exporting = true
+                }
+                .disabled(contents.events.isEmpty && contents.tasks.isEmpty)
+            } footer: {
+                Text("繰り返す予定は一連の予定を1件として表示します。")
+            }
+        }
+        .navigationTitle("カレンダーを書き出す")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileExporter(isPresented: $exporting, document: document, contentType: .calendarEvent,
+                      defaultFilename: "my-time-calendar") { result in
+            if case .failure(let error) = result {
+                model.errorMessage = error.localizedDescription
+            }
+            document = nil
         }
     }
 }

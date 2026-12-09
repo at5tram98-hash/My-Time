@@ -66,14 +66,9 @@ public func idealProgress(_ t: MTTask, now: EpochMs) -> Double? {
 }
 
 /// 累積作業時間（実行中の区間は now まで）
-public func workedMs(_ t: MTTask, at: EpochMs) -> EpochMs {
-    var sum: EpochMs = 0
-    for iv in t.intervals {
-        let end = iv.end ?? at
-        let s = min(iv.start, at), e = min(end, at)
-        if e > s { sum += e - s }
-    }
-    return sum
+public func workedMs(_ task: MTTask, at: EpochMs) -> EpochMs {
+    let intervals = task.intervals.map { ($0.start, $0.end ?? at) }
+    return unionMilliseconds(intervals, from: .min, to: at)
 }
 
 public enum ProgressSource: String, Sendable { case subtasks, manual, none }
@@ -92,11 +87,15 @@ public func actualProgress(_ t: MTTask, subtasks: [MTSubtask]) -> ActualProgress
         let last = done.compactMap(\.completedAt).max()
         return ActualProgress(value: Double(done.count) / Double(subtasks.count), source: .subtasks, sampleAt: last)
     }
-    if let m = t.manualProgress { return ActualProgress(value: m.value, source: .manual, sampleAt: m.at) }
+    if let sample = t.manualProgress, sample.value.isFinite {
+        return ActualProgress(value: clamp01(sample.value), source: .manual, sampleAt: sample.at)
+    }
     return ActualProgress(value: nil, source: .none, sampleAt: nil)
 }
 
-public func canScrubProgress(_ t: MTTask, subtasks: [MTSubtask]) -> Bool { t.kind == .do && t.status != .done && subtasks.isEmpty }
+public func canScrubProgress(_ t: MTTask, subtasks: [MTSubtask]) -> Bool {
+    t.kind == .do && t.status != .done && !t.isArchived && !t.isCancelled && subtasks.isEmpty
+}
 
 public enum Eta: Equatable, Sendable {
     case estimate(EpochMs)
@@ -105,23 +104,25 @@ public enum Eta: Equatable, Sendable {
 
 /// 実績の根拠が十分にあるときだけ予測終了を返す（値を作らない）
 public func estimateEnd(_ t: MTTask, subtasks: [MTSubtask], now: EpochMs) -> Eta {
-    guard t.kind == .do else { return .unavailable("未算出") }
+    guard t.kind == .do, !t.isCancelled, !t.isArchived else { return .unavailable("未算出") }
     if t.status == .done { return .unavailable("—") }
     guard t.status == .running else { return .unavailable("未算出") }
     let ap = actualProgress(t, subtasks: subtasks)
-    guard let v = ap.value, let at = ap.sampleAt, v > 0 else { return .unavailable("未算出") }
+    guard let v = ap.value, let at = ap.sampleAt, at <= now, v.isFinite, v > 0 else { return .unavailable("未算出") }
     if v >= 1 { return .unavailable("—") }
-    let workedAtSample = ap.source == .manual && t.manualProgress != nil ? EpochMs(t.manualProgress!.workedMsAtSample) : workedMs(t, at: at)
-    if workedAtSample < 2 * MINUTE { return .unavailable("算出中") }
-    let remaining = Double(workedAtSample) / v - Double(workedMs(t, at: now))
-    if remaining <= 0 { return .unavailable("算出中") }
-    return .estimate(now + EpochMs(remaining))
+    let worked = ap.source == .manual ? t.manualProgress?.workedMsAtSample : nil
+    let workedAtSample = worked ?? Double(workedMs(t, at: at))
+    guard workedAtSample.isFinite, workedAtSample >= Double(2 * MINUTE) else { return .unavailable("算出中") }
+    let remaining = workedAtSample / v - Double(workedMs(t, at: now))
+    guard remaining > 0, let duration = EpochMs(exactly: remaining.rounded(.up)) else { return .unavailable("算出中") }
+    let (finish, overflow) = now.addingReportingOverflow(duration)
+    return overflow ? .unavailable("算出中") : .estimate(finish)
 }
 
 public struct DelayInfo: Equatable, Sendable { public var delayed: Bool; public var overMinutes: Int }
 
 public func delayInfo(_ t: MTTask, now: EpochMs) -> DelayInfo {
-    guard t.kind == .do, t.status != .done, let e = t.plannedEnd, now > e else { return DelayInfo(delayed: false, overMinutes: 0) }
+    guard t.kind == .do, t.status != .done, !t.isCancelled, !t.isArchived, let e = t.plannedEnd, now > e else { return DelayInfo(delayed: false, overMinutes: 0) }
     return DelayInfo(delayed: true, overMinutes: max(1, Int((now - e) / MINUTE)))
 }
 
@@ -145,7 +146,7 @@ public struct TaskTransition: Sendable {
 }
 
 public func availableActions(_ t: MTTask) -> [TaskAction] {
-    guard t.kind == .do else { return [] }
+    guard t.kind == .do, !t.isCancelled, !t.isArchived else { return [] }
     switch t.status {
     case .notStarted: return [.start]
     case .running:
@@ -165,15 +166,19 @@ private func closeOpen(_ t: MTTask, _ at: EpochMs) -> [WorkInterval] {
 public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) throws -> TaskTransition {
     guard t.kind == .do, availableActions(t).contains(action) else { throw TaskTransitionError(action: action.rawValue, status: t.status) }
     var n = t
+    let lastElapsed = t.intervals.flatMap { interval in
+        interval.end.map { [interval.start, $0] } ?? [interval.start]
+    }.max() ?? t.actualStart ?? at
+    let effectiveTime = max(at, lastElapsed)
     switch action {
     case .start:
         n.status = .running; n.intervals.append(WorkInterval(start: at, end: nil)); n.actualStart = t.actualStart ?? at; n.actualEnd = nil
     case .pause:
         n.status = .paused; n.intervals = closeOpen(t, at); n.pausedEver = true
     case .resume:
-        n.status = .running; n.intervals.append(WorkInterval(start: at, end: nil))
+        n.status = .running; n.intervals.append(WorkInterval(start: effectiveTime, end: nil))
     case .finish:
-        n.status = .done; n.intervals = closeOpen(t, at); n.actualEnd = at
+        n.status = .done; n.intervals = closeOpen(t, effectiveTime); n.actualEnd = effectiveTime
     case .undoFinish:
         n.status = .paused; n.actualEnd = nil
     case .undoResume:
@@ -186,7 +191,7 @@ public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) thro
 }
 
 public func recordManualProgress(_ t: MTTask, subtasks: [MTSubtask], value: Double, at: EpochMs) throws -> TaskTransition {
-    guard t.kind == .do, t.status != .done, subtasks.isEmpty else { throw TaskTransitionError(action: "progress", status: t.status) }
+    guard value.isFinite, canScrubProgress(t, subtasks: subtasks) else { throw TaskTransitionError(action: "progress", status: t.status) }
     let v = (clamp01(value) * 100).rounded() / 100
     var n = t
     n.manualProgress = ProgressSample(value: v, at: at, workedMsAtSample: Double(workedMs(t, at: at)))
@@ -195,7 +200,7 @@ public func recordManualProgress(_ t: MTTask, subtasks: [MTSubtask], value: Doub
 }
 
 public func toggleCheck(_ t: MTTask, at: EpochMs) throws -> TaskTransition {
-    guard t.kind == .check else { throw TaskTransitionError(action: "check", status: t.status) }
+    guard t.kind == .check, !t.isCancelled, !t.isArchived else { throw TaskTransitionError(action: "check", status: t.status) }
     var n = t
     n.checked = !t.checked; n.checkedAt = n.checked ? at : nil; n.status = n.checked ? .done : .notStarted; n.updatedAt = at
     return TaskTransition(task: n, action: n.checked ? "check" : "uncheck", from: t.status, to: n.status, at: at, detail: [:])
@@ -211,10 +216,11 @@ public func taskAnchor(_ t: MTTask) -> EpochMs? { t.kind == .check ? t.checkAt :
 public func tasksForDay(_ tasks: [MTTask], day: EpochMs, time: DomainTime = .current) -> [MTTask] {
     let d0 = time.startOfDay(day), d1 = time.addDays(d0, 1)
     return tasks.filter { t in
+        guard !t.isArchived else { return false }
         if t.kind == .check { guard let c = t.checkAt else { return false }; return c >= d0 && c < d1 }
         guard let s = t.plannedStart else { return false }
         return time.overlapsDay(s, t.plannedEnd ?? s, day: d0)
-    }.sorted { (taskAnchor($0) ?? 0, $0.createdAt) < (taskAnchor($1) ?? 0, $1.createdAt) }
+    }.sorted { (taskAnchor($0) ?? 0, $0.createdAt, $0.id) < (taskAnchor($1) ?? 0, $1.createdAt, $1.id) }
 }
 
 /// 今日の一覧の並び（実行中→一時停止→これから→過ぎた未着手→完了）
@@ -283,49 +289,90 @@ public func overlaps(_ a: TimedItem, _ b: TimedItem) -> Bool { a.start < b.end &
 // MARK: - 繰り返し（Web 版 recurrence.ts と同じ展開・同じ ID）
 
 public func ruleStarts(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EpochMs] {
-    guard let r = ev.recurrence else { return ev.start < to && ev.end > from ? [ev.start] : [] }
-    let dur = ev.end - ev.start
-    var out: [EpochMs] = []
-    let interval = max(1, r.interval)
-    func push(_ s: EpochMs) -> Bool {
-        if let u = r.until, s > u { return false }
-        if s + dur > from && s < to { out.append(s) }
-        return s < to
+    guard from < to, ev.end > ev.start, ev.start < to else { return [] }
+    guard let rule = ev.recurrence else { return ev.end > from ? [ev.start] : [] }
+    let duration = ev.end - ev.start
+    let (threshold, overflow) = from.subtractingReportingOverflow(duration + (ev.allDay ? DAY : 0))
+    let firstDate = time.date(overflow ? ev.start : max(ev.start, threshold))
+    let lastDate = time.date(min(to, rule.until ?? to))
+    guard lastDate >= firstDate else { return [] }
+    let step = max(1, rule.interval)
+    let calendar = time.calendar
+
+    // Find the first matching period in the requested range before producing dates.
+    // Counting from the series origin on every request grows with the age of the event.
+    let unit: Calendar.Component
+    let origin: Date
+    let offsets: [Int]
+    switch rule.freq {
+    case .daily:
+        unit = .day
+        origin = time.date(ev.start)
+        offsets = [0]
+    case .weekly:
+        unit = .weekOfYear
+        let weekday = time.weekday(ev.start)
+        origin = time.date(time.addDays(ev.start, -weekday))
+        let chosen = Set(rule.byWeekday ?? []).filter { (0..<7).contains($0) }
+        offsets = chosen.isEmpty ? [weekday] : chosen.sorted()
+    case .monthly:
+        unit = .month
+        origin = time.date(ev.start)
+        offsets = [0]
     }
-    if r.freq == .weekly {
-        let baseWd = time.weekday(ev.start)
-        let days = ((r.byWeekday?.isEmpty == false) ? r.byWeekday! : [baseWd]).sorted()
-        let weekStart = time.addDays(ev.start, -baseWd)
-        var w = 0
-        outer: while w < 3660 {
-            for wd in days {
-                let s = time.addDays(weekStart, w * 7 + wd)
-                if s < ev.start { continue }
-                if !push(s) { break outer }
+    func calendarDistance(to date: Date) -> Int {
+        let startOfUnit: (Date) -> Date = { date in
+            if unit == .month {
+                return calendar.dateInterval(of: .month, for: date)?.start ?? date
             }
-            if let u = r.until, time.addDays(weekStart, w * 7) > u { break }
-            w += interval
+            return calendar.startOfDay(for: date)
         }
-        return out
+        let base = startOfUnit(origin)
+        let target = startOfUnit(date)
+        return calendar.dateComponents([unit], from: base, to: target).value(for: unit) ?? 0
     }
-    for i in 0..<3660 {
-        let s = r.freq == .daily ? time.addDays(ev.start, i * interval) : time.addMonths(ev.start, i * interval)
-        if !push(s) { break }
+    // Look one period back for offsets and months whose last valid day is shorter.
+    let first = max(0, calendarDistance(to: firstDate) / step - 1)
+    let last = max(0, calendarDistance(to: lastDate))
+    let lastIndex = last / step + (last % step == 0 ? 0 : 1)
+    guard lastIndex >= first else { return [] }
+    var starts: [EpochMs] = []
+    for index in first...min(lastIndex, first + 3_659) {
+        let (amount, overflow) = index.multipliedReportingOverflow(by: step)
+        guard !overflow, amount <= last + 1,
+              let date = calendar.date(byAdding: unit, value: amount, to: origin) else { break }
+        for offset in offsets {
+            let start = offset == 0 ? time.ms(date) : time.addDays(time.ms(date), offset)
+            guard start >= ev.start, start < to, start <= (rule.until ?? .max) else { continue }
+            if recurrenceEnd(ev, start: start, time: time) > from { starts.append(start) }
+        }
     }
-    return out
+    return starts
+}
+
+private func recurrenceEnd(_ event: MTEvent, start: EpochMs, time: DomainTime) -> EpochMs {
+    if event.allDay {
+        let calendar = time.calendar
+        let from = calendar.startOfDay(for: time.date(event.start))
+        let to = calendar.startOfDay(for: time.date(event.end))
+        if let days = calendar.dateComponents([.day], from: from, to: to).day, days > 0 {
+            return time.addDays(start, days)
+        }
+    }
+    return start + (event.end - event.start)
 }
 
 public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EventOccurrence] {
+    guard from < to else { return [] }
     guard ev.recurrence != nil else {
         return ev.start < to && ev.end > from ? [EventOccurrence(id: ev.id, masterId: ev.id, originalStart: nil, event: ev, start: ev.start, end: ev.end, title: ev.title)] : []
     }
     var byStart: [EpochMs: RecurrenceException] = [:]
     for x in ev.exceptions { byStart[x.originalStart] = x }
-    let dur = ev.end - ev.start
     var starts = Set(ruleStarts(ev, from: from, to: to, time: time))
-    for exception in ev.exceptions where exception.kind == .override {
+    for exception in byStart.values where exception.kind == .override {
         let start = exception.start ?? exception.originalStart
-        let end = exception.end ?? exception.originalStart + dur
+        let end = exception.end ?? recurrenceEnd(ev, start: exception.originalStart, time: time)
         if start < to && end > from, !starts.contains(exception.originalStart),
            ruleStarts(ev, from: exception.originalStart, to: exception.originalStart + 1, time: time).contains(exception.originalStart) {
             starts.insert(exception.originalStart)
@@ -334,7 +381,7 @@ public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainT
     return starts.sorted().compactMap { s in
         let x = byStart[s]
         if let x, x.kind == .cancelled || x.kind == .archived { return nil }
-        let start = x?.start ?? s, end = x?.end ?? s + dur
+        let start = x?.start ?? s, end = x?.end ?? recurrenceEnd(ev, start: s, time: time)
         guard start < to && end > from else { return nil }
         let effective = ev.applyingOccurrence(x)
         return EventOccurrence(id: "\(ev.id)@\(s)", masterId: ev.id, originalStart: s, event: effective, start: start, end: end, title: effective.title)
@@ -370,7 +417,7 @@ public extension MTEvent {
 }
 
 public func expandAll(_ events: [MTEvent], from: EpochMs, to: EpochMs, time: DomainTime = .current) -> [EventOccurrence] {
-    events.flatMap { expandEvent($0, from: from, to: to, time: time) }.sorted { $0.start < $1.start }
+    events.flatMap { expandEvent($0, from: from, to: to, time: time) }.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
 }
 
 public func parseOccurrenceId(_ id: String) -> (masterId: String, originalStart: EpochMs)? {
@@ -392,6 +439,6 @@ public extension EventOccurrence {
     var isStruck: Bool {
         if event.isStruckAll { return true }
         guard let s = originalStart else { return false }
-        return event.exceptions.first { $0.originalStart == s }?.raw["struck"]?.boolValue == true
+        return event.exceptions.last { $0.originalStart == s }?.raw["struck"]?.boolValue == true
     }
 }

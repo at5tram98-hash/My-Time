@@ -471,6 +471,7 @@ public enum LivePlanner {
 public enum AutoDeleteRules {
     /// 中に残す日数（分析のため）
     public static let retentionDays = 30
+    public static let restoreGraceDays = 7
 
     /// タスクの終わり（完了した時刻・予定の終わり・締切のうち分かるもの）
     public static func taskEnd(_ t: MTTask) -> EpochMs? {
@@ -480,16 +481,32 @@ public enum AutoDeleteRules {
 
     /// 終わってから days 日たった予定（繰り返しは除く）
     public static func expiredEvents(_ events: [MTEvent], now: EpochMs, days: Int) -> [String] {
-        let cutoff = now - DAY * EpochMs(max(2, days))
-        return events.filter { $0.recurrence == nil && $0.end < cutoff }.map(\.id)
+        let cutoff = now - DAY * EpochMs(min(365, max(2, days)))
+        return events.filter {
+            $0.recurrence == nil && !$0.isArchived && $0.end < cutoff && eligibleAfterRestore($0.extra, now: now)
+        }.map(\.id)
     }
 
     public static func expiredTasks(_ tasks: [MTTask], now: EpochMs, days: Int, includeUnfinished: Bool) -> [String] {
-        let cutoff = now - DAY * EpochMs(max(2, days))
-        return tasks.filter { t in
-            guard let end = taskEnd(t) else { return false }
-            return end < cutoff && (t.isDone || includeUnfinished)
+        let cutoff = now - DAY * EpochMs(min(365, max(2, days)))
+        return tasks.filter { task in
+            guard !task.isArchived, task.repeatRule == nil, task.status != .running, task.status != .paused,
+                  eligibleAfterRestore(task.extra, now: now), let end = taskEnd(task), end < cutoff else { return false }
+            return task.isDone || (includeUnfinished && !task.flagged)
         }.map(\.id)
+    }
+
+    private static func eligibleAfterRestore(_ extra: JSONValue?, now: EpochMs) -> Bool {
+        guard let restored = extra?["cleanupRestoredAt"]?.intValue else { return true }
+        return restored < now - DAY * EpochMs(restoreGraceDays)
+    }
+
+    public static func expiredCheckpoints(_ records: [JSONValue], now: EpochMs, days: Int) -> [String] {
+        let cutoff = now - DAY * EpochMs(min(365, max(2, days)))
+        return records.compactMap { record in
+            guard record["repeat"]?.stringValue == nil, let at = record["at"]?.intValue, at < cutoff else { return nil }
+            return record["id"]?.stringValue
+        }
     }
 
     /// 片づけてから30日たったもの（完全に削除する）

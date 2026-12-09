@@ -1181,6 +1181,7 @@ struct WakeDayEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }.fontWeight(.semibold)
+                        .disabled(computed.isEmpty || invalidDraft)
                 }
             }
             .onAppear {
@@ -1228,9 +1229,19 @@ struct WakeDayEditor: View {
         }
     }
 
+    private var invalidDraft: Bool {
+        let now = model.now
+        return drafts.values.compactMap { $0 }.contains { value in
+            guard value.mode == .time else { return false }
+            guard let at = value.at else { return true }
+            return at <= now || !model.time.isSameDay(at, day)
+        }
+    }
+
     private func save() {
+        guard !invalidDraft else { return }
         let today = model.time.startOfDay(model.now)
-        for (k, v) in drafts { WakeOverrides.set(k, v, today: today) }
+        WakeOverrides.set(drafts, today: today)
         // 画面・本物のアラーム・代わりの通知を同じ時刻に合わせ直す（古い予約は消してから入れ直す）
         model.scheduleNotifications()
         dismiss()

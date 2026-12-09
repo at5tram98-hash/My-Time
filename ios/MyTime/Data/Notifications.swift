@@ -9,16 +9,7 @@ enum NotificationScheduler {
     static let prefix = "mytime."
     static let limit = 60
 
-    struct Plan: Equatable {
-        var id: String
-        var title: String
-        var body: String
-        var at: EpochMs
-        /// アラーム（時間に敏感な通知・集中モードでも届きやすい）
-        var alarm = false
-        /// 小見出し（「10分後に開始」など。純正カレンダーと同じく、いつのことかをここに）
-        var subtitle: String = ""
-    }
+    typealias Plan = NoticeCandidate
 
     /// アラームを付けたタスクの鳴らす時刻（実行は開始、確認は確認の時刻）
     static func alarmTime(_ t: MTTask) -> EpochMs? {
@@ -28,13 +19,14 @@ enum NotificationScheduler {
 
     /// 予約する内容（純粋な計算。テストしやすいよう分けている）
     static func plans(events: [EventOccurrence], tasks: [MTTask], minutesBefore: Int, now: EpochMs, time: DomainTime,
-                      calendarKinds: [String: CalendarKind] = [:], employers: [String: String] = [:]) -> [Plan] {
+                      calendarKinds: [String: CalendarKind] = [:], employers: [String: String] = [:],
+                      policy: NotificationPolicy = NotificationPolicy()) -> [Plan] {
         var out: [Plan] = []
         // 文の決まり（純正のカレンダー・リマインダーにならう）：
         // タイトル＝予定・タスクの名前（句点なし）／小見出し＝いつのことか／本文＝時刻・場所などの短い要約（句点なし）
         func soon(_ m: Int, _ verb: String) -> String { m <= 0 ? "まもなく\(verb)" : m < 60 ? "\(m)分後に\(verb)" : m % 60 == 0 ? "\(m / 60)時間後に\(verb)" : "\(m / 60)時間\(m % 60)分後に\(verb)" }
         func range(_ a: EpochMs, _ b: EpochMs) -> String { "\(time.hm(a))〜\(time.hm(b))" }
-        for e in events where !e.event.allDay && e.start > now {
+        for e in events where !e.event.allDay && !e.isStruck && !e.event.isArchived && e.start > now {
             let ev = e.event
             let kind = calendarKinds[ev.calendarId]
             let room = ev.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) }
@@ -43,21 +35,21 @@ enum NotificationScheduler {
             let isShift = kind == .job || ev.specType == .shift
             // 小テストの前の日の夜（20時）に知らせる
             if let q = ev.extra?["spec"]?["details"]?["quizAt"]?.intValue, time.isSameDay(q, e.start) {
-                let eve = time.addDays(time.startOfDay(e.start), -1) + 20 * HOUR
+                let eve = time.at(day: time.addDays(e.start, -1), hour: 20)
                 if eve > now {
                     let scope = ev.extra?["spec"]?["details"]?["quizScope"]?.stringValue.flatMap { $0.isEmpty ? nil : "範囲 \($0)" }
-                    out.append(Plan(id: "quiz:\(e.id)", title: "\(e.title)の小テスト", body: [range(e.start, e.end), scope].compactMap { $0 }.joined(separator: "・"), at: eve, subtitle: "明日の授業で実施"))
+                    out.append(Plan(id: "quiz:\(e.id)", title: "\(e.title)の小テスト", body: [range(e.start, e.end), scope].compactMap { $0 }.joined(separator: "・"), at: eve, subtitle: "明日の授業で実施", calendarID: ev.calendarId))
                 }
             }
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
-            if let tm = ev.travelMinutes, tm > 0 {
+            if let tm = ev.travelMinutes, tm > 0, !policy.mutedKinds.contains(.departure) {
                 // 出発：純正の「出発時刻」と同じく、出発のときに知らせる
                 let leave = e.start - EpochMs(tm) * MINUTE
                 out.append(Plan(id: "leave:\(e.id)", title: e.title,
                                 body: ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・"),
                                 at: leave - EpochMs(minutesBefore) * MINUTE,
-                                subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発")))
+                                subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発"), calendarID: ev.calendarId))
                 continue
             }
             var parts = [range(e.start, e.end)]
@@ -72,7 +64,7 @@ enum NotificationScheduler {
             let what = isShift && !e.title.contains("勤務") ? "\(e.title)の勤務" : e.title
             out.append(Plan(id: "event:\(e.id)", title: what, body: parts.joined(separator: "・"),
                             at: e.start - EpochMs(minutesBefore) * MINUTE,
-                            subtitle: minutesBefore == 0 ? "開始の時刻です" : soon(minutesBefore, "開始")))
+                            subtitle: minutesBefore == 0 ? "開始の時刻です" : soon(minutesBefore, "開始"), calendarID: ev.calendarId))
         }
         // アラーム：開始の時刻に、1分おきに3回
         for t in tasks {
@@ -84,19 +76,25 @@ enum NotificationScheduler {
             }
         }
         let byID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for reminder in taskStartReminders(tasks, now: now, leadMinutes: minutesBefore) {
+        for reminder in taskStartReminders(tasks, now: now, leadMinutes: min(120, max(0, policy.taskMinutes))) {
             guard let task = byID[reminder.taskID] else { continue }
             let missing = reminder.kind == .missingStart
             out.append(Plan(id: reminder.id, title: task.title,
                             body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。" : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
-                            at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです"))
+                            at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです",
+                            calendarID: task.calendarId ?? MTCalendar.selfId))
         }
         for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
-            if t.kind == .check, let c = t.checkAt {
-                out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes, at: c, subtitle: "確認の時刻です"))
+            let calendarID = t.calendarId ?? MTCalendar.selfId
+            if t.kind == .check, let c = t.checkAt, alarmTime(t) == nil {
+                out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes,
+                                at: c, subtitle: "確認の時刻です", calendarID: calendarID))
             }
             if let d = t.deadline {
-                out.append(Plan(id: "due:\(t.id)", title: t.title, body: "締切 \(time.dayLabel(d)) \(time.hm(d))", at: d - 3 * HOUR, subtitle: "締切まであと3時間"))
+                let minutes = min(24 * 60, max(0, policy.deadlineMinutes))
+                let subtitle = minutes == 0 ? "締切の時刻です" : "締切まであと" + formatDuration(EpochMs(minutes) * MINUTE)
+                out.append(Plan(id: "due:\(t.id)", title: t.title, body: "締切 \(time.dayLabel(d)) \(time.hm(d))",
+                                at: d - EpochMs(minutes) * MINUTE, subtitle: subtitle, calendarID: calendarID))
             }
         }
         // ここでは切り捨てない（上限は、設定で外す・優先順に並べたあとの1回だけ）
@@ -107,46 +105,46 @@ enum NotificationScheduler {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
-    /// 通知を押したときに開く画面（mytime://…）
-    static func link(for id: String) -> String {
-        let body = id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
-        let target = body.split(separator: "@").first.map(String.init) ?? body
-        if id.hasPrefix("event:") || id.hasPrefix("leave:") || id.hasPrefix("quiz:") { return "mytime://event/\(body)" }
-        if id.hasPrefix("cp:") || id.hasPrefix("cpalarm:") { return "mytime://checkpoint/\(target)" }
-        if id.hasPrefix("morning:") || id.hasPrefix("mnudge:") { return "mytime://morning" }
-        if id.hasPrefix("bring:") { return "mytime://belongings" }
-        return "mytime://task/\(target)"
-    }
-
-    /// 予約し直しは順番に1つずつ（同時に走ると、消した通知が戻ったり二重になったりする）
     private static var chain: Task<Void, Never>?
+    private static var generation = 0
 
-    /// これまでの予約を消して、予約し直す（My Time が作った予約だけ）
     static func reschedule(model: AppModel) async {
-        let prev = chain
+        generation += 1
+        let revision = generation
+        let previous = chain
         let next = Task { @MainActor in
-            await prev?.value
-            await rescheduleNow(model: model)
+            await previous?.value
+            guard revision == generation else { return }
+            await rescheduleNow(model: model, revision: revision)
         }
         chain = next
         await next.value
+        if revision == generation { chain = nil }
     }
 
-    private static func rescheduleNow(model: AppModel) async {
+    private static func rescheduleNow(model: AppModel, revision: Int) async {
         let center = UNUserNotificationCenter.current()
         // チェックポイントは、これから7日分の回（繰り返しを含む）
         let cps = (0..<8).flatMap { model.checkpoints(on: model.time.addDays(model.time.startOfDay(model.now), $0)) }.filter { $0.at > model.now }
         await AlarmService.sync(model: model)
-        let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
-        center.removePendingNotificationRequests(withIdentifiers: pending)
+        let pending = await center.pendingNotificationRequests()
+        let ownPending = pending.filter { $0.identifier.hasPrefix(prefix) }
         let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        guard revision == generation else { return }
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+            center.removePendingNotificationRequests(withIdentifiers: ownPending.map(\.identifier))
+            Diagnostics.setCount("notifications", 0)
+            Diagnostics.setCount("notificationsDropped", 0)
+            return
+        }
         let now = model.now
-        let events = model.visibleEvents(from: now, to: model.time.addDays(now, 7))
+        let horizon = model.time.addDays(now, 7)
+        let policy = model.notificationPolicy
+        let events = model.visibleEvents(from: now, to: horizon)
         // 通知がオフでも、アラームを付けたタスクは鳴らす
         var all = plans(events: events, tasks: model.tasks, minutesBefore: model.notifyMinutesBefore, now: now, time: model.time,
                         calendarKinds: Dictionary(model.calendars.map { ($0.id, $0.kind) }, uniquingKeysWith: { a, _ in a }),
-                        employers: Dictionary(model.employers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }))
+                        employers: Dictionary(model.employers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }), policy: policy)
         for c in cps {
             let name = c.title.isEmpty ? "チェックポイント" : c.title
             if let n = c.notifyBefore, c.at - EpochMs(n) * MINUTE > now {
@@ -160,7 +158,7 @@ enum NotificationScheduler {
             for a in model.morning.alarms where a.enabled && !AlarmService.confirmed.contains("morning:\(a.id)") {
                 var t = now
                 for _ in 0..<7 {
-                    guard let at = a.next(after: t, time: model.time), at < now + 7 * DAY else { break }
+                    guard let at = a.next(after: t, time: model.time), at <= horizon else { break }
                     all.append(Plan(id: "morning:\(a.id)@\(at)", title: "起床", body: "朝の準備を始める時刻です", at: at, alarm: true, subtitle: model.hm(at)))
                     t = at
                 }
@@ -168,7 +166,7 @@ enum NotificationScheduler {
         }
         // 自動の起床：本物のアラームで予約できなかったときだけ、通知で代わりに知らせる
         let wakes = model.autoWakeAlarms
-        for w in wakes where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at < now + 7 * DAY {
+        for w in wakes where !AlarmService.confirmed.contains("wake:\(w.key)") && w.at <= horizon {
             // 1つ目の案内は、実際に鳴らす起床の時刻との差で（補正したときも合う）
             let wake = wakes.first { !$0.first && $0.day == w.day && $0.anchorID == w.anchorID }
             let firstBody = wake.map { "\(model.hm($0.at))が起きる時刻です（あと\(max(0, Int(($0.at - w.at) / MINUTE)))分）" } ?? "もうすぐ起きる時刻です"
@@ -194,7 +192,7 @@ enum NotificationScheduler {
                     || model.morning.history.contains { model.time.isSameDay($0.startedAt, day) }
                 for (i, after) in [10, 20].enumerated() where !startedToday {
                     let at = plan.start + EpochMs(after) * MINUTE
-                    guard at > now else { continue }
+                    guard at > now, at < plan.leaveAt else { continue }
                     all.append(Plan(id: "mnudge:\(day)-\(i)", title: i == 0 ? "朝の準備がまだです" : "そろそろ急ぎましょう",
                                     body: "\(model.hm(plan.start))に始める予定でした。\(model.hm(plan.leaveAt))に出発です", at: at, alarm: true, subtitle: "\(after)分過ぎ"))
                 }
@@ -209,29 +207,64 @@ enum NotificationScheduler {
             if p.id.hasPrefix("morning:"), let aid = p.id.dropFirst("morning:".count).split(separator: "@").first { return c.contains("morning:\(aid)") }
             return false
         }
-        var chosen = all.filter { p in p.alarm ? !coveredByAlarm(p) : (model.notificationsEnabled || p.id.hasPrefix("cp:")) }
-        // iOS が一度に予約できる通知は64件まで。起床・アラーム → チェックポイント → 予定の順で、近いものから
-        func rank(_ p: Plan) -> Int { p.alarm ? 0 : p.id.hasPrefix("cp:") ? 1 : p.id.hasPrefix("quiz:") ? 2 : 3 }
-        chosen.sort { (rank($0), $0.at) < (rank($1), $1.at) }
-        let dropped = max(0, chosen.count - limit)
-        chosen = Array(chosen.prefix(limit))
-        var okCount = 0, failCount = 0
-        for p in chosen {
+        let available = min(limit, max(0, 64 - (pending.count - ownPending.count)))
+        let delivery = NoticeCandidate.select(all.filter { !$0.alarm || !coveredByAlarm($0) },
+                                              policy: policy, enabled: model.notificationsEnabled,
+                                              now: now, through: horizon, limit: available, time: model.time)
+        let desired = Set(delivery.chosen.map { prefix + $0.id })
+        let existing = Dictionary(ownPending.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+        center.removePendingNotificationRequests(withIdentifiers: existing.keys.filter { !desired.contains($0) })
+        var okCount = 0
+        var failCount = 0
+        for plan in delivery.chosen {
+            guard revision == generation else { return }
+            let identifier = prefix + plan.id
             let content = UNMutableNotificationContent()
-            content.title = p.title
-            if !p.subtitle.isEmpty { content.subtitle = p.subtitle }
-            content.body = p.body
-            // 重要な通知（Critical Alerts）の許可は持っていないので使わない。アラームの代わりは「時間厳守」の通知
+            content.title = plan.title
+            content.subtitle = plan.subtitle
+            content.body = plan.body
             content.sound = .default
-            if p.alarm { content.interruptionLevel = .timeSensitive }
+            if plan.alarm { content.interruptionLevel = .timeSensitive }
             content.threadIdentifier = "mytime"
-            content.userInfo = ["link": link(for: p.id)]
-            let comps = model.time.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: model.time.date(p.at))
-            let req = UNNotificationRequest(identifier: prefix + p.id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
-            do { try await center.add(req); okCount += 1 } catch { failCount += 1; Diagnostics.failure("notification", error, context: "通知の予約") }
+            if let link = plan.link() { content.userInfo = ["link": link] }
+
+            let date = model.time.date(plan.at)
+            var comps = model.time.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+            comps.timeZone = model.time.calendar.timeZone
+            let calendarTrigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            let trigger: UNNotificationTrigger
+            if let fires = calendarTrigger.nextTriggerDate(), abs(fires.timeIntervalSince(date)) < 1 {
+                trigger = calendarTrigger
+            } else {
+                let interval = date.timeIntervalSinceNow
+                guard interval > 0 else { continue }
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+            }
+            if let current = existing[identifier],
+               current.content.title == content.title, current.content.subtitle == content.subtitle,
+               current.content.body == content.body, current.content.interruptionLevel == content.interruptionLevel,
+               current.content.userInfo["link"] as? String == content.userInfo["link"] as? String,
+               let fires = nextDate(current.trigger), abs(fires.timeIntervalSince(date)) < 1 {
+                okCount += 1
+                continue
+            }
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+            do {
+                try await center.add(request)
+                okCount += 1
+            } catch {
+                failCount += 1
+                Diagnostics.failure("notification", error, context: "通知の予約")
+            }
         }
+        let dropped = delivery.dropped
         Diagnostics.setCount("notifications", okCount)
         Diagnostics.setCount("notificationsDropped", dropped)
         if failCount == 0 { Diagnostics.record("notification", ok: true, "通知 \(okCount)件を予約" + (dropped > 0 ? "（iOS の上限のため遠い \(dropped)件はまだ予約していません。アプリを開くたびに近いものから予約し直します）" : "")) }
     }
+    static func nextDate(_ trigger: UNNotificationTrigger?) -> Date? {
+        if let calendar = trigger as? UNCalendarNotificationTrigger { return calendar.nextTriggerDate() }
+        return (trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
+    }
+
 }

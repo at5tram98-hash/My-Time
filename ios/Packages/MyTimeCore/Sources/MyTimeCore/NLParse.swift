@@ -74,10 +74,11 @@ public func normalizeText(_ s: String) -> String {
     for u in s.unicodeScalars {
         let v = u.value
         if (0xFF10...0xFF19).contains(v) || (0xFF21...0xFF3A).contains(v) || (0xFF41...0xFF5A).contains(v) { out.unicodeScalars.append(Unicode.Scalar(v - 0xFEE0)!) }
-        else if u == "：" { out += ":" } else if u == "／" { out += "/" } else if u == "\u{3000}" { out += " " } else if u == "？" { out += "?" }
+        else if u == "：" { out += ":" } else if u == "／" { out += "/" } else if u == "\u{3000}" { out += " " } else if u == "？" { out += "?" } else if u == "－" { out += "-" }
         else { out.unicodeScalars.append(u) }
     }
-    out = Rx("(\\d)\\s*[~～〜－ー−-]\\s*(?=\\d|午)").replaceAll(out, "$1〜")
+    out = Rx("(\\d)\\s*[~～〜－ー−]\\s*(?=\\d|午)").replaceAll(out, "$1〜")
+    out = Rx("(?<=\\d)，(?=\\d)").replaceAll(out, ",")
     return out.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
@@ -86,6 +87,24 @@ private let WD = Array("日月火水木金土").map(String.init)
 
 private func ymd(_ y: Int, _ m: Int, _ d: Int, _ time: DomainTime) -> EpochMs {
     time.startOfDay(time.ms(time.calendar.date(from: DateComponents(year: y, month: m, day: d))!))
+}
+
+private let explicitDatePatterns = [
+    Rx("(?<![\\d/])(\\d{4})年(\\d{1,2})月(\\d{1,2})日"),
+    Rx("(?<![\\d/])(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})(?![\\d/])"),
+]
+private let shortDatePatterns = [
+    Rx("(?<!\\d)(\\d{1,2})月(\\d{1,2})日"),
+    Rx("(?<![\\d:/])(\\d{1,2})/(\\d{1,2})(?![\\d:/])"),
+]
+private let numberedDay = Rx("(?<![\\d月/])(\\d{1,2})日(?=に|まで|は|の|\\s|$|、)")
+
+private func exactDate(year: Int, month: Int, day: Int, time: DomainTime) -> EpochMs? {
+    guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day),
+          let date = time.calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+    let components = time.calendar.dateComponents([.year, .month, .day], from: date)
+    guard components.year == year, components.month == month, components.day == day else { return nil }
+    return time.startOfDay(time.ms(date))
 }
 
 // MARK: - 日付
@@ -97,80 +116,125 @@ func takeDate(_ s: String, now: EpochMs, time: DomainTime) -> DateHit? {
     let c = time.calendar.dateComponents([.year, .month], from: time.date(today))
     let year = c.year!, month = c.month!
     let wd = time.weekday(today)
-    let tries: [(Rx, (RxMatch) -> (EpochMs, String)?)] = [
-        (Rx("(\\d{1,2})月(\\d{1,2})日"), { m in
-            guard let mo = Int(m[1]!), let d = Int(m[2]!), (1...12).contains(mo), (1...31).contains(d) else { return nil }
-            var t = ymd(year, mo, d, time)
-            if t < time.addDays(today, -60) { t = ymd(year + 1, mo, d, time) }
-            return (t, m.whole)
-        }),
-        (Rx("(?<![\\d:])(\\d{1,2})/(\\d{1,2})(?![\\d:])"), { m in
-            guard let mo = Int(m[1]!), let d = Int(m[2]!), (1...12).contains(mo), (1...31).contains(d) else { return nil }
-            var t = ymd(year, mo, d, time)
-            if t < time.addDays(today, -60) { t = ymd(year + 1, mo, d, time) }
-            return (t, m.whole)
-        }),
-        (Rx("(明後日|あさって)"), { m in (time.addDays(today, 2), m.whole) }),
-        (Rx("(明日|あした|あす)"), { m in (time.addDays(today, 1), m.whole) }),
-        (Rx("(今日|きょう|本日|今夜|今晩)"), { m in (today, m.whole) }),
+    func hit(_ match: RxMatch, day: EpochMs) -> DateHit {
+        let after = match.after
+        let deadline = Rx("^\\s*(まで|迄|締切|締め切り|〆切|期限)").test(after)
+        let suffix = Rx("^\\s*(までに|まで|迄に|迄|締切|締め切り|〆切|期限)").replaceAll(after, "")
+        let rest = Rx("^\\s*(は|に|の|、)").replaceAll(match.before + suffix, "")
+        return DateHit(day: day, label: match.whole, deadline: deadline, rest: rest)
+    }
+    for pattern in explicitDatePatterns {
+        if let match = pattern.match(s) {
+            guard let year = match[1].flatMap(Int.init), let month = match[2].flatMap(Int.init),
+                  let day = match[3].flatMap(Int.init), let date = exactDate(year: year, month: month, day: day, time: time) else { return nil }
+            return hit(match, day: date)
+        }
+    }
+    for pattern in shortDatePatterns {
+        if let match = pattern.match(s) {
+            guard let month = match[1].flatMap(Int.init), let day = match[2].flatMap(Int.init),
+                  let date = exactDate(year: year, month: month, day: day, time: time) else { return nil }
+            if date < time.addDays(today, -60),
+               let upcoming = exactDate(year: year + 1, month: month, day: day, time: time) {
+                return hit(match, day: upcoming)
+            }
+            return hit(match, day: date)
+        }
+    }
+    let tries: [(Rx, (RxMatch) -> EpochMs?)] = [
+        (Rx("(一昨日|おととい)"), { _ in time.addDays(today, -2) }),
+        (Rx("(昨日|きのう)"), { _ in time.addDays(today, -1) }),
+        (Rx("(明後日|あさって)"), { _ in time.addDays(today, 2) }),
+        (Rx("(明日|あした|あす)"), { _ in time.addDays(today, 1) }),
+        (Rx("(今日|きょう|本日|今夜|今晩)"), { _ in today }),
         (Rx("(再来週|来週|今週)?の?([日月火水木金土])曜日?"), { m in
             let w = WD.firstIndex(of: m[2]!)!
             let ws = time.addDays(today, -wd)
             switch m[1] {
-            case "今週": return (time.addDays(ws, w), m.whole)
-            case "来週": return (time.addDays(ws, 7 + w), m.whole)
-            case "再来週": return (time.addDays(ws, 14 + w), m.whole)
-            default: return (time.addDays(today, (w - wd + 7) % 7), m.whole)
+            case "今週": return time.addDays(ws, w)
+            case "来週": return time.addDays(ws, 7 + w)
+            case "再来週": return time.addDays(ws, 14 + w)
+            default: return time.addDays(today, (w - wd + 7) % 7)
             }
         }),
-        (Rx("週末"), { m in (time.addDays(today, (6 - wd + 7) % 7), m.whole) }),
-        (Rx("(?<![\\d月/])(\\d{1,2})日(?=に|まで|は|の|\\s|$|、)"), { m in
-            guard let d = Int(m[1]!), (1...31).contains(d) else { return nil }
-            var t = ymd(year, month, d, time)
-            if t < today { t = ymd(month == 12 ? year + 1 : year, month == 12 ? 1 : month + 1, d, time) }
-            return (t, m.whole)
+        (Rx("週末"), { _ in time.addDays(today, (6 - wd + 7) % 7) }),
+        (numberedDay, { match in
+            guard let day = match[1].flatMap(Int.init), (1...31).contains(day) else { return nil }
+            for offset in 0...2 {
+                let first = ymd(year, month, 1, time)
+                let target = time.calendar.dateComponents([.year, .month], from: time.date(time.addMonths(first, offset)))
+                if let y = target.year, let m = target.month,
+                   let date = exactDate(year: y, month: m, day: day, time: time), date >= today {
+                    return date
+                }
+            }
+            return nil
         }),
     ]
-    for (re, f) in tries {
-        guard let m = re.match(s), let r = f(m) else { continue }
-        let after = m.after
-        let deadline = Rx("^\\s*(まで|迄|締切|締め切り|〆切|期限)").test(after)
-        let rest = Rx("^\\s*(は|に|の|、)").replaceAll(m.before + Rx("^\\s*(までに|まで|迄に|迄|締切|締め切り|〆切|期限)").replaceAll(after, ""), "")
-        return DateHit(day: r.0, label: r.1, deadline: deadline, rest: rest)
+    for (pattern, date) in tries {
+        guard let match = pattern.match(s) else { continue }
+        if let day = date(match) { return hit(match, day: day) }
+        return nil
     }
     return nil
+}
+
+private func hasExplicitDate(_ text: String) -> Bool {
+    (explicitDatePatterns + shortDatePatterns + [numberedDay]).contains { $0.test(text) }
 }
 
 // MARK: - 時刻
 
 struct TimeHit { var startMin: Int; var endMin: Int?; var certain: Bool; var reason: String?; var rest: String }
 
-private let HM = "(午前|午後|朝|夜|夕方)?\\s*(\\d{1,2})(?::(\\d{2})|時(?:(\\d{1,2})分|(半))?)(?!間)"
+private let HM = "(午前|午後|朝|夜|夕方)?\\s*(?<!\\d)(\\d{1,2})(?::(\\d{2})|時(?:(\\d{1,2})分|(半))?)(?![\\d間])"
+private let clockSyntax = Rx("(?<!\\d)\\d+(?::\\d+|時(?!間))")
 
-private func toMin(_ ampm: String?, _ h: String, _ m1: String?, _ m2: String?, _ half: String?) -> (min: Int, guessed: Bool) {
-    var hour = Int(h) ?? 0
-    var guessed = false
-    if (ampm == "午後" || ampm == "夜" || ampm == "夕方") && hour < 12 { hour += 12 }
-    else if ampm == nil && (1...6).contains(hour) { hour += 12; guessed = true }
+private func toMin(_ ampm: String?, _ h: String, _ m1: String?, _ m2: String?, _ half: String?) -> (min: Int, guessed: Bool)? {
+    guard var hour = Int(h), (0...24).contains(hour) else { return nil }
     let minute = m1.flatMap(Int.init) ?? m2.flatMap(Int.init) ?? (half != nil ? 30 : 0)
-    return (min(24 * 60, hour * 60 + minute), guessed)
+    guard (0..<60).contains(minute), hour != 24 || minute == 0 else { return nil }
+    var guessed = false
+    if ampm == "午前" && hour == 12 { hour = 0 }
+    else if (ampm == "午後" || ampm == "夜" || ampm == "夕方") && hour < 12 { hour += 12 }
+    else if ampm == nil && (1...6).contains(hour) { hour += 12; guessed = true }
+    return (hour * 60 + minute, guessed)
 }
 
 func takeTimes(_ s: String) -> TimeHit? {
-    if let m = Rx("\(HM)\\s*(?:〜|から|より)\\s*\(HM)(?:まで)?").match(s) {
-        let a = toMin(m[1], m[2]!, m[3], m[4], m[5])
-        let b = toMin(m[6] ?? (a.min >= 12 * 60 && (Int(m[7]!) ?? 0) < 12 ? "午後" : nil), m[7]!, m[8], m[9], m[10])
+    if let m = Rx("\(HM)\\s*(?:〜|-|から|より)\\s*(?:翌日?\\s*)?\(HM)(?:まで)?").match(s) {
+        guard let a = toMin(m[1], m[2]!, m[3], m[4], m[5]), let endHour = m[7].flatMap(Int.init) else { return nil }
+        let nextDay = m.whole.contains("翌")
+        let assumed: String? = if nextDay || (a.min >= 18 * 60 && endHour < 7) {
+            "午前"
+        } else if a.min >= 12 * 60 && endHour < 12 {
+            "午後"
+        } else {
+            nil
+        }
+        guard let b = toMin(m[6] ?? assumed, m[7]!, m[8], m[9], m[10]) else { return nil }
         var end = b.min
-        if end <= a.min { end += 24 * 60 }
-        return TimeHit(startMin: a.min, endMin: end, certain: !a.guessed, reason: a.guessed ? "「\(m[2]!)時」を\(a.min / 60):00と読みました" : nil, rest: m.replacing(with: " "))
+        if nextDay || end < a.min { end += 24 * 60 }
+        guard end > a.min else { return nil }
+        let note = a.guessed || b.guessed ? "時刻の前後関係から開始・終了を読み取りました" : nil
+        return TimeHit(startMin: a.min, endMin: end, certain: !a.guessed && !b.guessed, reason: note, rest: m.replacing(with: " "))
     }
     if let m = Rx("\(HM)\\s*(に|から|〜|頃|ごろ|開始|集合)?").match(s) {
-        let a = toMin(m[1], m[2]!, m[3], m[4], m[5])
+        guard let a = toMin(m[1], m[2]!, m[3], m[4], m[5]) else { return nil }
         let approx = Rx("頃|ごろ").test(m[6] ?? "")
         return TimeHit(startMin: a.min, endMin: nil, certain: !a.guessed && !approx,
-                       reason: a.guessed ? "「\(m[2]!)時」を\(a.min / 60):00と読みました" : approx ? "「頃」とあるため目安の時刻です" : nil, rest: m.replacing(with: " "))
+                       reason: a.guessed ? "「\(m[2]!)時」を\(a.min / 60):00と読みました" : approx ? "「頃」とあるため目安の時刻です" : nil,
+                       rest: m.replacing(with: " "))
     }
     return nil
+}
+
+private func localTime(day: EpochMs, minute: Int, time: DomainTime) -> EpochMs? {
+    let hour = (minute % 1_440) / 60
+    let clockMinute = minute % 60
+    let date = time.at(day: time.addDays(day, minute / 1_440), hour: hour, minute: clockMinute)
+    let components = time.calendar.dateComponents([.hour, .minute], from: time.date(date))
+    return components.hour == hour && components.minute == clockMinute ? date : nil
 }
 
 /// 曖昧な時間帯
@@ -191,7 +255,8 @@ private func takeVague(_ s: String, day: EpochMs, ctx: ParseContext) -> VagueHit
     if let a = Rx("(授業|講義|バイト|勤務|仕事)(の)?(後|あと|終わり)|放課後").match(s) {
         let spec: SpecTypeId = Rx("授業|講義|放課後").test(a.whole) ? .class : .shift
         let d1 = time.addDays(day, 1)
-        let ref = ctx.events.filter { $0.start >= day && $0.start < d1 && $0.event.specType == spec }.max { $0.end < $1.end }
+        let ref = ctx.events.filter { $0.start >= day && $0.start < d1 && $0.event.specType == spec
+            && !$0.isStruck && !$0.event.isArchived && $0.event.calendarId == MTCalendar.selfId }.max { $0.end < $1.end }
         if let ref {
             return VagueHit(from: ref.end + EpochMs(ref.event.travelMinutes ?? 0) * MINUTE, to: min(ref.end + 4 * HOUR, day + 23 * HOUR),
                             label: "「\(a.whole)」を「\(ref.title)」の終わり（\(time.hm(ref.end))）以降", rest: a.replacing(with: " "))
@@ -295,7 +360,7 @@ private func rangeFor(_ s: String, now: EpochMs, time: DomainTime) -> (from: Epo
     let today = time.startOfDay(now)
     let ws = time.addDays(today, -time.weekday(today))
     if s.contains("来週") && !Rx("来週の?[日月火水木金土]曜").test(s) { return (time.addDays(ws, 7), time.addDays(ws, 14), "来週", s.replacingOccurrences(of: "来週", with: "")) }
-    if s.contains("今週") && !Rx("今週の?[日月火水木金土]曜").test(s) { return (today, time.addDays(ws, 7), "今週", s.replacingOccurrences(of: "今週", with: "")) }
+    if s.contains("今週") && !Rx("今週の?[日月火水木金土]曜").test(s) { return (ws, time.addDays(ws, 7), "今週", s.replacingOccurrences(of: "今週", with: "")) }
     if s.contains("今月") {
         let c = time.calendar.dateComponents([.year, .month], from: time.date(today))
         return (today, ymd(c.month == 12 ? c.year! + 1 : c.year!, c.month == 12 ? 1 : c.month! + 1, 1, time), "今月", s.replacingOccurrences(of: "今月", with: ""))
@@ -315,7 +380,11 @@ public func parseInput(_ raw: String, ctx: ParseContext) -> ParseResult {
     // 変更：〜を1時間遅らせて / 30分早めて
     if let m = Rx("^(.+?)を\\s*(\\d+(?:\\.\\d+)?|[一二三四五])\\s*(時間|分)(半)?\\s*(遅ら|後ろ|後に|ずら|早め|前に|繰り上)").match(text) {
         let n = Double(m[2]!) ?? Double(KANJI_NUM[m[2]!] ?? 1)
-        let minutes = Int(m[3] == "時間" ? n * 60 : n) + (m[4] != nil ? 30 : 0)
+        let duration = (m[3] == "時間" ? n * 60 : n) + (m[4] != nil ? 30 : 0)
+        guard duration.isFinite, duration >= 1, duration <= Double(7 * 24 * 60) else {
+            return .create(candidates: [], notes: ["移動する時間は1分から7日までで指定してください。"])
+        }
+        let minutes = Int(duration.rounded(.towardZero))
         let sign = Rx("早め|前に|繰り上").test(m[5]!) ? -1 : 1
         return .shift(target: query(rangeFor(m[1]!, now: now, time: time), label: m[1]!), deltaMin: sign * minutes)
     }
@@ -332,7 +401,10 @@ public func parseInput(_ raw: String, ctx: ParseContext) -> ParseResult {
     let isQuestion = Rx("(\\?|いつ|探して|見せて|教えて|ある\\?|は\\?$)").test(text)
     let shortRef = Rx("^(今日|明日|明後日|今週|来週|今月|[日月火水木金土]曜日?|\\d{1,2}月\\d{1,2}日|\\d{1,2}/\\d{1,2})の[^\\d:時分]+$").test(text) && !Rx("(したい|やる|する|行く|入れ|追加|まで)").test(text)
     if isQuestion || shortRef {
-        let cleaned = Rx("(\\?|はいつ|いつ|を?探して|を?見せて|を?教えて|ある|は$)").replaceAll(text, "")
+        if hasExplicitDate(text), takeDate(text, now: now, time: time) == nil {
+            return .create(candidates: [], notes: ["検索する日付を確認してください。"])
+        }
+        let cleaned = Rx("(\\?|はいつ|いつ|を?探して|を?見せて|を?教えて|ある$|は$)").replaceAll(text, "")
         return .search(query(rangeFor(cleaned, now: now, time: time), label: text))
     }
     let c = createCandidates(text, ctx: ctx)
@@ -351,16 +423,33 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
     var notes: [String] = []
     var out: [Candidate] = []
     var sharedDay: (day: EpochMs, label: String)?
-    var busy = busyItems(events: ctx.events, tasks: ctx.tasks, subtasks: ctx.subtasks).slots
+    var busy = busyItems(events: ctx.events, tasks: ctx.tasks, subtasks: ctx.subtasks)
+        .filter { $0.calendarID == MTCalendar.selfId }.slots
 
     var raws: [RawItem] = []
     for seg in splitItems(text) {
         var rest = seg
         let d = takeDate(rest, now: now, time: time)
-        if let d { rest = d.rest; if sharedDay == nil { sharedDay = (d.day, d.label) } }
+        if let d {
+            rest = d.rest
+            sharedDay = (d.day, d.label)
+        } else if hasExplicitDate(rest) {
+            notes.append("「\(seg)」の日付を確認してください。")
+            continue
+        }
         let money = takeMoney(rest); rest = money.rest
-        let tm = takeTimes(rest); if let tm { rest = tm.rest }
-        let dur = takeDuration(rest); if let dur { rest = dur.rest }
+        let tm = takeTimes(rest)
+        if let tm {
+            rest = tm.rest
+        } else if clockSyntax.test(rest) {
+            notes.append("「\(seg)」の時刻を確認してください。")
+            continue
+        }
+        let dur = takeDuration(rest)
+        if let dur {
+            guard dur.minutes > 0 else { notes.append("「\(seg)」の所要時間を確認してください。"); continue }
+            rest = dur.rest
+        }
         let day = d?.day ?? sharedDay?.day
         let vague = tm != nil ? nil : takeVague(rest, day: day ?? time.startOfDay(now), ctx: ctx)
         if let vague { rest = vague.rest }
@@ -424,25 +513,42 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
             var certain = false
             var allDay = false
             let day = r.day ?? (hasTime ? time.startOfDay(now) : nil)
-            if r.deadline, let d = r.day { due = d + 23 * HOUR + 59 * MINUTE; reasons.append("締切を\(r.dayLabel ?? "")の23:59としました") }
+            if r.deadline, let d = r.day { due = time.at(day: d, hour: 23, minute: 59); reasons.append("締切を\(r.dayLabel ?? "")の23:59としました") }
             let length = r.duration ?? (entity == .event ? 60 : 30)
             if let tm = r.time, let day {
-                start = day + EpochMs(tm.startMin) * MINUTE
-                end = tm.endMin.map { day + EpochMs($0) * MINUTE } ?? start! + EpochMs(length) * MINUTE
+                guard let beginning = localTime(day: day, minute: tm.startMin, time: time) else {
+                    notes.append("「\(r.text)」の開始時刻はその日の現地時刻にありません。")
+                    continue
+                }
+                if let endMinute = tm.endMin {
+                    guard let finish = localTime(day: day, minute: endMinute, time: time), finish > beginning else {
+                        notes.append("「\(r.text)」の終了時刻を確認してください。")
+                        continue
+                    }
+                    end = finish
+                } else {
+                    end = beginning + EpochMs(length) * MINUTE
+                }
+                start = beginning
                 certain = tm.certain
                 if let reason = tm.reason { reasons.append(reason) }
                 if tm.endMin == nil { reasons.append(r.duration != nil ? "長さ\(r.duration!)分" : "終わりの時刻がないため、仮に\(length)分としました") }
             } else if let v = r.vague {
                 let slot = findSlots(minutes: length, busy: busy, from: max(now, v.from), until: v.to, opts: opts, time: time).first
-                start = slot?.start ?? max(v.from, now)
-                end = start! + EpochMs(length) * MINUTE
-                reasons.append("\(v.label)として、" + (slot != nil ? "空いている\(time.hm(start!))を仮に選びました" : "\(time.hm(start!))を仮に選びました（空きがありません）"))
+                if let slot {
+                    start = slot.start
+                    end = slot.end
+                    reasons.append("\(v.label)として、空いている\(time.hm(slot.start))を仮に選びました")
+                } else {
+                    if entity == .event { entity = .task }
+                    reasons.append("\(v.label)の枠が見つからないため、時刻は未割当です")
+                }
             } else if entity == .task, let d = r.day, !r.deadline {
                 if let slot = findSlots(minutes: length, busy: busy, from: max(now, d), until: time.addDays(d, 1), opts: opts, time: time).first {
                     start = slot.start; end = slot.end
                     reasons.append("時刻が書かれていないため、\(r.dayLabel ?? "その日")の空き時間\(time.hm(slot.start))〜を候補にしました")
                 } else {
-                    due = d + 23 * HOUR + 59 * MINUTE
+                    due = time.at(day: d, hour: 23, minute: 59)
                     reasons.append("\(r.dayLabel ?? "その日")に空きがないため、時刻を決めずに置きます")
                 }
             } else if entity == .event, let d = r.day {
@@ -491,33 +597,46 @@ public struct SearchHit: Sendable, Equatable, Identifiable {
 }
 
 public func searchItems(_ q: SearchQuery, events: [EventOccurrence], tasks: [MTTask]) -> [SearchHit] {
-    let words = q.words.map { $0.lowercased() }
-    let okWords = { (title: String) in words.isEmpty || words.contains { title.lowercased().contains($0) } }
+    func normalized(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ja_JP"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let words = q.words.map(normalized).filter { !$0.isEmpty }
+    func matchesTitle(_ title: String) -> Bool {
+        guard !words.isEmpty else { return true }
+        let title = normalized(title)
+        return words.contains { title.contains($0) }
+    }
+    let from = q.from ?? .min
+    let to = q.to ?? .max
+    guard from < to else { return [] }
     let ranged = q.from != nil || q.to != nil
+    let activeEvents = events.filter { !$0.isStruck && !$0.event.isArchived }
     var hits: [SearchHit] = []
-    for e in events {
-        let s = e.event.specType
-        if let qs = q.spec, s != qs { continue }
-        if !okWords(e.title) { continue }
-        if ranged && !(e.start < (q.to ?? .max) && e.end > (q.from ?? .min)) { continue }
-        hits.append(SearchHit(entity: .event, id: e.id, title: e.title, at: e.start, spec: s))
+    for event in activeEvents {
+        let spec = event.event.specType
+        guard q.spec == nil || q.spec == spec, matchesTitle(event.title) else { continue }
+        guard !ranged || (event.start < to && event.end > from) else { continue }
+        hits.append(SearchHit(entity: .event, id: event.id, title: event.title, at: event.start, spec: spec))
     }
-    for t in tasks {
-        let s = t.specType
-        if let qs = q.spec, s != qs { continue }
-        if !okWords(t.title) { continue }
-        let at = t.plannedStart ?? t.checkAt ?? t.deadline
+    for task in tasks where !task.isArchived && !task.isCancelled {
+        let spec = task.specType
+        guard q.spec == nil || q.spec == spec, matchesTitle(task.title) else { continue }
+        let at = task.plannedStart ?? task.checkAt ?? task.onDay ?? task.deadline
         if ranged {
-            guard let at, at >= (q.from ?? .min), at < (q.to ?? .max) else { continue }
+            guard let at, at < to,
+                  at >= from || (task.plannedStart != nil && (task.plannedEnd ?? at) > from) else { continue }
         }
-        hits.append(SearchHit(entity: .task, id: t.id, title: t.title, at: at, spec: s))
+        hits.append(SearchHit(entity: .task, id: task.id, title: task.title, at: at, spec: spec))
     }
-    var out = hits.sorted { ($0.at ?? .max) < ($1.at ?? .max) }
     if let before = q.before {
-        let bs = detectSpec(before)
-        if let ref = events.first(where: { (bs != nil ? $0.event.specType == bs : $0.title.contains(before)) && (q.from == nil || $0.start >= q.from!) && (q.to == nil || $0.start < q.to!) }) {
-            out = out.filter { $0.id != ref.id && $0.at != nil && $0.at! < ref.start }
-        }
+        let spec = detectSpec(before)
+        let reference = activeEvents.filter { event in
+            guard event.start >= from, event.start < to else { return false }
+            return spec.map { event.event.specType == $0 } ?? normalized(event.title).contains(normalized(before))
+        }.min { ($0.start, $0.id) < ($1.start, $1.id) }
+        guard let reference else { return [] }
+        hits = hits.filter { $0.at.map { $0 < reference.start } ?? false }
     }
-    return out
+    return hits.sorted { ($0.at ?? .max, $0.entity.rawValue, $0.id) < ($1.at ?? .max, $1.entity.rawValue, $1.id) }
 }

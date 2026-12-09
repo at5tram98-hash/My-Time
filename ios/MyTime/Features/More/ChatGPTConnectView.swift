@@ -13,7 +13,9 @@ struct ChatGPTTransferView: View {
     @State private var pairing: (code: String, until: Date)?
     @State private var disconnecting = false
     @State private var busy = false
-    @State private var syncing = false
+    @State private var showAllActivity = false
+    @State private var clearActivity = false
+    @State private var rejectProposal: ChatGPTLiveConnection.Proposal?
     @State private var message: String?
     @State private var copied = false
     @FocusState private var codeFocused: Bool
@@ -53,6 +55,22 @@ struct ChatGPTTransferView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("同期サーバーにあるコピーと、届いている依頼を消去します。もう一度つなぐには、新しいセットアップコードが必要です。")
+        }
+        .confirmationDialog("このiPhoneの変更履歴を消去しますか？", isPresented: $clearActivity) {
+            Button("履歴を消去", role: .destructive) { live.clearActivity() }
+        }
+        .confirmationDialog("この変更依頼を却下しますか？", isPresented: Binding(
+            get: { rejectProposal != nil }, set: { if !$0 { rejectProposal = nil } }
+        ), presenting: rejectProposal) { proposal in
+            Button("この依頼を却下", role: .destructive) {
+                let saved = model.perform("依頼を却下しました") {
+                    try model.repo.store.transaction { live.recordResult(proposal.id, applied: false, repo: model.repo) }
+                }
+                if saved {
+                    live.acknowledgeLocally(proposal.id)
+                    Task { await live.sync(model) }
+                }
+            }
         }
         .alert("ChatGPT", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
@@ -96,8 +114,8 @@ struct ChatGPTTransferView: View {
                 Circle().fill(live.failure == nil ? Color.green : Color.orange).frame(width: 8, height: 8)
                 Group {
                     if let failure = live.failure {
-                        Text(failure).lineLimit(1)
-                    } else if let t = live.lastSent {
+                        Text(failure).lineLimit(3)
+                    } else if let t = live.lastChecked {
                         Text("\(t, format: .relative(presentation: .named))に同期")
                     } else {
                         Text("同期の準備中")
@@ -107,17 +125,16 @@ struct ChatGPTTransferView: View {
                 .foregroundStyle(.secondary)
             }
             Button {
-                syncing = true
-                Task { await live.sync(model); syncing = false }
+                Task { await live.sync(model) }
             } label: {
                 Group {
-                    if syncing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                    if live.syncing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
                 }
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(Color(.tertiarySystemFill)))
             }
             .buttonStyle(.plain)
-            .disabled(syncing)
+            .disabled(live.syncing)
             .accessibilityLabel("今すぐ同期")
         }
     }
@@ -158,8 +175,7 @@ struct ChatGPTTransferView: View {
                     // 左へなぞると却下、右へなぞるともう一度反映を試す
                     .swipeActions(edge: .trailing) {
                         Button("却下", systemImage: "xmark", role: .destructive) {
-                            model.perform("依頼を却下しました") { try model.repo.store.transaction { live.recordResult(p.id, applied: false, repo: model.repo) } }
-                            Task { await live.sync(model) }
+                            rejectProposal = p
                         }
                     }
                     .swipeActions(edge: .leading) {
@@ -167,12 +183,18 @@ struct ChatGPTTransferView: View {
                     }
                 }
             } header: {
-                Text("確認が必要")
+                Text("確認が必要（\(live.proposals.count)件）")
+            }
+        }
+        let queued = live.pendingResultCount(model.repo)
+        if queued > 0 {
+            Section {
+                LabeledContent("反映・却下の送信待ち", value: "\(queued)件")
             }
         }
 
         Section {
-            if live.activity.isEmpty && live.lastSent == nil && live.failure == nil {
+            if live.activity.isEmpty && live.lastChecked == nil && live.failure == nil {
                 // はじめての同期が終わるまでは、行の形の仮の表示
                 ForEach(0..<3, id: \.self) { _ in SkeletonRow() }
             } else if live.activity.isEmpty {
@@ -185,12 +207,15 @@ struct ChatGPTTransferView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
             } else {
-                ForEach(live.activity.prefix(20)) { a in
+                ForEach(live.activity.prefix(showAllActivity ? 50 : 20)) { a in
                     activityRow(a)
                         // 左へなぞると記録から外す（予定・タスクはそのまま）
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) { live.removeActivity(a.id) } label: { Label("記録から外す", systemImage: "eye.slash") }
                         }
+                }
+                if live.activity.count > 20 && !showAllActivity {
+                    Button("以前の変更を表示") { showAllActivity = true }
                 }
             }
         } header: {
@@ -198,7 +223,7 @@ struct ChatGPTTransferView: View {
                 Text("最近の変更")
                 Spacer()
                 if !live.activity.isEmpty {
-                    Button("消去") { live.clearActivity() }.font(.caption).textCase(nil)
+                    Button("消去") { clearActivity = true }.font(.caption).textCase(nil)
                 }
             }
         }
@@ -281,11 +306,12 @@ struct ChatGPTTransferView: View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let left = max(0, Int(p.until.timeIntervalSince(ctx.date)))
             VStack(spacing: 10) {
-                Text(p.code)
-                    .font(.system(.title3, design: .monospaced).weight(.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.4)
-                    .textSelection(.enabled)
-                    .opacity(left == 0 ? 0.35 : 1)
+                if left > 0 {
+                    Text(p.code)
+                        .font(.system(.title3, design: .monospaced).weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.4)
+                        .textSelection(.enabled)
+                }
                 HStack {
                     Label(left == 0 ? "期限が切れました" : "あと \(left / 60):\(String(format: "%02d", left % 60))", systemImage: "timer")
                         .font(.caption.monospacedDigit()).foregroundStyle(left < 60 ? Color.orange : Color.secondary)
@@ -365,19 +391,21 @@ struct ChatGPTTransferView: View {
 
     private func connect() {
         let code = setupCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !code.isEmpty else { return }
+        guard !busy, !code.isEmpty else { return }
         codeFocused = false
         run { try await live.connect(code, model: model); setupCode = "" }
     }
 
     private func pair() {
         run {
+            let started = Date()
             let code = try await live.pairingCode()
-            withAnimation(.snappy) { pairing = (code, Date().addingTimeInterval(600)) }
+            withAnimation(.snappy) { pairing = (code, started.addingTimeInterval(600)) }
         }
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }

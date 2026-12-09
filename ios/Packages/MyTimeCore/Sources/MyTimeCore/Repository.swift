@@ -359,7 +359,8 @@ public final class Repository {
 
     /// 自動削除：片づけ（画面から外して archivedAt を付ける）と完全削除を1つのトランザクションで。
     /// 1件でも失敗したら全部やめる（途中まで消えた状態にしない）
-    public func applyCleanup(archiveEvents: [String], archiveTasks: [String], purgeEvents: [String], purgeTasks: [String], at: EpochMs) throws {
+    public func applyCleanup(archiveEvents: [String], archiveTasks: [String], purgeEvents: [String], purgeTasks: [String],
+                             removeCheckpoints: [String] = [], at: EpochMs) throws {
         func mark(_ x: JSONValue?) -> JSONValue { (x ?? .object([:])).merging(.object(["archivedAt": .number(Double(at))])) }
         try store.transaction {
             for id in archiveEvents {
@@ -376,9 +377,8 @@ public final class Repository {
                 record(.task, id, op: "put", action: "archive")
             }
             for id in purgeEvents {
-                let prev = store.get(.event, id: id)
                 store.delete(.event, id: id)
-                record(.event, id, op: "delete", action: "purge", detail: prev.map { ["snapshot": $0] })
+                record(.event, id, op: "delete", action: "purge")
             }
             for id in purgeTasks {
                 let subs = store.all(.subtask).filter { $0["taskId"]?.stringValue == id }
@@ -386,19 +386,48 @@ public final class Repository {
                 store.delete(.task, id: id)
                 record(.task, id, op: "delete", action: "purge")
             }
+            if !removeCheckpoints.isEmpty {
+                let ids = Set(removeCheckpoints)
+                var settings = settings()
+                let key = ChatGPTTransfer.checkpointsKey
+                let points = settings.raw[key]?.arrayValue ?? []
+                let remaining = points.filter { row in
+                    guard let id = row["id"]?.stringValue, ids.contains(id) else { return true }
+                    return row["repeat"]?.stringValue != nil
+                }
+                if points != remaining {
+                    settings.raw = settings.raw.merging(.object([key: .array(remaining)]))
+                    store.putSettings(settings.json)
+                }
+            }
+
         }
     }
 
     /// 片づけた予定・タスクを元に戻す（1つのトランザクション）
     public func restoreArchived(events: [String], tasks: [String]) throws {
-        func unmark(_ x: JSONValue?) -> JSONValue? {
-            guard var o = x?.objectValue else { return x }
-            o["archivedAt"] = nil
-            return .object(o)
+        let restoredAt = clock()
+        func unmark(_ extra: JSONValue?) -> JSONValue {
+            var fields = extra?.objectValue ?? [:]
+            fields["archivedAt"] = nil
+            fields["cleanupRestoredAt"] = restoredAt.json
+            return .object(fields)
         }
         try store.transaction {
-            for id in events { if var e = event(id) { e.extra = unmark(e.extra); store.put(.event, id: id, json: e.json); record(.event, id, op: "put", action: "restore") } }
-            for id in tasks { if let raw = store.get(.task, id: id) { var t = MTTask(json: raw); t.extra = unmark(t.extra); store.put(.task, id: id, json: t.json); record(.task, id, op: "put", action: "restore") } }
+            for id in events {
+                guard var event = event(id), event.isArchived else { continue }
+                event.extra = unmark(event.extra)
+                event.updatedAt = restoredAt
+                store.put(.event, id: id, json: event.json)
+                record(.event, id, op: "put", action: "restore")
+            }
+            for id in tasks {
+                guard var task = task(id), task.isArchived else { continue }
+                task.extra = unmark(task.extra)
+                task.updatedAt = restoredAt
+                store.put(.task, id: id, json: task.json)
+                record(.task, id, op: "put", action: "restore")
+            }
         }
     }
 

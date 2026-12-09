@@ -12,6 +12,12 @@ public extension Repository {
         var made = 0
         try store.transaction {
             for c in cands {
+                guard !c.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw RepositoryError("タイトルを入力してください")
+                }
+                if let start = c.start, let end = c.end, end <= start {
+                    throw RepositoryError("「\(c.title)」の終了は開始より後にしてください")
+                }
                 let specJSON: JSONValue? = c.spec.map { s in
                     var details = c.details
                     if let due = c.due { details["dueAt"] = due.json }
@@ -31,6 +37,7 @@ public extension Repository {
                     record(.event, ev.id, op: "put", action: "create", detail: ["via": "text".json])
                     made += 1
                     for p in c.prep {
+                        guard p.end > p.start else { throw RepositoryError("準備の終了は開始より後にしてください") }
                         var t = MTTask.make(title: p.title, now: now, id: newId())
                         t.plannedStart = p.start; t.plannedEnd = p.end; t.sourceEventId = ev.id
                         store.put(.task, id: t.id, json: t.json)
@@ -48,6 +55,7 @@ public extension Repository {
                     record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json])
                     made += 1
                     for (i, s) in c.sessions.enumerated() {
+                        guard s.end > s.start else { throw RepositoryError("作業枠の終了は開始より後にしてください") }
                         var sub = MTSubtask.make(taskId: t.id, title: s.title, order: Int64(i), now: now, id: newId())
                         sub.plannedStart = s.start; sub.plannedEnd = s.end; sub.estimateMinutes = Int((s.end - s.start) / MINUTE)
                         store.put(.subtask, id: sub.id, json: sub.json)
@@ -65,20 +73,37 @@ public extension Repository {
         let now = clock()
         var undo = ProposalUndo()
         try store.transaction {
-            for c in p.changes {
-                let e: EntityName = c.entity == .task ? .task : c.entity == .event ? .event : .subtask
-                if let before = store.get(e, id: c.id) { undo.items.append(.init(entity: e, id: c.id, before: before, after: .null)) }
+            var changesByEntity: [EntityName: Set<String>] = [:]
+            for change in p.changes {
+                let entity: EntityName = change.entity == .task ? .task : change.entity == .event ? .event : .subtask
+                guard changesByEntity[entity, default: []].insert(change.id).inserted else {
+                    throw RepositoryError("「\(change.title)」への変更が重複しています")
+                }
+                guard let before = store.get(entity, id: change.id) else {
+                    throw RepositoryError("「\(change.title)」が見つかりません")
+                }
+                let startKey = entity == .event ? "start" : "plannedStart"
+                let endKey = entity == .event ? "end" : "plannedEnd"
+                guard before[startKey]?.intValue == change.before.start, before[endKey]?.intValue == change.before.end else {
+                    throw RepositoryError("「\(change.title)」の日時が変わっています。変更案を作り直してください")
+                }
+                switch (change.after.start, change.after.end) {
+                case let (start?, end?) where start < end: break
+                case (nil, nil) where entity != .event: break
+                default: throw RepositoryError("「\(change.title)」の終了は開始より後にしてください")
+                }
+                undo.items.append(.init(entity: entity, id: change.id, before: before, after: .null))
             }
             for c in p.changes {
                 switch c.entity {
                 case .task:
-                    guard var t = task(c.id) else { throw RepositoryError("「\(c.title)」が見つかりません") }
+                    guard var t = task(c.id), !t.isArchived, !t.isCancelled else { throw RepositoryError("「\(c.title)」が見つかりません") }
                     let prev = t.json
                     t.plannedStart = c.after.start; t.plannedEnd = c.after.end; t.updatedAt = now
                     store.put(.task, id: t.id, json: t.json)
                     record(.task, t.id, op: "put", action: "plan", detail: ["proposal": p.id.json, "snapshot": prev])
                 case .event:
-                    guard var e = event(c.id), let s = c.after.start, let en = c.after.end else { throw RepositoryError("「\(c.title)」が見つかりません") }
+                    guard var e = event(c.id), !e.isArchived, !e.isStruckAll, let s = c.after.start, let en = c.after.end else { throw RepositoryError("「\(c.title)」が見つかりません") }
                     let prev = e.json
                     e.start = s; e.end = en; e.updatedAt = now
                     store.put(.event, id: e.id, json: e.json)
@@ -90,13 +115,28 @@ public extension Repository {
                     record(.subtask, s.id, op: "put", action: "plan", detail: ["proposal": p.id.json])
                 }
             }
-            for (i, s) in p.sessions.enumerated() {
-                let base = Int64(store.all(.subtask).filter { $0["taskId"]?.stringValue == s.taskId }.count)
-                var sub = MTSubtask.make(taskId: s.taskId, title: s.title, order: base + Int64(i), now: now, id: newId())
-                sub.plannedStart = s.start; sub.plannedEnd = s.end; sub.estimateMinutes = Int((s.end - s.start) / MINUTE)
-                store.put(.subtask, id: sub.id, json: sub.json)
-                record(.subtask, sub.id, op: "put", action: "create", detail: ["taskId": s.taskId.json, "proposal": p.id.json])
-                undo.created.append(sub.id)
+            var lastOrderByTask: [String: Int64] = [:]
+            for subtask in subtasks() {
+                lastOrderByTask[subtask.taskId] = max(lastOrderByTask[subtask.taskId] ?? -1, subtask.order)
+            }
+            for session in p.sessions {
+                guard let task = task(session.taskId), task.kind == .do, !task.isDone, !task.isArchived, !task.isCancelled else {
+                    throw RepositoryError("作業枠を追加するタスクが見つかりません")
+                }
+                guard session.end > session.start else {
+                    throw RepositoryError("「\(session.title)」の終了は開始より後にしてください")
+                }
+                let order = (lastOrderByTask[session.taskId] ?? -1) + 1
+                lastOrderByTask[session.taskId] = order
+                var subtask = MTSubtask.make(taskId: session.taskId, title: session.title, order: order, now: now, id: newId())
+                subtask.plannedStart = session.start
+                subtask.plannedEnd = session.end
+                subtask.estimateMinutes = Int((session.end - session.start + MINUTE - 1) / MINUTE)
+                let recordValue = subtask.json
+                store.put(.subtask, id: subtask.id, json: recordValue)
+                record(.subtask, subtask.id, op: "put", action: "create", detail: ["taskId": session.taskId.json, "proposal": p.id.json])
+                undo.created.append(subtask.id)
+                undo.createdSnapshots[subtask.id] = recordValue
             }
             // 適用したあとの姿を覚える（取り消すとき、後から変えたものは戻さない）
             for i in undo.items.indices { undo.items[i].after = store.get(undo.items[i].entity, id: undo.items[i].id) ?? .null }
@@ -111,6 +151,9 @@ public extension Repository {
             for it in u.items where store.get(it.entity, id: it.id) != it.after {
                 throw RepositoryError("このあとに変更があるため、変更案を元に戻せません")
             }
+            for (id, expected) in u.createdSnapshots where store.get(.subtask, id: id) != expected {
+                throw RepositoryError("追加した作業枠にこのあとの変更があるため、変更案を元に戻せません")
+            }
             for it in u.items {
                 store.put(it.entity, id: it.id, json: it.before)
                 record(it.entity, it.id, op: "put", action: "undo", detail: ["undo": "proposal".json])
@@ -124,7 +167,7 @@ public extension Repository {
 
     /// 操作履歴（新しい順）
     func history(limit: Int = 200) -> [JSONValue] {
-        Array(store.logs().suffix(limit).reversed())
+        Array(store.logs().suffix(max(0, limit)).reversed())
     }
 }
 
@@ -133,5 +176,6 @@ public struct ProposalUndo: Sendable {
     public struct Item: Sendable { public var entity: EntityName; public var id: String; public var before: JSONValue; public var after: JSONValue }
     public var items: [Item] = []
     public var created: [String] = []
+    var createdSnapshots: [String: JSONValue] = [:]
     public init() {}
 }

@@ -57,7 +57,7 @@ public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int
     tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled && $0.extra?["alarm"]?.boolValue != true }
         .flatMap { task -> [TaskStartReminder] in
             guard let start = task.plannedStart else { return [] }
-            let lead = max(0, min(60, task.notifyMinutesBefore ?? leadMinutes))
+            let lead = max(0, min(120, task.notifyMinutesBefore ?? leadMinutes))
             return [
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE, kind: .upcoming),
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart)
@@ -72,12 +72,17 @@ extension Repository {
     public func restoreDeletedTask(_ snapshot: MTTask) throws {
         guard task(snapshot.id) == nil else { throw RepositoryError("同じIDのタスクがあるため、削除を取り消せません") }
         let deletion = store.logs().last { $0["action"]?.stringValue == "delete" && $0["entity"]?.stringValue == EntityName.task.rawValue && $0["entityId"]?.stringValue == snapshot.id }
+        guard let deleted = deletion?["detail"]?["snapshot"], MTTask(json: deleted).json == snapshot.json else {
+            throw RepositoryError("削除したときの記録が変わっているため、元に戻せません")
+        }
         let children = deletion?["detail"]?["subtasksSnapshot"]?.arrayValue ?? []
         try store.transaction {
             try saveTask(snapshot, isNew: true)
             for value in children {
-                guard let id = value["id"]?.stringValue, value["taskId"]?.stringValue == snapshot.id,
-                      store.get(.subtask, id: id) == nil else { continue }
+                guard let id = value["id"]?.stringValue, value["taskId"]?.stringValue == snapshot.id else { continue }
+                guard store.get(.subtask, id: id) == nil else {
+                    throw RepositoryError("同じIDのサブタスクがあるため、削除を取り消せません")
+                }
                 store.put(.subtask, id: id, json: value)
                 record(.subtask, id, op: "put", action: "undoDelete")
             }
@@ -93,7 +98,9 @@ extension Repository {
 
     /// The user explicitly supplies the real start. Only the first interval is corrected; pauses remain intact.
     public func recordActualTaskStart(_ id: String, at start: EpochMs) throws {
-        guard var task = task(id), task.kind == .do else { throw RepositoryError("実行タスクが見つかりません") }
+        guard var task = task(id), task.kind == .do, !task.isCancelled, !task.isArchived else {
+            throw RepositoryError("開始時刻を変更できるタスクが見つかりません")
+        }
         let now = clock()
         guard start <= now else { throw RepositoryError("実際の開始時刻に未来は指定できません") }
         guard task.specType != .morning && task.specType != .cleaning else {

@@ -19,7 +19,10 @@ public enum DeviceTransfer {
         public func rows(_ table: String) -> [JSONValue] { body["tables"]?[table]?.arrayValue ?? [] }
         /// 取り込む前の確認に出す件数
         public var summary: [(String, Int)] {
-            [("予定", rows("events").count), ("タスク", rows("tasks").count), ("サブタスク", rows("subtasks").count), ("カレンダー", rows("calendars").count), ("勤務先", rows("employers").count), ("科目", rows("subjects").count)]
+            [("予定", rows("events").count), ("タスク", rows("tasks").count), ("サブタスク", rows("subtasks").count),
+             ("カレンダー", rows("calendars").count), ("勤務先", rows("employers").count), ("科目", rows("subjects").count),
+             ("タスクの分類", rows("categories").count), ("スタジオの種類", rows("studioTypes").count),
+             ("操作履歴", rows("operationLog").count), ("設定", rows("settings").count)]
         }
     }
 
@@ -44,15 +47,25 @@ public enum DeviceTransfer {
 
     // MARK: 読み取り・検証
 
+    public static func read(_ data: Data) throws -> File {
+        guard data.count <= maxBytes else { throw TransferError("移行ファイルが大きすぎます（上限50MB）") }
+        guard let text = String(data: data, encoding: .utf8) else { throw TransferError("文字コードがUTF-8ではありません") }
+        return try read(text)
+    }
+
     public static func read(_ text: String) throws -> File {
         guard text.utf8.count <= maxBytes else { throw TransferError("移行ファイルが大きすぎます（上限50MB）") }
+        let source = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
         let root: JSONValue
-        do { root = try JSONValue.parse(text) } catch { throw TransferError("移行ファイルを読み取れません") }
+        do { root = try JSONValue.parse(source) }
+        catch { throw TransferError("移行ファイルを読み取れません。\(error)") }
         guard let body = root["body"], body["format"]?.stringValue == format, body["version"]?.intValue == 1, let tables = body["tables"]?.objectValue else {
             throw TransferError("対応していない移行ファイルです")
         }
         if let o = body["owner"], !o.isNull, o.stringValue == nil { throw TransferError("対応していない移行ファイルです") }
-        guard root["sha256"]?.stringValue == SHA256.hex(body.canonical) else { throw TransferError("移行ファイルの内容が壊れています") }
+        guard let checksum = root["sha256"]?.stringValue, checksum == SHA256.hex(body.canonical) else {
+            throw TransferError("移行ファイルの内容が壊れています")
+        }
         for (name, rows) in tables {
             guard let a = rows.arrayValue, a.allSatisfy({ $0.objectValue != nil }) else { throw TransferError("\(name) の形式が不正です") }
         }
@@ -66,7 +79,7 @@ public enum DeviceTransfer {
             }
         }
         if (tables["settings"]?.arrayValue?.count ?? 0) > 1 { throw TransferError("設定が重複しています") }
-        return File(body: body, sha256: root["sha256"]!.stringValue!)
+        return File(body: body, sha256: checksum)
     }
 
     /// Web 版の Zod と同じ考え方の最小限の検証（壊れた値で画面が落ちないように）
@@ -92,14 +105,17 @@ public enum DeviceTransfer {
     @discardableResult
     public static func importAddOnly(_ file: File, into store: RecordStore, now: EpochMs, newId: () -> String = { UUID().uuidString.lowercased() }) throws -> Int {
         let receipt = "device-import:\(file.sha256)"
-        if store.logs().contains(where: { $0["id"]?.stringValue == receipt }) { return 0 }
         var added = 0
         try store.transaction {
+            var logIDs = Set(store.logs().compactMap { $0["id"]?.stringValue })
+            guard !logIDs.contains(receipt) else { return }
             let initialArea = [EntityName.task, .event, .subtask, .subject, .employer].allSatisfy { store.all($0).isEmpty }
             let defaults = Dictionary(uniqueKeysWithValues: MTCalendar.defaults(now: 0).map { ($0.id, $0.json) })
             for e in EntityName.allCases {
                 for rec in file.rows(e.table) {
-                    let id = rec["id"]!.stringValue!
+                    guard let id = rec["id"]?.stringValue, !id.isEmpty else {
+                        throw TransferError("\(e.rawValue) の内容・IDが不正です")
+                    }
                     if let existing = store.get(e, id: id) {
                         if existing.canonical == rec.canonical { continue }
                         // 最初からあるカレンダー（両方の端末にある）は、未変更なら取り込み元で置き換える。変更済みなら中止
@@ -112,7 +128,7 @@ public enum DeviceTransfer {
                 }
             }
             for raw in file.rows("operationLog") {
-                guard let id = raw["id"]?.stringValue, !store.logs().contains(where: { $0["id"]?.stringValue == id }) else { continue }
+                guard let id = raw["id"]?.stringValue, !id.isEmpty, id != receipt, logIDs.insert(id).inserted else { continue }
                 var o = raw.objectValue ?? [:]
                 o["seq"] = nil
                 store.appendLog(.object(o))

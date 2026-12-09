@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import MyTimeCore
 
 // MARK: - 勤務先の一覧
@@ -293,13 +294,16 @@ struct WeekdayChips: View {
 
 @MainActor
 enum PayrollMath {
-    struct Payment {
+    struct Payment: Identifiable {
         var employer: MTEmployer; var period: PayPeriod; var amount: Int; var confirmed: Int?; var lines: [ShiftLine]
         var key: String { "\(employer.id)@\(period.closing)" }
+        var id: String { key }
     }
 
     static func lines(model: AppModel, from: EpochMs, to: EpochMs) -> [ShiftLine] {
-        Payroll.lines(occurrences: expandAll(model.events, from: from, to: to, time: model.time).filter { !$0.event.allDay && !$0.isStruck }, employers: model.employers, time: model.time)
+        let occurrences = expandAll(model.analysisEvents, from: from, to: to, time: model.time)
+            .filter { $0.event.calendarId == MTCalendar.selfId && $0.start >= from && $0.start < to }
+        return Payroll.lines(occurrences: occurrences, employers: model.employers, time: model.time)
     }
 
     static func payment(model: AppModel, employer e: MTEmployer, period per: PayPeriod) -> Payment {
@@ -328,170 +332,286 @@ enum PayrollMath {
 
 struct PayrollView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @State private var editing: PayrollMath.Payment?
-    @State private var amountText = ""
+    @State private var document: TransferDocument?
+    @State private var exporting = false
+    @State private var monthOffset = 0
+    @State private var employerID: String?
+    @State private var exportOpen = false
+    @State private var pendingExport: PayrollExport?
 
     var body: some View {
-        let t = model.time
+        let time = model.time
         let now = model.now
-        let d0 = t.startOfDay(now)
-        let weekStart = t.addDays(d0, -t.weekday(now))
-        let monthStart = t.ms(t.calendar.date(from: t.calendar.dateComponents([.year, .month], from: t.date(now)))!)
-        let today = Payroll.summary(PayrollMath.lines(model: model, from: d0, to: t.addDays(d0, 1)))
-        let week = Payroll.summary(PayrollMath.lines(model: model, from: weekStart, to: t.addDays(weekStart, 7)))
-        let monthLines = PayrollMath.lines(model: model, from: monthStart, to: t.addMonths(monthStart, 1))
+        let date = time.date(now)
+        let currentMonth = time.calendar.dateInterval(of: .month, for: date).map { time.ms($0.start) } ?? time.startOfDay(now)
+        let monthStart = time.addMonths(currentMonth, monthOffset)
+        let monthEnd = time.addMonths(monthStart, 1)
+        let employers = model.employers.filter { employerID == nil || $0.id == employerID }
+        let employerIDs = Set(employers.map(\.id))
+        let monthLines = PayrollMath.lines(model: model, from: monthStart, to: monthEnd).filter { employerIDs.contains($0.employerId) }
         let month = Payroll.summary(monthLines)
-        let next = PayrollMath.upcomingPayments(model: model)
+        let payments = monthOffset == 0
+            ? PayrollMath.upcomingPayments(model: model).filter { employerIDs.contains($0.employer.id) }
+            : employers.map { employer in
+                let period = PaySchedule.period(containing: monthStart, profile: employer.pay, time: time)
+                return PayrollMath.payment(model: model, employer: employer, period: period)
+            }
         List {
             Section {
-                HStack(spacing: 10) {
-                    tile("今日", today)
-                    tile("今週", week)
-                    tile("今月", month)
+                if model.employers.count > 1 {
+                    Picker("勤務先", selection: $employerID) {
+                        Text("すべての勤務先").tag(String?.none)
+                        ForEach(model.employers) { employer in Text(employer.name).tag(Optional(employer.id)) }
+                    }
                 }
-                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            } footer: { Text("予定の勤務時間から計算した見込み（交通費を含む）。給与明細を受け取ったら、下の支給の行を押して金額を入れると「確定」になります。") }
-
-            Section("これからの支給") {
-                if next.isEmpty {
+                HStack {
+                    Button("前の月", systemImage: "chevron.left") { monthOffset -= 1 }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    Spacer()
+                    Text(time.date(monthStart).formatted(.dateTime.year().month(.wide))).font(.headline)
+                    Spacer()
+                    Button("次の月", systemImage: "chevron.right") { monthOffset += 1 }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+                if monthOffset != 0 {
+                    Button("今月に戻る", systemImage: "calendar") { monthOffset = 0 }
+                }
+            }
+            Section("勤務日ベースの見込み") {
+                LabeledContent("給与・交通費", value: yen(month.total))
+                LabeledContent("勤務の回数", value: "\(month.shifts)回")
+                LabeledContent("勤務時間", value: formatDuration(EpochMs(month.workMinutes) * MINUTE))
+                if monthOffset == 0 {
+                    let d0 = time.startOfDay(now)
+                    let weekStart = time.addDays(d0, -time.weekday(d0))
+                    let today = Payroll.summary(PayrollMath.lines(model: model, from: d0, to: time.addDays(d0, 1))
+                        .filter { employerIDs.contains($0.employerId) })
+                    let week = Payroll.summary(PayrollMath.lines(model: model, from: weekStart, to: time.addDays(weekStart, 7))
+                        .filter { employerIDs.contains($0.employerId) })
+                    LabeledContent("今日", value: yen(today.total))
+                    LabeledContent("今週", value: yen(week.total))
+                }
+            }
+            Section(monthOffset == 0 ? "これからの支給" : "選んだ月の締めと支給") {
+                if payments.isEmpty {
                     ContentUnavailableView {
                         Label("勤務先がありません", systemImage: "briefcase")
-                    } description: { Text("勤務先と時給を登録すると、ここに支給の見込みが出ます。") } actions: {
-                        NavigationLink("勤務先を登録") { EmployersView() }.buttonStyle(.borderedProminent)
+                    } actions: {
+                        NavigationLink("勤務先を登録") { EmployersView() }
+                            .buttonStyle(.borderedProminent)
                     }
                 }
-                ForEach(next, id: \.key) { p in
-                    Button { editing = p; amountText = p.confirmed.map(String.init) ?? "" } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: p.employer.pay.symbol).foregroundStyle(Color(hex: p.employer.pay.color)).frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(p.employer.name).foregroundStyle(.primary)
-                                Text("\(t.dayLabel(p.period.payday))支給・\(t.dayLabel(p.period.from))〜\(t.dayLabel(p.period.closing))締め・\(p.lines.count)回")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 1) {
-                                if let c = p.confirmed {
-                                    Text(yen(c)).font(.headline).monospacedDigit().foregroundStyle(.green)
-                                    Text("確定（見込み \(yen(p.amount))）").font(.caption2).foregroundStyle(.secondary)
-                                } else {
-                                    Text(yen(p.amount)).font(.headline).monospacedDigit().foregroundStyle(.primary)
-                                    Text("見込み").font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                ForEach(payments.sorted { ($0.period.payday, $0.employer.name) < ($1.period.payday, $1.employer.name) }, id: \.key) { payment in
+                    Button {
+                        editing = payment
+                    } label: {
+                        paymentRow(payment)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityHint("給与明細の金額を入力して確定します")
                 }
             }
 
-            Section("今月の勤務先ごと") {
-                ForEach(model.employers, id: \.id) { e in
-                    let ls = monthLines.filter { $0.employerId == e.id }
-                    let s = Payroll.summary(ls)
-                    let all = max(1, Payroll.summary(monthLines).total)
-                    VStack(alignment: .leading, spacing: 6) {
+            if employers.count > 1 {
+                Section("勤務先ごとの合計") {
+                    ForEach(employers) { employer in
+                        let summary = Payroll.summary(monthLines.filter { $0.employerId == employer.id })
                         LabeledContent {
-                            Text(yen(s.total)).monospacedDigit()
+                            Text(yen(summary.total)).monospacedDigit()
                         } label: {
-                            Label("\(e.name)（\(s.shifts)回・\(s.workMinutes / 60)時間\(s.workMinutes % 60)分）", systemImage: e.pay.symbol)
-                                .foregroundStyle(Color(hex: e.pay.color), .primary)
+                            Label("\(employer.name)（\(summary.shifts)回）", systemImage: employer.pay.symbol)
                         }
-                        // 今月の合計に占める割合
-                        GeometryReader { g in
-                            Capsule().fill(Color(.tertiarySystemFill))
-                                .overlay(alignment: .leading) {
-                                    Capsule().fill(Color(hex: e.pay.color).gradient).frame(width: g.size.width * CGFloat(s.total) / CGFloat(all))
-                                }
-                        }
-                        .frame(height: 6)
                     }
+                }
+            }
+            Section("選んだ月の勤務") {
+                if monthLines.isEmpty {
+                    Text("この月の勤務はありません。").foregroundStyle(.secondary)
+                }
+                ForEach(monthLines) { line in
+                    Button { router.open(.event(line.id)) } label: {
+                        shiftRow(line)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
             Section {
-                ForEach(monthLines.sorted { $0.start < $1.start }) { l in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("\(t.dayLabel(l.start)) \(t.hm(l.start))〜\(t.hm(l.end))").font(.subheadline.weight(.semibold)).monospacedDigit()
-                            Spacer()
-                            Text(yen(l.best.total)).font(.subheadline).monospacedDigit()
-                        }
-                        HStack(spacing: 6) {
-                            Text(model.employer(l.employerId)?.name ?? l.title)
-                            Text("予定 \(l.planned.workMinutes)分")
-                            if l.best.breakMinutes > 0 { Text("休憩 \(l.best.breakMinutes)分") }
-                            if l.best.belowLegalBreak { Label("休憩が法定未満", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                        }
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            } header: { Text("今月の勤務") }
-
-            Section {
-                // 書き出す前に、対象の期間と件数を見せる
-                let t = model.time
-                let from = t.addMonths(t.startOfDay(model.now), -3), to = t.addMonths(t.startOfDay(model.now), 2)
-                let n = PayrollMath.lines(model: model, from: from, to: to).count
-                LabeledContent("対象", value: "\(t.dayLabel(from))〜\(t.dayLabel(to))・勤務 \(n)件・確定 \(model.confirmedPays.count)件")
-                ShareLink(item: exportText(), preview: SharePreview("給与データ（JSON）")) {
-                    Label("給与データを書き出す", systemImage: "square.and.arrow.up")
-                }
-            } footer: { Text("MyMoney などで使えるように、勤務・見込み・確定額を JSON で書き出します（見込みと確定は分けて入ります）。自動では送りません。") }
+                Button("給与データを書き出す", systemImage: "square.and.arrow.up") { exportOpen = true }
+                    .disabled(employers.isEmpty)
+            }
         }
         .navigationTitle("給与の見込み")
-        .alert("給与明細の金額", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            TextField("円", text: $amountText).keyboardType(.numberPad)
-            Button("確定") {
-                guard let p = editing, let v = Int(amountText) else { return }
-                model.confirmPay(ConfirmedPay(employerId: p.employer.id, closing: p.period.closing, amount: v, confirmedAt: model.now))
+        .sheet(item: $editing) { payment in
+            ConfirmPaySheet(payment: payment, amountText: payment.confirmed.map(String.init) ?? "")
+        }
+        .sheet(isPresented: $exportOpen, onDismiss: writePendingExport) {
+            PayrollExportSheet(employerID: employerID, initialMonth: model.time.date(monthStart)) { pendingExport = $0 }
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "my-time-payroll") { result in
+            if case .failure(let error) = result { model.errorMessage = error.localizedDescription }
+            document = nil
+        }
+    }
+
+    private func writePendingExport() {
+        guard let pendingExport else { return }
+        self.pendingExport = nil
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            document = TransferDocument(text: String(decoding: try encoder.encode(pendingExport), as: UTF8.self))
+            exporting = true
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func paymentRow(_ payment: PayrollMath.Payment) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            LabeledContent {
+                Text(yen(payment.confirmed ?? payment.amount)).monospacedDigit().font(.headline)
+            } label: {
+                Label(payment.employer.name, systemImage: payment.employer.pay.symbol)
+                    .foregroundStyle(Color(hex: payment.employer.pay.color), .primary)
             }
-            if editing?.confirmed != nil {
-                Button("確定を取り消す", role: .destructive) {
-                    if let p = editing { model.confirmPay(nil, removing: "\(p.employer.id)@\(p.period.closing)") }
+            Text("\(model.time.dayLabel(payment.period.payday))支給・\(model.time.dayLabel(payment.period.from))〜\(model.time.dayLabel(payment.period.closing))締め")
+                .font(.caption).foregroundStyle(.secondary)
+            if let confirmed = payment.confirmed {
+                Text("確定 · 見込み \(yen(payment.amount)) · 差額 \(yen(confirmed - payment.amount))").font(.caption)
+            } else {
+                Text("見込み · 勤務\(payment.lines.count)回").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func shiftRow(_ line: ShiftLine) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent {
+                Text(yen(line.best.total)).monospacedDigit()
+            } label: {
+                Text(model.employer(line.employerId)?.name ?? line.title).font(.subheadline.weight(.semibold))
+            }
+            let time = model.time
+            let end = time.isSameDay(line.start, line.end) ? time.hm(line.end) : time.dayLabel(line.end) + " " + time.hm(line.end)
+            Text("\(time.dayLabel(line.start)) \(time.hm(line.start))〜\(end)")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("実働の見込み \(formatDuration(EpochMs(line.best.workMinutes) * MINUTE))・休憩 \(line.best.breakMinutes)分")
+                .font(.caption).foregroundStyle(.secondary)
+            if line.best.belowLegalBreak {
+                Label("休憩時間を確認", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
+private struct ConfirmPaySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let payment: PayrollMath.Payment
+    @State var amountText: String
+    @State private var confirmRemoval = false
+
+    private var amount: Int? { parsePayrollAmount(amountText) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(payment.employer.name) {
+                    LabeledContent("締め日", value: model.time.dayLabel(payment.period.closing))
+                    LabeledContent("支給日", value: model.time.dayLabel(payment.period.payday))
+                    LabeledContent("見込み", value: yen(payment.amount))
+                }
+                Section("実際の支給額") {
+                    TextField("円", text: $amountText).keyboardType(.numberPad)
+                    if let amount {
+                        LabeledContent("見込みとの差額", value: yen(amount - payment.amount))
+                    } else if !amountText.isEmpty {
+                        Text("円単位の金額を入力してください。").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                if payment.confirmed != nil {
+                    Button("確定を取り消す", role: .destructive) { confirmRemoval = true }
                 }
             }
-            Button("キャンセル", role: .cancel) {}
-        } message: { Text("明細で受け取った額を入れると「確定」になります。見込みはそのまま残ります。") }
-    }
-
-    private func tile(_ title: String, _ s: PayrollSummary) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(yen(s.total)).font(.headline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
-                .animation(Motion.value, value: s.total)
-            Text("\(s.shifts)回").font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func exportText() -> String {
-        let t = model.time
-        let from = t.addMonths(t.startOfDay(model.now), -3), to = t.addMonths(t.startOfDay(model.now), 2)
-        let ls = PayrollMath.lines(model: model, from: from, to: to)
-        var periods: [PayrollExport.Period] = []
-        for e in model.employers {
-            var seen = Set<EpochMs>()
-            for l in ls where l.employerId == e.id {
-                let per = PaySchedule.period(containing: l.start, profile: e.pay, time: t)
-                guard seen.insert(per.closing).inserted else { continue }
-                let inPer = ls.filter { $0.employerId == e.id && $0.start >= per.from && $0.start < per.to }
-                periods.append(.init(employerId: e.id, closing: per.closing, payday: per.payday, predicted: Payroll.periodTotal(inPer, profile: e.pay),
-                                     confirmedAmount: model.confirmedPays.first { $0.employerId == e.id && $0.closing == per.closing }?.amount))
+            .navigationTitle("給与明細を記録")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("確定") {
+                        guard let amount else { return }
+                        if model.confirmPay(ConfirmedPay(employerId: payment.employer.id, closing: payment.period.closing,
+                                                         amount: amount, confirmedAt: model.now)) {
+                            dismiss()
+                        }
+                    }.disabled(amount == nil)
+                }
+            }
+            .confirmationDialog("確定額を取り消しますか？", isPresented: $confirmRemoval) {
+                Button("確定を取り消す", role: .destructive) {
+                    if model.confirmPay(nil, removing: payment.key) { dismiss() }
+                }
             }
         }
-        let x = PayrollExport(exportedAt: model.now, employers: model.employers.map { .init(id: $0.id, name: $0.name) },
-                              shifts: ls.map { .init(id: $0.id, employerId: $0.employerId, start: $0.start, end: $0.end, workMinutes: $0.best.workMinutes, pay: $0.best.pay, transport: $0.best.transport) },
-                              periods: periods)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return (try? String(data: enc.encode(x), encoding: .utf8)) ?? "{}"
     }
+}
+
+private struct PayrollExportSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State var employerID: String?
+    let initialMonth: Date
+    let save: (PayrollExport) -> Void
+    @State private var months = 1
+    @State private var includeConfirmed = true
+    @State private var includeShifts = true
+
+    var body: some View {
+        let time = model.time
+        let start = time.ms(initialMonth)
+        let end = time.addMonths(start, months)
+        let employees = model.employers.filter { employerID == nil || $0.id == employerID }
+        let lines = PayrollMath.lines(model: model, from: time.addMonths(start, -1), to: time.addMonths(end, 1))
+        let payload = PayrollExport.selected(employers: employees, lines: lines, confirmed: includeConfirmed ? model.confirmedPays : [],
+                                             from: start, to: end, now: model.now, includeShifts: includeShifts, time: time)
+        NavigationStack {
+            Form {
+                Section("範囲") {
+                    LabeledContent("開始月", value: initialMonth.formatted(.dateTime.year().month(.wide)))
+                    Picker("書き出す月数", selection: $months) {
+                        Text("1か月").tag(1)
+                        Text("3か月").tag(3)
+                        Text("6か月").tag(6)
+                    }
+                    Picker("勤務先", selection: $employerID) {
+                        Text("すべての勤務先").tag(String?.none)
+                        ForEach(model.employers) { employer in Text(employer.name).tag(Optional(employer.id)) }
+                    }
+                    Toggle("勤務の明細を含める", isOn: $includeShifts)
+                    Toggle("確定額を含める", isOn: $includeConfirmed)
+                }
+                Section("書き出す件数") {
+                    LabeledContent("勤務の明細", value: "\(payload.shifts.count)件")
+                    LabeledContent("給与の締め期間", value: "\(payload.periods.count)件")
+                    LabeledContent("うち確定額あり", value: "\(payload.periods.filter { $0.confirmedAmount != nil }.count)件")
+                }
+            }
+            .navigationTitle("給与データを書き出す")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("ファイルに保存") {
+                        save(payload)
+                        dismiss()
+                    }.disabled(payload.periods.isEmpty && payload.shifts.isEmpty)
+                }
+            }
+        }
+    }
+
 }
 
 // MARK: - 予定の詳細：勤務（給与の内訳）

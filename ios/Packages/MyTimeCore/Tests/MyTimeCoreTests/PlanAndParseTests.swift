@@ -9,7 +9,7 @@ final class PlanAndParseTests: XCTestCase {
     var NOW: EpochMs { at(10) }
 
     func ev(_ title: String, _ s: EpochMs, _ e: EpochMs, id: String? = nil, extra: JSONValue? = nil) -> EventOccurrence {
-        var x = MTEvent.make(title: title, calendarId: "c", start: s, end: e, now: NOW, id: id ?? UUID().uuidString)
+        var x = MTEvent.make(title: title, calendarId: MTCalendar.selfId, start: s, end: e, now: NOW, id: id ?? UUID().uuidString)
         x.extra = extra
         return EventOccurrence(id: x.id, masterId: x.id, originalStart: nil, event: x, start: s, end: e, title: title)
     }

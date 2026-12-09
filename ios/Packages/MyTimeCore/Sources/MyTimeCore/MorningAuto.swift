@@ -65,19 +65,18 @@ public enum MorningAuto {
         var anchors = events.filter {
             !$0.event.allDay && !$0.isStruck && !$0.event.isArchived && $0.event.calendarId != MTCalendar.mioId &&
             $0.event.specType != .morning && $0.event.extra?["excludeMorning"]?.boolValue != true &&
-            $0.start >= day && $0.start < end
+            $0.start >= day && $0.start < end && $0.end > $0.start
         }.map {
             MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
                           travelMinutes: travel($0.event.travelMinutes, place: $0.event.placeName))
         }
-        anchors += tasks.filter {
-            $0.kind == .do && !$0.isDone && !$0.isArchived && $0.specType != .morning && !$0.isAutoMorning &&
-            $0.calendarId != MTCalendar.mioId && $0.extra?["allDay"]?.boolValue != true &&
-            $0.extra?["cancelled"]?.boolValue != true && $0.extra?["excludeMorning"]?.boolValue != true &&
-            ($0.plannedStart.map { $0 >= day && $0 < end } ?? false)
-        }.map {
-            MorningAnchor(id: "task:\($0.id)", kind: .task, title: $0.title, start: $0.plannedStart!,
-                          travelMinutes: travel($0.travelMinutes, place: $0.extra?["place"]?["name"]?.stringValue ?? $0.location))
+        anchors += tasks.compactMap { task in
+            guard task.kind == .do, !task.isDone, !task.isArchived, !task.isCancelled,
+                  task.specType != .morning, !task.isAutoMorning, task.calendarId != MTCalendar.mioId,
+                  task.extra?["allDay"]?.boolValue != true, task.extra?["excludeMorning"]?.boolValue != true,
+                  let start = task.plannedStart, start >= day, start < end else { return nil }
+            return MorningAnchor(id: "task:\(task.id)", kind: .task, title: task.title, start: start,
+                                 travelMinutes: travel(task.travelMinutes, place: task.extra?["place"]?["name"]?.stringValue ?? task.location))
         }
         return anchors.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
@@ -105,13 +104,14 @@ public enum MorningAuto {
         guard start >= time.at(day: day, hour: earliestHour), time.isSameDay(start, day) else {
             return MorningPlanningResult(plan: nil, issue: .tooEarly)
         }
-        func overlaps(_ a: EpochMs, _ b: EpochMs) -> Bool { a < anchor.start && b > start }
+        func overlaps(_ a: EpochMs, _ b: EpochMs) -> Bool { b > a && a < anchor.start && b > start }
         let eventConflict = events.contains {
             "event:\($0.id)" != anchor.id && !$0.event.allDay && !$0.isStruck && !$0.event.isArchived &&
             $0.event.calendarId != MTCalendar.mioId && overlaps($0.start, $0.end)
         }
         let taskConflict = tasks.contains {
-            guard "task:\($0.id)" != anchor.id, $0.specType != .morning, !$0.isDone, !$0.isArchived, !$0.isCancelled,
+            guard "task:\($0.id)" != anchor.id, $0.kind == .do, $0.extra?["allDay"]?.boolValue != true,
+                  $0.specType != .morning, !$0.isDone, !$0.isArchived, !$0.isCancelled,
                   $0.calendarId != MTCalendar.mioId, let s = $0.plannedStart, let e = $0.plannedEnd else { return false }
             return overlaps(s, e)
         }
@@ -138,7 +138,7 @@ public enum MorningAuto {
 }
 
 public extension MTTask {
-    var isAutoMorning: Bool { extra?["autoMorning"] != nil }
+    var isAutoMorning: Bool { extra?["autoMorning"].map { !$0.isNull } ?? false }
 }
 
 public extension Repository {
@@ -245,6 +245,36 @@ public struct WakeAlarm: Equatable, Hashable, Sendable {
     public var stableKey: String { "\(anchorID)#\(day)#\(first ? "first" : "wake")" }
     public init(key: String, at: EpochMs, label: String, day: EpochMs, first: Bool, anchorID: String = "", autoAt: EpochMs? = nil) {
         self.key = key; self.at = at; self.label = label; self.day = day; self.first = first; self.anchorID = anchorID; self.autoAt = autoAt ?? at
+    }
+}
+
+public struct WakeAlarmOverride: Codable, Equatable, Sendable {
+    public enum Mode: String, Codable, Sendable { case time, off }
+    public var mode: Mode
+    public var at: EpochMs?
+    public var autoAtWhenSet: EpochMs?
+    public var day: EpochMs
+
+    public init(mode: Mode, at: EpochMs?, autoAtWhenSet: EpochMs?, day: EpochMs) {
+        self.mode = mode
+        self.at = at
+        self.autoAtWhenSet = autoAtWhenSet
+        self.day = day
+    }
+
+    public static func apply(_ overrides: [String: Self], to alarms: [WakeAlarm], now: EpochMs,
+                             time: DomainTime = .current) -> [WakeAlarm] {
+        alarms.compactMap { alarm -> WakeAlarm? in
+            guard let value = overrides[alarm.stableKey], value.day == alarm.day else {
+                return alarm.at > now ? alarm : nil
+            }
+            guard value.mode == .time, let at = value.at, at > now, time.isSameDay(at, alarm.day) else { return nil }
+            var adjusted = alarm
+            adjusted.at = at
+            adjusted.adjusted = true
+            adjusted.key = (alarm.first ? "wake1m@" : "wake2m@") + "\(at)"
+            return adjusted
+        }.sorted { ($0.at, $0.stableKey) < ($1.at, $1.stableKey) }
     }
 }
 

@@ -13,6 +13,7 @@ enum LifeKey: String {
     case live = "iosLiveActivity"
     case specSettings = "iosSpecSettings"
     case confirmedPay = "iosConfirmedPay"
+    case notificationPolicy = "iosNotificationPolicy"
     case autoDelete = "iosAutoDelete"
     case everydayBring = "iosEverydayBring"
 }
@@ -166,14 +167,27 @@ extension AppModel {
     var autoDeletePrefs: AutoDeletePrefs { lifeValue(.autoDelete, as: AutoDeletePrefs.self) ?? AutoDeletePrefs() }
     func saveAutoDeletePrefs(_ p: AutoDeletePrefs) { setLifeValue(.autoDelete, p) }
 
+    var notificationPolicy: NotificationPolicy {
+        if let saved = lifeValue(.notificationPolicy, as: NotificationPolicy.self) { return saved }
+        var defaults = NotificationPolicy()
+        defaults.taskMinutes = notifyMinutesBefore
+        return defaults
+    }
+
+    @discardableResult
+    func saveNotificationPolicy(_ policy: NotificationPolicy) -> Bool {
+        setLifeValue(.notificationPolicy, policy)
+    }
+
     // MARK: 確定した給与
 
     var confirmedPays: [ConfirmedPay] { lifeValue(.confirmedPay, as: [ConfirmedPay].self) ?? [] }
-    func confirmPay(_ p: ConfirmedPay?, removing id: String? = nil) {
+    @discardableResult
+    func confirmPay(_ p: ConfirmedPay?, removing id: String? = nil) -> Bool {
         var all = confirmedPays
         all.removeAll { $0.id == (id ?? p?.id) }
         if let p { all.append(p) }
-        setLifeValue(.confirmedPay, all)
+        return setLifeValue(.confirmedPay, all, message: p == nil ? "確定額を取り消しました" : "確定額を記録しました")
     }
 }
 
