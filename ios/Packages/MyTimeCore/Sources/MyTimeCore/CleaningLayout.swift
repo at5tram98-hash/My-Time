@@ -184,9 +184,10 @@ extension CleaningBook {
         guard let saved = part.finish(at: max(session.startedAt, now)) else { return nil }
         areas = part.areas; history = part.history
         session.areaIds.removeAll { $0 == areaID }
-        session.results = session.results.filter { !ids.contains($0.key) }
-        session.names = session.names.filter { !ids.contains($0.key) }
         session.selectedItemIDs?.subtract(ids)
+        let remaining = Set(session.statuses(in: areas).map(\.item.id))
+        session.results = session.results.filter { remaining.contains($0.key) }
+        session.names = session.names.filter { remaining.contains($0.key) }
         active = session.areaIds.isEmpty ? nil : session
         return saved
     }
