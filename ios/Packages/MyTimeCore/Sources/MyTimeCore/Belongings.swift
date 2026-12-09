@@ -37,6 +37,7 @@ public struct BelongingsCheckSession: Codable, Hashable, Sendable {
     public var context: BelongingsCheckContext
     public var checkedIDs: Set<String>
     public var names: [String: String]
+    public var checkedAt: [String: EpochMs]?
     public var updatedAt: EpochMs
     public var completedAt: EpochMs?
     public init(context: BelongingsCheckContext, checkedIDs: Set<String> = [], names: [String: String] = [:], updatedAt: EpochMs, completedAt: EpochMs? = nil) {
@@ -78,6 +79,15 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         var seen = Set<String>()
         return sources.flatMap { links[$0] ?? [] }.filter { seen.insert($0).inserted }
     }
+    public func recentChecks(matching rawQuery: String = "", completedOnly: Bool = false) -> [BelongingsCheckSession] {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return checks.values.filter { check in
+            (!completedOnly || check.completedAt != nil) &&
+                (query.isEmpty || check.context.title.localizedStandardContains(query) ||
+                 check.checkedIDs.contains { check.names[$0]?.localizedStandardContains(query) == true })
+        }.sorted { ($0.updatedAt, $0.context.id) > ($1.updatedAt, $1.context.id) }
+    }
+
     /// Draft-created items are installed only when the owning editor saves.
     public mutating func setSelection(_ selection: [BelongingItem], for source: String) throws {
         var seen = Set<String>(); var ids: [String] = []
@@ -99,19 +109,29 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
     }
     public mutating func setChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext, at: EpochMs) {
         var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
+        let itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var checkedAt = check.checkedAt ?? [:]
         var changed = false
         for id in ids {
-            guard let item = item(id) else { continue }
             guard check.checkedIDs.contains(id) != on else { continue }
-            if on { check.checkedIDs.insert(id) } else { check.checkedIDs.remove(id) }
-            check.names[id] = item.name
+            if on {
+                guard let item = itemsByID[id] else { continue }
+                check.checkedIDs.insert(id)
+                check.names[id] = item.name
+                checkedAt[id] = at
+            } else {
+                check.checkedIDs.remove(id)
+                checkedAt.removeValue(forKey: id)
+            }
             changed = true
         }
         guard changed else { return }
+        check.checkedAt = checkedAt
         check.updatedAt = at; check.completedAt = nil
         checks[context.id] = check
     }
     public mutating func complete(context: BelongingsCheckContext, requiredIDs: [String], at: EpochMs) throws {
+        guard !requiredIDs.isEmpty else { throw RepositoryError("確認する持ち物がありません") }
         var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
         guard Set(requiredIDs).isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
         if check.completedAt == nil { check.completedAt = at; check.updatedAt = at }
@@ -485,9 +505,12 @@ extension Repository {
         book.activeDayContexts[dayKey] = context
         try store.transaction { try putBelongings(book) }
     }
-    public func setBelongingsChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext) throws {
+    public func setBelongingsChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext, expectedUpdatedAt: EpochMs? = nil) throws {
         let at = clock()
         var book = try belongingsSnapshot()
+        if let expectedUpdatedAt, book.checks[context.id]?.updatedAt != expectedUpdatedAt {
+            throw RepositoryError("その後に確認内容が変わりました。持ち物を開き直して確認してください")
+        }
         let wasComplete = book.checks[context.id]?.completedAt != nil
         book.setChecked(ids, on: on, context: context, at: at)
         try store.transaction {

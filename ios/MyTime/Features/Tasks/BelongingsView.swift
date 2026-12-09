@@ -67,9 +67,15 @@ struct BelongingsView: View {
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedContext: BelongingsCheckContext?
-    @State private var onlyLeft = false
+    @State private var filter: Filter = .all
     @State private var query = ""
     @State private var searchVisible = false
+    @FocusState private var searchFocused: Bool
+    @State private var dateDraft = Date()
+    @State private var pickingDate = false
+    @State private var lastChange: CheckChange?
+    @State private var resuming = true
+    @State private var confirmBatch = false
     @State private var confirmReset = false
     @State private var historyShown = false
     @State private var catalog = false
@@ -82,15 +88,42 @@ struct BelongingsView: View {
     @Namespace private var whichNS
     /// 出どころ（いつもの・予定の名前）ごとにまとめる
     @AppStorage("belongings.groupBySource") private var groupBySource = true
+    @AppStorage("belongings.groupByCategory") private var groupByCategory = false
     /// 確認した物を下へ
     @AppStorage("belongings.checkedLast") private var checkedLast = true
     /// 出どころを名前の下に出す
     @AppStorage("belongings.showSources") private var showSources = true
 
-    private var context: BelongingsCheckContext { selectedContext ?? checkContext ?? model.belongingsContext(for: model.now) }
+    private enum Filter: String, CaseIterable {
+        case all = "すべて", remaining = "未確認", checked = "確認済み"
+
+        func includes(_ item: BelongingDisplayItem) -> Bool {
+            self == .all || (self == .checked) == item.done
+        }
+    }
+
+    private struct CheckChange {
+        let id: String
+        let name: String
+        let wasChecked: Bool
+        let updatedAt: EpochMs
+        let context: BelongingsCheckContext
+    }
+
+    private var dateForCheck: EpochMs {
+        if which == "tomorrow" { return model.time.addDays(model.now, 1) }
+        if which == "date", let selectedContext { return selectedContext.at }
+        return model.now
+    }
+
+    private var context: BelongingsCheckContext {
+        if let checkContext { return checkContext }
+        if which == "now", let selectedContext, model.time.isSameDay(selectedContext.at, model.now) { return selectedContext }
+        return model.belongingsContext(for: dateForCheck, resuming: resuming)
+    }
     private var items: [BelongingDisplayItem] { model.belongingsItems(for: context) }
     private var checkedCount: Int { items.filter(\.done).count }
-    private var completed: Bool { checkedCount == items.count && model.belongingsBook.checks[context.id]?.completedAt != nil }
+    private var completed: Bool { !items.isEmpty && checkedCount == items.count && model.belongingsBook.checks[context.id]?.completedAt != nil }
 
     var body: some View {
         if beta {
@@ -107,9 +140,9 @@ struct BelongingsView: View {
         let left = items.count - checkedCount
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = items.filter {
-            (!onlyLeft || !$0.done) && (search.isEmpty || $0.name.localizedStandardContains(search)
-                || $0.sources.contains { $0.localizedStandardContains(search) })
+            filter.includes($0) && $0.matches(search)
         }
+        let visibleUnchecked = shown.filter { !$0.done }.map(\.id)
         return List {
             Section {
                 hero(left: left)
@@ -119,10 +152,15 @@ struct BelongingsView: View {
                 if checkContext == nil { whichPicker.textCase(nil).padding(.horizontal, -16) }
             }
 
+            if checkContext == nil && which != "now" && !model.belongingsContext(for: dateForCheck).id.hasPrefix("day:") {
+                Section { Toggle("前回の出発を開く", isOn: $resuming) }
+            }
+
             if searchVisible {
                 Section {
                     HStack {
-                        TextField("名前・予定で検索", text: $query)
+                        TextField("名前・分類・予定で検索", text: $query)
+                            .focused($searchFocused)
                         if !query.isEmpty {
                             Button("消去", systemImage: "xmark.circle.fill") { query = "" }
                                 .labelStyle(.iconOnly)
@@ -142,9 +180,16 @@ struct BelongingsView: View {
                     }
                 }
             } else {
+                Section {
+                    Picker("確認状況", selection: $filter) {
+                        ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("belongings.statusFilter")
+                }.listRowBackground(Color.clear)
                 if shown.isEmpty {
                     Section {
-                        Label(search.isEmpty ? "未確認の持ち物はありません" : "検索に一致する持ち物はありません",
+                        Label(search.isEmpty ? filter == .checked ? "確認済みの持ち物はありません" : "未確認の持ち物はありません" : "検索に一致する持ち物はありません",
                               systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass")
                             .foregroundStyle(.secondary)
                     }
@@ -157,7 +202,7 @@ struct BelongingsView: View {
                                 .transition(.push(from: .trailing).combined(with: .opacity))
                         }
                     } header: {
-                        if groupBySource {
+                        if groupBySource || groupByCategory {
                             HStack {
                                 Text(title)
                                 Spacer()
@@ -168,9 +213,15 @@ struct BelongingsView: View {
                     }
                 }
                 Section {
-                    if left > 0 && items.count > 1 {
+                    if left > 0 && visibleUnchecked.count < left && visibleUnchecked.count > 1 {
+                        Button("表示中の\(visibleUnchecked.count)点をまとめて確認", systemImage: "checkmark.circle") {
+                            confirmBatch = true
+                        }
+                        .accessibilityIdentifier("belongings.visibleBatch")
+                    } else if left > 0 && visibleUnchecked.count == left && items.count > 1 {
                         SlideToConfirm(title: "スライドして\(left)個まとめて確認", symbol: "bag.fill", tint: .brown, doneText: "そろいました") {
                             if model.checkAllBelongings(context) {
+                                lastChange = nil
                                 feedback += 1
                                 celebrate += 1
                             }
@@ -180,6 +231,7 @@ struct BelongingsView: View {
                         // なぞるのが難しいとき・縦のスクロールとぶつかるときのための、押すだけのボタン
                         Button("すべて確認（\(left)個）", systemImage: "checkmark.circle") {
                             if model.checkAllBelongings(context) {
+                                lastChange = nil
                                 feedback += 1
                                 celebrate += 1
                             }
@@ -199,10 +251,20 @@ struct BelongingsView: View {
                             if !completed, model.completeBelongings(context) { celebrate += 1 }
                         }
                     }
+                    if let lastChange, lastChange.context == context,
+                       model.belongingsBook.checks[context.id]?.updatedAt == lastChange.updatedAt {
+                        Button("「\(lastChange.name)」の確認を元に戻す", systemImage: "arrow.uturn.backward") {
+                            if model.checkBelongings([lastChange.id], on: lastChange.wasChecked, context: context,
+                                                     expectedUpdatedAt: lastChange.updatedAt, autoComplete: true) {
+                                self.lastChange = nil
+                                feedback += 1
+                            }
+                        }.accessibilityIdentifier("belongings.undo")
+                    }
                 }
             }
 
-            if checkContext == nil && model.belongingsBook.checks.values.contains(where: { $0.completedAt != nil }) {
+            if checkContext == nil && !model.belongingsBook.checks.isEmpty {
                 Section {
                     Button("確認の履歴", systemImage: "clock.arrow.circlepath") { historyShown = true }
                 }
@@ -227,12 +289,15 @@ struct BelongingsView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(searchVisible ? "検索を閉じる" : "持ち物を検索", systemImage: "magnifyingglass") {
                     searchVisible.toggle()
+                    searchFocused = searchVisible
                     if !searchVisible { query = "" }
                 }.labelStyle(.iconOnly)
-                Toggle(isOn: $onlyLeft.animation(Motion.pop)) {
-                    Label("まだの物だけ", systemImage: onlyLeft ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                if checkContext == nil {
+                    Button("日付を指定", systemImage: "calendar") {
+                        dateDraft = model.time.date(dateForCheck)
+                        pickingDate = true
+                    }.labelStyle(.iconOnly)
                 }
-                .toggleStyle(.button)
                 Button { customizing = true } label: { Image(systemName: "slider.horizontal.3") }
                     .accessibilityLabel("並びと出し方")
             }
@@ -240,6 +305,28 @@ struct BelongingsView: View {
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
         .sheet(isPresented: $everyday) { EverydayBringEditor().environment(model) }
         .sheet(isPresented: $customizing) { customizeSheet }
+        .sheet(isPresented: $pickingDate) {
+            NavigationStack {
+                DatePicker("確認する日", selection: $dateDraft, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .environment(\.timeZone, model.time.calendar.timeZone)
+                    .padding()
+                    .navigationTitle("確認する日")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { pickingDate = false } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("表示") {
+                                selectedContext = model.belongingsContext(for: model.time.ms(dateDraft), resuming: false)
+                                which = "date"
+                                resuming = true
+                                pickingDate = false
+                            }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $historyShown) {
             NavigationStack {
                 BelongingsHistoryView()
@@ -248,10 +335,24 @@ struct BelongingsView: View {
         }
         .confirmationDialog("この出発の確認をやり直しますか？", isPresented: $confirmReset) {
             Button("すべて未確認にする", role: .destructive) {
-                if model.checkBelongings(items.map(\.id), on: false, context: context) { feedback += 1 }
+                if model.checkBelongings(items.map(\.id), on: false, context: context) { lastChange = nil; feedback += 1 }
             }
         }
-        .onChange(of: context.id) { _, _ in query = "" }
+        .confirmationDialog("表示中の持ち物をまとめて確認しますか？", isPresented: $confirmBatch) {
+            Button("\(visibleUnchecked.count)点を確認") {
+                if model.checkBelongings(visibleUnchecked, on: true, context: context, autoComplete: true) {
+                    lastChange = nil
+                    feedback += 1
+                }
+            }
+        }
+        .onChange(of: context.id) { _, _ in
+            query = ""
+            filter = .all
+            lastChange = nil
+            confirmBatch = false
+            confirmReset = false
+        }
         .onAppear { _ = model.ensureBelongingsCatalog() }
         .sensoryFeedback(.selection, trigger: feedback)
         .sensoryFeedback(.success, trigger: celebrate)
@@ -264,15 +365,15 @@ struct BelongingsView: View {
     /// まとめ方・並び（確認した物は下へ）
     private func sections(_ list: [BelongingDisplayItem]) -> [(String, [BelongingDisplayItem])] {
         let ordered = checkedLast ? list.filter { !$0.done } + list.filter(\.done) : list
-        guard groupBySource else { return [("all", ordered)] }
+        guard groupBySource || groupByCategory else { return [("all", ordered)] }
         var keys: [String] = []
         var dict: [String: [BelongingDisplayItem]] = [:]
         for it in ordered {
-            let k = it.sources.first ?? "そのほか"
+            let k = groupByCategory ? it.category ?? "分類なし" : it.sources.first ?? "そのほか"
             if dict[k] == nil { keys.append(k) }
             dict[k, default: []].append(it)
         }
-        return keys.map { ($0, dict[$0]!) }
+        return keys.compactMap { key in dict[key].map { (key, $0) } }
     }
 
     /// いつの分か：今日・明日・いまから（ガラスの切り替え。選んだ印がすべって動く）
@@ -281,12 +382,17 @@ struct BelongingsView: View {
             ForEach([("today", "今日", "sun.max"), ("tomorrow", "明日", "sunrise"), ("now", "いまから", "figure.walk")], id: \.0) { key, title, symbol in
                 let on = which == key
                 Button {
-                    which = key
-                    switch key {
-                    case "tomorrow": selectedContext = model.belongingsContext(for: model.time.addDays(model.now, 1))
-                    case "now": selectedContext = .init(id: "outing:\(model.time.startOfDay(model.now)):\(model.hm(model.now))", at: model.now, title: "\(model.hm(model.now))からの出発")
-                    default: selectedContext = nil
+                    if key == "now" {
+                        guard !on || selectedContext.map({ !model.time.isSameDay($0.at, model.now) }) == true else { return }
+                        let outing = BelongingsCheckContext(id: "outing:\(UUID().uuidString)", at: model.now,
+                                                            title: "\(model.hm(model.now))からの出発")
+                        guard model.startBelongingsOuting(outing) else { return }
+                        selectedContext = outing
+                    } else {
+                        selectedContext = nil
                     }
+                    resuming = true
+                    which = key
                 } label: {
                     Label(title, systemImage: symbol)
                         .font(.subheadline.weight(on ? .semibold : .regular))
@@ -339,13 +445,16 @@ struct BelongingsView: View {
             .frame(width: 72, height: 72)
             .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.75), value: ratio)
             VStack(alignment: .leading, spacing: 3) {
-                Text(context.title).font(.title3.weight(.bold)).lineLimit(2)
+                Text(headline).font(.title3.weight(.bold)).lineLimit(2)
                     .contentTransition(.interpolate)
                 Text(done ? "すべてそろいました" : items.isEmpty ? "持ち物はありません" : "あと\(left)個")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(done ? Color.green : Color.secondary)
                     .contentTransition(.numericText())
-                if !model.time.isSameDay(context.at, model.now) || context.at > model.now {
+                if completed, let completedAt = model.belongingsBook.checks[context.id]?.completedAt {
+                    Label("\(model.hm(completedAt))に確認完了", systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if !context.id.hasPrefix("day:") && (!model.time.isSameDay(context.at, model.now) || context.at > model.now) {
                     Label(model.time.dayLabel(context.at) + " " + model.hm(context.at), systemImage: "clock")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -355,6 +464,13 @@ struct BelongingsView: View {
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+
+    private var headline: String {
+        guard context.id.hasPrefix("day:") else { return context.title }
+        if which == "tomorrow" { return "明日の持ち物" }
+        if which == "date" { return model.time.dayLabel(context.at) + "の持ち物" }
+        return context.title
     }
 
     private func tile(_ title: String, _ symbol: String, _ tint: Color, action: @escaping () -> Void) -> some View {
@@ -373,7 +489,14 @@ struct BelongingsView: View {
     private var customizeSheet: some View {
         NavigationStack {
             Form {
-                Toggle(isOn: $groupBySource) { Label("出どころごとにまとめる", systemImage: "square.stack") }
+                Picker("まとめ方", selection: Binding(get: { groupByCategory ? 2 : groupBySource ? 1 : 0 }, set: { value in
+                    groupBySource = value == 1
+                    groupByCategory = value == 2
+                })) {
+                    Text("まとめない").tag(0)
+                    Text("出どころ").tag(1)
+                    Text("分類").tag(2)
+                }
                 Toggle(isOn: $checkedLast) { Label("確認した物を下へ", systemImage: "arrow.down.to.line") }
                 Toggle(isOn: $showSources) { Label("出どころを名前の下に出す", systemImage: "text.below.photo") }
             }
@@ -381,13 +504,13 @@ struct BelongingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { customizing = false } } }
         }
-        .presentationDetents([.height(280)])
+        .presentationDetents([.medium, .large])
     }
 
     private func itemRow(_ item: BelongingDisplayItem) -> some View {
         Button {
             withAnimation(reduceMotion ? nil : Motion.pop) {
-                if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+                change(item, checked: !item.done)
             }
         } label: {
             HStack(spacing: 12) {
@@ -397,15 +520,18 @@ struct BelongingsView: View {
                     .symbolEffect(.bounce, value: item.done)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.name).strikethrough(item.done).foregroundStyle(item.done ? .secondary : .primary)
-                    if showSources && !groupBySource && !item.sources.isEmpty {
+                    if showSources && (!groupBySource || groupByCategory) && !item.sources.isEmpty {
                         Text(item.sources.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else if showSources && item.sources.count > 1 {
                         Text(item.sources.dropFirst().joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    if let at = item.checkedAt {
+                        Text("\(model.hm(at))に確認").font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -413,22 +539,33 @@ struct BelongingsView: View {
         .listRowBackground(CheckFlash(on: item.done))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if !item.done {
-                Button("確認", systemImage: "checkmark") { if model.checkBelongings([item.id], on: true, context: context) { feedback += 1 } }.tint(.green)
+                Button("確認", systemImage: "checkmark") { change(item, checked: true) }.tint(.green)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if item.done {
-                Button("まだ", systemImage: "arrow.uturn.backward") { if model.checkBelongings([item.id], on: false, context: context) { feedback += 1 } }.tint(.orange)
+                Button("まだ", systemImage: "arrow.uturn.backward") { change(item, checked: false) }.tint(.orange)
             }
         }
         .contextMenu {
             Button(item.done ? "まだにする" : "確認する", systemImage: item.done ? "arrow.uturn.backward" : "checkmark") {
-                if model.checkBelongings([item.id], on: !item.done, context: context) { feedback += 1 }
+                change(item, checked: !item.done)
             }
             Button("持ち物の一覧で見る", systemImage: "bag") { catalog = true }
         }
         .accessibilityLabel(item.name)
-        .accessibilityValue(item.done ? "確認済み" : "まだ")
+        .accessibilityValue(item.checkedAt.map { "確認済み、\(model.hm($0))" } ?? (item.done ? "確認済み" : "まだ"))
+        .accessibilityIdentifier("belongings.item.\(item.id)")
+    }
+
+    private func change(_ item: BelongingDisplayItem, checked: Bool) {
+        let current = context
+        if model.checkBelongings([item.id], on: checked, context: current, autoComplete: true) {
+            if let updated = model.belongingsBook.checks[current.id]?.updatedAt {
+                lastChange = .init(id: item.id, name: item.name, wasChecked: item.done, updatedAt: updated, context: current)
+            }
+            feedback += 1
+        }
     }
 }
 
@@ -689,35 +826,46 @@ struct CheckFlash: View {
     }
 }
 
-private struct BelongingsHistoryView: View {
+struct BelongingsHistoryView: View {
     @Environment(AppModel.self) private var model
-    @State private var latestOnly = true
+    @State private var pageSize = 30
+    @State private var completedOnly = false
+    @State private var search = ""
 
     var body: some View {
-        let completed = model.belongingsBook.checks.values.filter { $0.completedAt != nil }
-            .sorted { ($0.completedAt ?? 0, $0.context.id) > ($1.completedAt ?? 0, $1.context.id) }
-        let sessions = latestOnly ? Array(completed.prefix(30)) : completed
+        let matches = model.belongingsBook.recentChecks(matching: search, completedOnly: completedOnly)
         List {
-            ForEach(sessions, id: \.context.id) { session in
+            Toggle("完了した確認だけ", isOn: $completedOnly)
+            if matches.isEmpty {
+                ContentUnavailableView(search.isEmpty ? "確認の記録はありません" : "一致する記録はありません",
+                                       systemImage: search.isEmpty ? "clock" : "magnifyingglass")
+            }
+            ForEach(matches.prefix(pageSize), id: \.context.id) { session in
                 DisclosureGroup {
                     ForEach(session.checkedIDs.sorted { (session.names[$0] ?? "", $0) < (session.names[$1] ?? "", $1) }, id: \.self) { id in
-                        Label(session.names[id] ?? "持ち物", systemImage: "checkmark")
+                        LabeledContent {
+                            if let at = session.checkedAt?[id] { Text(model.hm(at)) }
+                        } label: {
+                            Label(session.names[id] ?? "持ち物", systemImage: "checkmark")
+                        }
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.context.title)
-                        if let completedAt = session.completedAt {
-                            Text(model.time.date(completedAt).formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        let displayedAt = session.completedAt ?? session.updatedAt
+                        Text(session.context.id.hasPrefix("day:") ? model.time.dayLabel(session.context.at) + "の持ち物" : session.context.title)
+                        Text("\(model.time.date(displayedAt).formatted(date: .abbreviated, time: .shortened))・\(session.completedAt == nil ? "途中" : "完了")・\(session.checkedIDs.count)点")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
-            if latestOnly && completed.count > 30 {
-                Button("以前の確認も表示") { latestOnly = false }
+            if matches.count > pageSize {
+                Button("以前の確認をさらに表示") { pageSize += 30 }
             }
         }
         .navigationTitle("持ち物の確認履歴")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, prompt: "出発名・持ち物で検索")
+        .onChange(of: search) { pageSize = 30 }
+        .onChange(of: completedOnly) { pageSize = 30 }
     }
 }

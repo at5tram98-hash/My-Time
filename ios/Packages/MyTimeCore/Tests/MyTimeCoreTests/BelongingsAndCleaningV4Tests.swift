@@ -62,6 +62,63 @@ final class BelongingsAndCleaningV4Tests: XCTestCase {
         XCTAssertNil(book.checks[BelongingsCheckContext.day("2026-12-01", at: DAY).id])
     }
 
+    func testIndividualCheckTimesSurviveNoOpAndTrackOnlyCurrentChecks() throws {
+        var book = BelongingsBook()
+        try book.setSelection([.init(id: "a", name: "鍵"), .init(id: "b", name: "財布")], for: "everyday")
+        let context = BelongingsCheckContext.day("1970-01-01", at: 0)
+        book.setChecked(["a", "unknown"], on: true, context: context, at: 100)
+        book.setChecked(["a", "b"], on: true, context: context, at: 200)
+        XCTAssertEqual(book.checks[context.id]?.checkedAt, ["a": 100, "b": 200])
+        try book.complete(context: context, requiredIDs: ["a", "b"], at: 300)
+        book.setChecked(["b"], on: true, context: context, at: 400)
+        XCTAssertEqual(book.checks[context.id]?.completedAt, 300)
+        book.setChecked(["b"], on: false, context: context, at: 500)
+        XCTAssertEqual(book.checks[context.id]?.checkedAt, ["a": 100])
+        XCTAssertNil(book.checks[context.id]?.completedAt)
+        let roundTrip = try JSONDecoder().decode(BelongingsBook.self, from: JSONEncoder().encode(book))
+        XCTAssertEqual(roundTrip, book)
+    }
+
+    func testHistorySortsFiltersAndFindsNamesAsRecorded() throws {
+        var book = BelongingsBook()
+        try book.setSelection([.init(id: "a", name: "学生証")], for: "everyday")
+        let morning = BelongingsCheckContext.morning(runID: "run", finishedAt: 100)
+        let trip = BelongingsCheckContext(id: "outing:trip", at: 200, title: "大阪へ")
+        book.setChecked(["a"], on: true, context: morning, at: 100)
+        try book.complete(context: morning, requiredIDs: ["a"], at: 150)
+        try book.rename("a", to: "新しい学生証")
+        book.setChecked(["a"], on: true, context: trip, at: 200)
+        XCTAssertEqual(book.recentChecks().map(\.context.id), [trip.id, morning.id])
+        XCTAssertEqual(book.recentChecks(completedOnly: true).map(\.context.id), [morning.id])
+        XCTAssertEqual(book.recentChecks(matching: " 大阪 ").map(\.context.id), [trip.id])
+        XCTAssertEqual(book.recentChecks(matching: "新しい").map(\.context.id), [trip.id])
+        XCTAssertEqual(book.recentChecks(matching: "学生証").map(\.context.id), [trip.id, morning.id])
+    }
+
+    func testEmptyOrStaleChecklistWriteLeavesSavedStateAlone() throws {
+        var now: EpochMs = 100
+        let repo = Repository(store: InMemoryStore(), clock: { now })
+        let context = BelongingsCheckContext.day("1970-01-01", at: 0)
+        XCTAssertThrowsError(try repo.completeBelongings(context: context, requiredIDs: []))
+        XCTAssertNil(try repo.belongingsSnapshot().checks[context.id])
+        try repo.saveEverydayBelongings([.init(id: "a", name: "鍵"), .init(id: "b", name: "財布")], enabled: true)
+        try repo.setBelongingsChecked(["a"], on: true, context: context)
+        now = 200
+        try repo.setBelongingsChecked(["b"], on: true, context: context)
+        XCTAssertThrowsError(try repo.setBelongingsChecked(["a"], on: false, context: context, expectedUpdatedAt: 100))
+        XCTAssertEqual(try repo.belongingsSnapshot().checks[context.id]?.checkedIDs, ["a", "b"])
+        try repo.setBelongingsChecked(["b"], on: false, context: context, expectedUpdatedAt: 200)
+        XCTAssertEqual(try repo.belongingsSnapshot().checks[context.id]?.checkedIDs, ["a"])
+    }
+
+    func testOldCheckbookDecodesWithUnknownPerItemTimes() throws {
+        let legacy = #"{"context":{"id":"day:1970-01-01","at":0,"title":"持ち物"},"checkedIDs":["a"],"names":{"a":"鍵"},"updatedAt":100,"completedAt":100}"#
+        let restored = try JSONDecoder().decode(BelongingsCheckSession.self, from: Data(legacy.utf8))
+        XCTAssertEqual(restored.checkedIDs, ["a"])
+        XCTAssertEqual(restored.completedAt, 100)
+        XCTAssertNil(restored.checkedAt)
+    }
+
     func testLegacyTaskChecksAreImportedOnlyOnceAndNeverCopiedToTomorrow() throws {
         var now: EpochMs = 10 * HOUR
         let repo = Repository(store: InMemoryStore(), clock: { now })
