@@ -121,11 +121,6 @@ struct BelongingsView: View {
         if which == "now", let selectedContext, model.time.isSameDay(selectedContext.at, model.now) { return selectedContext }
         return model.belongingsContext(for: dateForCheck, resuming: resuming)
     }
-    private var items: [BelongingDisplayItem] { model.belongingsItems(for: context) }
-    private var checkedCount: Int { items.filter(\.done).count }
-    private var completed: Bool {
-        model.belongingsBook.checks[context.id]?.isComplete(for: Set(items.map(\.id))) == true
-    }
 
     var body: some View {
         if beta {
@@ -139,6 +134,11 @@ struct BelongingsView: View {
     /// 持ち物センター：上で「今日・明日・いまから」を選び、大きな輪で進み具合、出どころごとに確認。
     /// 右へなぞって確認・左へなぞってまだ・スライドしてまとめて確認。並びと出し方は右上で選べる
     private var original: some View {
+        let context = context
+        let items = model.belongingsItems(for: context)
+        let checkedCount = items.filter(\.done).count
+        let check = model.belongingsBook.checks[context.id]
+        let completed = check?.isComplete(for: Set(items.map(\.id))) == true
         let left = items.count - checkedCount
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = items.filter {
@@ -147,7 +147,7 @@ struct BelongingsView: View {
         let visibleUnchecked = shown.filter { !$0.done }.map(\.id)
         return List {
             Section {
-                hero(left: left)
+                hero(total: items.count, checked: checkedCount, completedAt: completed ? check?.completedAt : nil)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
                     .listRowBackground(Color.clear)
             } header: {
@@ -275,19 +275,17 @@ struct BelongingsView: View {
                 let appointments = model.eventPackingContexts(on: dateForCheck)
                 if !appointments.isEmpty {
                     Section("予定ごとの確認") {
-                        ForEach(appointments) { appointment in
-                            let required = Set(model.belongingsItems(for: appointment).map(\.id))
-                            let checked = model.belongingsBook.checks[appointment.id]?.checkedIDs ?? []
+                        ForEach(appointments, id: \.context.id) { appointment in
                             NavigationLink {
-                                BelongingsView(checkContext: appointment)
+                                BelongingsView(checkContext: appointment.context)
                             } label: {
                                 LabeledContent {
-                                    Text("\(checked.intersection(required).count)/\(required.count)")
+                                    Text("\(appointment.checked)/\(appointment.required)")
                                         .monospacedDigit()
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(appointment.title)
-                                        Text(model.hm(appointment.at)).font(.caption).foregroundStyle(.secondary)
+                                        Text(appointment.context.title)
+                                        Text(model.hm(appointment.context.at)).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                             }
@@ -442,9 +440,10 @@ struct BelongingsView: View {
     }
 
     /// 大きな輪（数が中に）・いつの分か・残り。そろうと緑になって印がはねる
-    private func hero(left: Int) -> some View {
-        let ratio = items.isEmpty ? 0 : Double(checkedCount) / Double(items.count)
-        let done = left == 0 && !items.isEmpty
+    private func hero(total: Int, checked: Int, completedAt: EpochMs?) -> some View {
+        let ratio = total == 0 ? 0 : Double(checked) / Double(total)
+        let left = total - checked
+        let done = left == 0 && total > 0
         return HStack(spacing: 16) {
             ZStack {
                 Circle().stroke(Color.brown.opacity(0.16), lineWidth: 8)
@@ -462,8 +461,8 @@ struct BelongingsView: View {
                             })
                 } else {
                     VStack(spacing: -2) {
-                        Text("\(checkedCount)").font(.title2.weight(.bold)).monospacedDigit().contentTransition(.numericText())
-                        Text("/\(items.count)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                        Text("\(checked)").font(.title2.weight(.bold)).monospacedDigit().contentTransition(.numericText())
+                        Text("/\(total)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
                     }
                     .transition(.opacity)
                 }
@@ -473,11 +472,11 @@ struct BelongingsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(headline).font(.title3.weight(.bold)).lineLimit(2)
                     .contentTransition(.interpolate)
-                Text(done ? "すべてそろいました" : items.isEmpty ? "持ち物はありません" : "あと\(left)個")
+                Text(done ? "すべてそろいました" : total == 0 ? "持ち物はありません" : "あと\(left)個")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(done ? Color.green : Color.secondary)
                     .contentTransition(.numericText())
-                if completed, let completedAt = model.belongingsBook.checks[context.id]?.completedAt {
+                if let completedAt {
                     Label("\(model.hm(completedAt))に確認完了", systemImage: "clock")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if !context.id.hasPrefix("day:") && (!model.time.isSameDay(context.at, model.now) || context.at > model.now) {

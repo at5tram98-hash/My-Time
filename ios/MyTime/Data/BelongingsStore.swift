@@ -33,16 +33,20 @@ extension AppModel {
         return belongingsBook.activeDayContexts[day] ?? dayContext
     }
 
-    func eventPackingContexts(on day: EpochMs) -> [BelongingsCheckContext] {
+    func eventPackingContexts(on day: EpochMs) -> [(context: BelongingsCheckContext, required: Int, checked: Int)] {
         let start = time.startOfDay(day)
+        let book = belongingsBook
         return myEvents(from: start, to: time.addDays(start, 1))
             .filter { !$0.isStruck && !$0.event.isArchived }
-            .compactMap { occurrence in
+            .compactMap { occurrence -> (context: BelongingsCheckContext, required: Int, checked: Int)? in
                 let key = occurrence.originalStart.map(String.init) ?? "one"
-                guard !eventBelongings(occurrence.event, key: key).isEmpty else { return nil }
+                let items = eventBelongings(occurrence.event, key: key)
+                guard !items.isEmpty else { return nil }
                 let at = max(start, occurrence.start)
-                return BelongingsCheckContext.event(masterID: occurrence.masterId, key: key, at: at, title: occurrence.title)
-            }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
+                let context = BelongingsCheckContext.event(masterID: occurrence.masterId, key: key, at: at, title: occurrence.title)
+                let checks = book.checks[context.id]?.checkedIDs ?? []
+                return (context, items.count, items.filter { checks.contains($0.id) }.count)
+            }.sorted { ($0.context.at, $0.context.id) < ($1.context.at, $1.context.id) }
     }
 
     /// Includes workplace defaults without copying them into the shift's own additions.
