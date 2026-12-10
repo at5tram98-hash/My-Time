@@ -63,12 +63,12 @@ final class LiveActivityCoordinator {
     // MARK: 照合
 
     /// 照合の結果（設定の診断に出す）
-    struct Report { var active = 0; var scheduled = 0; var ended = 0; var failed = 0; var at = Date() }
+    struct Report { var active = 0; var scheduled = 0; var ended = 0; var deferred = 0; var failed = 0; var at = Date() }
     private(set) var lastReport = Report()
 
     @discardableResult
-    func reconcile(model: AppModel) async -> Report {
-        await serialize { await self.applyReconciliation(model: model) }
+    func reconcile(model: AppModel, allowStarting: Bool = true) async -> Report {
+        await serialize { await self.applyReconciliation(model: model, allowStarting: allowStarting) }
     }
 
     private func serialize(_ operation: @escaping @MainActor () async -> Report) async -> Report {
@@ -85,7 +85,7 @@ final class LiveActivityCoordinator {
         return result
     }
 
-    private func applyReconciliation(model: AppModel) async -> Report {
+    private func applyReconciliation(model: AppModel, allowStarting: Bool) async -> Report {
         var r = Report()
         #if canImport(ActivityKit)
         guard activitiesEnabled else {
@@ -142,10 +142,19 @@ final class LiveActivityCoordinator {
             guard let item = item(for: c) else { continue }
             let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Double(c.priority))
             guard displayIsCurrent() else { break }
-            if let a = surviving[c.id] {
+            var current = surviving[c.id]
+            if #available(iOS 26.0, *), let activity = current, activity.activityState == .pending, prefs.privacy,
+               privateContent(activity.content.state, kind: c.kind) != activity.content.state {
+                await activity.end(nil, dismissalPolicy: .immediate)
+                r.ended += 1
+                current = nil
+            }
+            guard displayIsCurrent() else { break }
+            if let a = current {
                 if !matches(a.content, content) { await a.update(content) }
                 r.active += 1
             } else {
+                guard allowStarting else { r.deferred += 1; continue }
                 do {
                     _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: c.kind.rawValue, sourceId: c.id), content: content, pushType: nil)
                     r.active += 1
@@ -164,11 +173,18 @@ final class LiveActivityCoordinator {
                         r.scheduled += 1
                         continue
                     }
+                    let alreadyPrivate = privateContent(activity.content.state, kind: item.candidate.kind) == activity.content.state
+                    if !allowStarting && (!prefs.privacy || alreadyPrivate) && activity.activityState == .pending {
+                        r.scheduled += 1
+                        r.deferred += 1
+                        continue
+                    }
                     // A scheduled alert keeps the text supplied at request time. Replace it when that content changes.
                     await activity.end(nil, dismissalPolicy: .immediate)
                     r.ended += 1
                 }
                 guard displayIsCurrent() else { break }
+                guard allowStarting else { r.deferred += 1; continue }
                 let alert = AlertConfiguration(title: LocalizedStringResource(stringLiteral: item.content.title), body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""), sound: .default)
                 do {
                     _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
@@ -181,7 +197,10 @@ final class LiveActivityCoordinator {
                 }
             }
         }
-        if r.failed == 0 { Diagnostics.record("live", ok: true, "表示 \(r.active)件・予約 \(r.scheduled)件") }
+        if r.failed == 0 {
+            let deferred = r.deferred == 0 ? "" : "・アプリを開いたときに再確認 \(r.deferred)件"
+            Diagnostics.record("live", ok: true, "表示 \(r.active)件・予約 \(r.scheduled)件\(deferred)")
+        }
         // 次に表示が変わる時刻（移動の区間の切り替わりなど）に、裏でもう一度照合を頼む（OS の都合で遅れることがある）
         let next = pause ?? items.filter { keep.contains($0.candidate.id) }.map(\.staleAt).filter { $0 > now }.min()
         LiveBackground.setActivityDate(next.map { model.time.date($0) })

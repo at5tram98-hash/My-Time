@@ -118,8 +118,10 @@ final class MyTimeDailyCentersUITests: XCTestCase {
 
         let privacy = app.switches["人前モード"]
         scrollLive(to: privacy)
-        let offset = privacy.frame.width > 150 ? 0.86 : 0.5
+        let offset = privacy.frame.width > 150 ? 0.94 : 0.5
         privacy.coordinate(withNormalizedOffset: CGVector(dx: offset, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: privacy)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 6), .completed)
         reconcileActivities()
         let masked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "授業：授業（予約）")).firstMatch
         scrollLive(to: masked, towardTop: true)
@@ -135,8 +137,10 @@ final class MyTimeDailyCentersUITests: XCTestCase {
         app.buttons["15分間"].tap()
         let resume = app.buttons["表示を再開"]
         XCTAssertTrue(resume.waitForExistence(timeout: 8))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars["ロック画面の表示"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["その他"].waitForExistence(timeout: 8))
         let settings = app.staticTexts["ロック画面の表示"].firstMatch
+        for _ in 0..<4 where !settings.isHittable { app.swipeDown(velocity: .fast) }
         scrollTo(settings)
         settings.tap()
         scrollLive(to: resume)
