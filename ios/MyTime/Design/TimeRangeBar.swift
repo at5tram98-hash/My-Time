@@ -33,8 +33,10 @@ struct TimeRangeBar: View {
                     let x = CGFloat(h) * w / CGFloat(hours)
                     Rectangle().fill(Color(.separator)).frame(width: 0.5, height: h == 0 || h == hours ? 0 : 34).offset(x: x, y: 18)
                     if h < hours {
-                        Text(Self.hourLabel(win.addingTimeInterval(TimeInterval(h * 3600))))
-                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        let hourAt = win.addingTimeInterval(TimeInterval(h * 3600))
+                        // 過ぎた時刻の文字は薄く
+                        Text(Self.hourLabel(hourAt))
+                            .font(.caption2).foregroundStyle(hourAt.addingTimeInterval(3600) <= Date() ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary)).monospacedDigit()
                             .offset(x: x + 3, y: 0)
                     }
                 }

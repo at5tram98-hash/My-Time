@@ -416,6 +416,12 @@ struct MonthView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .frame(height: level >= 3 ? 38 : 28)
                 .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(c.opacity(0.2)))
+                // 進行中の予定は、予定の色のふち（日・週・検索の「いま」とそろえる）
+                .overlay {
+                    if !other && !o.isStruck && o.start <= model.now && model.now < o.end {
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(c, lineWidth: 1.2)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
             }
         }
