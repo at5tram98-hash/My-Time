@@ -661,7 +661,16 @@ struct TaskRow: View {
                         Text("実績 \(Int((v * 100).rounded()))%（離すと記録）").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).monospacedDigit()
                     } else if let sub = subtitle {
                         // 予定の時刻を過ぎても終わっていなければ、時刻を赤く
-                        Text(sub).font(.caption).foregroundStyle(isLate ? Color.red : .secondary).monospacedDigit()
+                        HStack(spacing: 6) {
+                            Text(sub).font(.caption).foregroundStyle(isLate ? Color.red : .secondary).monospacedDigit()
+                            // 終わる予定を過ぎた分を、赤い小さな札で（今日のうちだけ）
+                            if isLate, let e = task.kind == .check ? task.checkAt : task.plannedEnd, model.now - e < DAY {
+                                Text("\(lateText(max(1, Int((model.now - e) / MINUTE))))超過")
+                                    .font(.caption2.weight(.bold)).foregroundStyle(.red)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.red.opacity(0.14)))
+                            }
+                        }
                     } else if !task.isDone, let n = notePreview {
                         // メモの1行目を薄く（時刻のないタスクの手がかり）
                         Text(n).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
