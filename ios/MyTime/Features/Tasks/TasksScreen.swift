@@ -459,7 +459,8 @@ struct TasksScreen: View {
         .scrollClipDisabled()
         // 右の端はやわらかく消す（まだ続きがあると分かる）
         .mask {
-            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+            // 左右の端をやわらかく消す（送ったときに左で文字が切れて見えないように）
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.035), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
                            startPoint: .leading, endPoint: .trailing)
                 .padding(.vertical, -20)
         }

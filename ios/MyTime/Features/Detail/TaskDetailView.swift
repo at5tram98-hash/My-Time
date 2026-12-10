@@ -654,7 +654,7 @@ struct TaskRow: View {
                         model.perform("完了しました", undo: { try model.repo.taskAction(task.id, .undoFinish) }) { try model.repo.taskAction(task.id, .finish) }
                     }
                 } label: {
-                    ProgressRing(value: scrub ?? actual, ideal: nil, symbol: IconMap.symbol(task.icon), size: 32, running: task.status == .running, done: task.isDone)
+                    ProgressRing(value: scrub ?? actual, ideal: nil, symbol: IconMap.symbol(task.icon), tint: task.isDone ? .green : .doTask, size: 32, running: task.status == .running, done: task.isDone)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
