@@ -270,7 +270,8 @@ struct WeekTimeline: View {
                         minimumDuration: 0.75,
                         onEnded: { p, t in
                             guard abs(t.width) < 10 && abs(t.height) < 10 else { return }
-                            let m = Int(p.y / hourHeight * 60) / 15 * 15
+                            // 一番下（24時の近く）を押しても、その日の 23:45 までに収める
+                            let m = min(23 * 60 + 45, max(0, Int(p.y / hourHeight * 60) / 15 * 15))
                             let s = d + EpochMs(m) * MINUTE
                             router.open(.editor(EditorSeed(kind: .event, start: s, end: s + HOUR)))
                         },
@@ -347,6 +348,12 @@ struct WeekTimeline: View {
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(it.other ? Color(.separator) : it.isEvent || it.actual ? .clear : it.color.opacity(beta ? 0.6 : 0.45), style: StrokeStyle(lineWidth: 0.8, dash: it.other || (beta && !it.isEvent && !it.actual) ? [3, 2] : [])))
             .opacity(it.done ? (beta ? 0.75 : 0.55) : it.other ? 0.7 : 1)
+            // 進行中の予定：予定の色のふちで「いま」を示す（日の表示の白いふちと同じ考え）
+            .overlay {
+                if it.isEvent && !it.done && !it.other && it.start <= now && now < it.end {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(it.color, lineWidth: 1.5)
+                }
+            }
             .clipped()
             .overlay(alignment: .topLeading) {
                 if height < 22 && beta {

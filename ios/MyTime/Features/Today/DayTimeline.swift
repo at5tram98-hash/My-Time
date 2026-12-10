@@ -278,7 +278,9 @@ struct DayTimeline: View {
         VStack(spacing: 0) {
             ForEach(0..<24, id: \.self) { h in
                 HStack(alignment: .top, spacing: 6) {
-                    Text("\(h):00").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    // 今日の過ぎた時刻は薄く（これからの時刻が目に入る）
+                    Text("\(h):00").font(.caption2).monospacedDigit()
+                        .foregroundStyle(model.time.isSameDay(day, now) && (h + 1) * 60 <= model.time.minutesOfDay(now) ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
                         .frame(width: Self.gutter - 8, alignment: .trailing)
                         .offset(y: -6)
                         // 0時と、「いま」の赤い時刻と重なる時刻は出さない（重なって読めなくならないように）
