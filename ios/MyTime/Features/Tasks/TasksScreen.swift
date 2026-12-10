@@ -328,7 +328,14 @@ struct TasksScreen: View {
             ZStack {
                 Circle().stroke(Color.secondary.opacity(0.18), lineWidth: 4)
                 Circle().trim(from: 0, to: ratio).stroke(Color.green, style: StrokeStyle(lineWidth: 4, lineCap: .round)).rotationEffect(.degrees(-90))
-                Text("\(done)/\(today.count)").font(.system(size: 11, weight: .bold)).monospacedDigit()
+                if today.isEmpty {
+                    // 今日のタスクが無い日は「0/0」ではなく、静かな印
+                    Image(systemName: "sun.max.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.orange.gradient)
+                } else if done == today.count {
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(.green)
+                } else {
+                    Text("\(done)/\(today.count)").font(.system(size: 11, weight: .bold)).monospacedDigit()
+                }
             }
             .frame(width: 40, height: 40)
             .animation(Motion.value, value: ratio)
@@ -447,6 +454,12 @@ struct TasksScreen: View {
             .padding(.vertical, 4)
         }
         .scrollClipDisabled()
+        // 右の端はやわらかく消す（まだ続きがあると分かる）
+        .mask {
+            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+                .padding(.vertical, -20)
+        }
         .sensoryFeedback(.selection, trigger: filter)
     }
 
@@ -718,7 +731,9 @@ struct TasksScreen: View {
                 switch sort {
                 case "deadline":
                     let x = a.deadline ?? .max, y = b.deadline ?? .max
-                    return x != y ? x < y : (taskAnchor(a) ?? .max) < (taskAnchor(b) ?? .max)
+                    if x != y { return x < y }
+                    let p = taskAnchor(a) ?? .max, q = taskAnchor(b) ?? .max
+                    return p != q ? p < q : (a.createdAt, a.id) < (b.createdAt, b.id)
                 // 同じ値のときは追加順 → ID で並びを固定（揺れない）
                 case "created": return a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id
                 case "title":

@@ -249,7 +249,8 @@ struct MonthView: View {
         return VStack(spacing: 3) {
             Text("\(n)")
                 .font(.system(size: 17, weight: today ? .bold : (wd == 0 || wd == 6) ? .regular : .medium)).monospacedDigit()
-                .foregroundStyle(today ? Color.white : (wd == 0 || wd == 6 || past) ? Color.secondary : Color.primary)
+                // 過ぎた日はさらに薄く、土日は少し薄く（今日から先の平日がいちばん目に入る）
+                .foregroundStyle(today ? AnyShapeStyle(Color.white) : past ? AnyShapeStyle(.tertiary) : (wd == 0 || wd == 6) ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .frame(width: 28, height: 28)
                 .background { if today { Circle().fill(Color.red).popIn() } }
                 .padding(.top, 5)
@@ -286,6 +287,14 @@ struct MonthView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // 今日のマスは、ごく淡い赤で包む（どこが今日か一目で）
+        .background {
+            if today {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.25), lineWidth: 0.8))
+                    .padding(2)
+            }
+        }
         .clipped()
         .contentShape(Rectangle())
         // タップ：その日へ（押した所から日の表示が広がる。純正と同じ）
