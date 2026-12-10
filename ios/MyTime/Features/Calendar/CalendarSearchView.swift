@@ -31,6 +31,10 @@ struct CalendarSearchView: View {
         /// 日付のないタスク（作った日ではなく「日付なし」にまとめる）
         var undated = false
         var past = false
+        /// いま進行中の予定
+        var ongoing = false
+        /// 予定の種類の印（授業・バイトなど）
+        var symbol: String? = nil
     }
 
     var body: some View {
@@ -85,8 +89,20 @@ struct CalendarSearchView: View {
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             // 探した言葉を太く、色を付けて
-                                            Text(highlighted(h.title)).foregroundStyle(h.other || h.past ? .secondary : .primary).lineLimit(1)
+                                            HStack(spacing: 5) {
+                                                if let sym = h.symbol { Image(systemName: sym).font(.caption.weight(.semibold)).foregroundStyle(h.past ? Color.secondary : h.color) }
+                                                Text(highlighted(h.title)).foregroundStyle(h.other || h.past ? .secondary : .primary).lineLimit(1)
+                                            }
                                             Text(h.sub).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                                        }
+                                        Spacer(minLength: 4)
+                                        // いま・終了の札（一目で今どれか分かる）
+                                        if h.ongoing {
+                                            Text("いま").font(.caption2.weight(.heavy)).foregroundStyle(.white)
+                                                .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(h.color))
+                                        } else if h.past && !h.task {
+                                            Text("終了").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                                .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color(.tertiarySystemFill)))
                                         }
                                     }
                                 }
@@ -197,7 +213,9 @@ struct CalendarSearchView: View {
             out.append(Hit(id: "e" + o.id, title: o.title, at: o.start,
                            sub: (o.event.allDay ? "終日" : "\(t.hm(o.start))〜\(t.hm(o.end))") + place,
                            color: model.occurrenceColor(o), route: .event(o.id), other: model.isOtherPerson(o.event.calendarId), task: false,
-                           past: !o.event.allDay && o.end <= now))
+                           past: !o.event.allDay && o.end <= now,
+                           ongoing: !o.event.allDay && o.start <= now && now < o.end,
+                           symbol: o.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol }))
             if out.count > 200 { break }
         }
         // タスクはカテゴリーでも探せる（タスクの一覧の検索と同じ）
