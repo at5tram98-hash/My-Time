@@ -17,8 +17,8 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "ロック画面の表示が無い"); row.tap()
-        let preview = any("表示の見本")
-        for _ in 0..<8 where !(preview.exists && preview.isHittable) { app.swipeUp() }
+        let preview = app.buttons["表示の見本（9種類）"]
+        for i in 0..<16 where !(preview.exists && preview.isHittable) { app.swipeUp(velocity: i < 8 ? .default : .slow) }
         XCTAssertTrue(preview.waitForExistence(timeout: 5)); preview.tap()
 
         // 開始前：開いたダイナミックアイランドの見本と、授業の「次の授業」
@@ -79,6 +79,40 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         XCTAssertTrue(cls.label.contains("左:12410"), "教室の短い表示が入っていない：\(cls.label)")
     }
 
+    /// 朝の工程を1つスキップすると、Live Activity にスキップの数が入る
+    func testMorningSkipCountReachesActivity() {
+        app.launchArguments += ["-v4Fixture", "-route", "morning"]
+        app.launch()
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "朝の準備を始める")).firstMatch, timeout: 20)
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "スキップ")).firstMatch)
+        sleep(1)
+        capture("la-morning-skip-app")
+        openLiveSettings()
+        let item = any("朝の準備：")
+        reconcileUntil(item)
+        capture("la-morning-skip")
+        XCTAssertTrue(item.label.contains("スキップ:1"), item.label)
+    }
+
+    private func openLiveSettings() {
+        for _ in 0..<3 where !app.tabBars.buttons["その他"].isHittable { app.navigationBars.buttons.firstMatch.tap() }
+        tap(app.tabBars.buttons["その他"])
+        let row = any("ロック画面の表示")
+        for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
+        tap(row)
+    }
+
+    private func reconcileUntil(_ item: XCUIElement) {
+        let reconcile = any("いま照合する")
+        for _ in 0..<3 where !item.exists {
+            for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
+            if reconcile.exists { reconcile.tap() }
+            sleep(2)
+            for _ in 0..<6 where !item.waitForExistence(timeout: 1) { edgeScroll(up: false) }
+        }
+        XCTAssertTrue(item.exists, "Live Activity が出ていない")
+    }
+
     /// 左の端をなぞってスクロール（スライダーに触れない）
     private func edgeScroll(up: Bool) {
         let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: up ? 0.8 : 0.3))
@@ -90,8 +124,8 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
-    private func tap(_ e: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(e.waitForExistence(timeout: 8), "見つからない：\(e)", file: file, line: line)
+    private func tap(_ e: XCUIElement, timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(e.waitForExistence(timeout: timeout), "見つからない：\(e)", file: file, line: line)
         e.tap()
     }
 

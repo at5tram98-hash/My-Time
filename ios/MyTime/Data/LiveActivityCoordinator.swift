@@ -429,7 +429,8 @@ final class LiveActivityCoordinator {
                                elapsedFrom: date(now - elapsed), pausedElapsed: r.isPaused ? Double(elapsed) / 1000 : nil,
                                progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name, status: r.isPaused ? "一時停止中" : nil,
                                tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: true,
-                               token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run"),
+                               token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run",
+                               progressSkipped: r.skippedCount),
                 staleAt: now + 4 * HOUR))
         }
 
