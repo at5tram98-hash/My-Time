@@ -45,10 +45,12 @@ struct CleaningHomeView: View {
                         .disabled(dueCount == 0)
                         .accessibilityIdentifier("cleaning.plan")
                 }
+                .listSectionSpacing(.compact)
             }
             Section {
                 Picker("表示", selection: displayBinding.animation(.snappy)) { Text("マップ").tag(true); Text("リスト").tag(false) }.pickerStyle(.segmented)
-            }.listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            }.listRowBackground(Color.clear).listSectionSpacing(.compact)
             if beta { primaryAction(book) }
             if displayMap && !dynamicTypeSize.isAccessibilitySize {
                 if beta {
@@ -69,7 +71,7 @@ struct CleaningHomeView: View {
                                 Image(systemName: x.area.symbol).foregroundStyle(.teal).frame(width: 24)
                                 Text("\(x.area.name)・\(x.item.name)").foregroundStyle(.primary)
                                 Spacer()
-                                Text(x.overdue.map { "\($0)日過ぎ" } ?? "記録なし").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                Text(x.overdue.map { "\($0)日過ぎ" } ?? "記録なし").font(.caption.weight(.semibold)).foregroundStyle(x.overdue == nil ? Color.secondary : Color.orange)
                                     .monospacedDigit()
                             }
                             .contentShape(Rectangle())

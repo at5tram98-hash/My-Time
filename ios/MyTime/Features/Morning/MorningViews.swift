@@ -67,12 +67,25 @@ struct MorningHomeView: View {
             if !alarmsOnly {
                 Section {
                     if r.active == nil {
-                        Button("今朝だけ工程を選ぶ", systemImage: "checklist") { choosingSteps = true }
+                        Button { choosingSteps = true } label: {
+                            HStack(spacing: 12) {
+                                RowIcon(symbol: "checklist", tint: .blue)
+                                Text("今朝だけ工程を選ぶ").font(.subheadline).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                        }
+                            .tint(.primary)
                             .disabled(r.enabledSteps.isEmpty)
+                            .accessibilityLabel("今朝だけ工程を選ぶ")
                             .accessibilityIdentifier("morning.chooseSteps")
                     }
                     NavigationLink { MorningWeekView() } label: {
-                        Label("今後の朝を確認", systemImage: "calendar")
+                        HStack(spacing: 12) {
+                            RowIcon(symbol: "calendar", tint: .indigo)
+                            Text("今後の朝を確認").font(.subheadline)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -447,11 +460,10 @@ struct MorningHomeView: View {
         let next = (r.alarms.filter(\.enabled).compactMap { $0.next(after: model.now, suppressingDay: model.wakeRule.awakeAt, time: model.time) }
                     + (autoWake ? model.autoWakeAlarms.map(\.at).filter { $0 > model.now } : [])).min()
         return HStack(spacing: 12) {
-            Image(systemName: "alarm.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            RowIcon(symbol: "alarm.fill", tint: .orange)
                 .symbolEffect(.bounce, value: next)
-                .frame(width: 32, height: 32).background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
-                Text("起床アラーム")
+                Text("起床アラーム").font(.subheadline)
                 Text((autoWake ? "予定に合わせて自動" : "自動はオフ") + "・アラーム\(r.alarms.filter(\.enabled).count)件")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -460,10 +472,10 @@ struct MorningHomeView: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(model.time.isSameDay(next, model.now) ? "今日" : model.time.isSameDay(next, model.time.addDays(model.now, 1)) ? "明日" : model.time.dayLabel(next))
                         .font(.caption2).foregroundStyle(.secondary)
-                    Text(model.hm(next)).font(.title3.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+                    Text(model.hm(next)).font(.headline).monospacedDigit().contentTransition(.numericText())
                 }
             } else {
-                Text("なし").foregroundStyle(.secondary)
+                Text("なし").font(.headline).foregroundStyle(.secondary)
             }
         }
         .frame(minHeight: 44)

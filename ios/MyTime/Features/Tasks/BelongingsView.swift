@@ -188,7 +188,8 @@ struct BelongingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("belongings.statusFilter")
-                }.listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                }.listRowBackground(Color.clear).listSectionSpacing(.compact)
                 if shown.isEmpty {
                     Section {
                         Label(search.isEmpty ? filter == .checked ? "確認済みの持ち物はありません" : "未確認の持ち物はありません" : "検索に一致する持ち物はありません",
@@ -460,10 +461,11 @@ struct BelongingsView: View {
                                 LinearKeyframe(1.0, duration: 0.05); LinearKeyframe(0.0, duration: 0.7)
                             })
                 } else {
-                    VStack(spacing: -2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
                         Text("\(checked)").font(.title2.weight(.bold)).monospacedDigit().contentTransition(.numericText())
-                        Text("/\(total)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                        Text("/\(total)").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
                     }
+                    .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8)
                     .transition(.opacity)
                 }
             }
