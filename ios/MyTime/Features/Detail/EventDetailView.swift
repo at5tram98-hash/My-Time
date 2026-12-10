@@ -472,7 +472,9 @@ struct EventDetailView: View {
     /// 同じ幅のタイル（形の上に名前。文字が大きくても切れずに縮む）
     private func roundLabel(_ title: String, _ symbol: String, tint: Color = .accentColor) -> some View {
         VStack(spacing: 3) {
-            Image(systemName: symbol).font(.body.weight(.semibold)).frame(height: 22)
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(tint.opacity(0.14)))
             Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
         }
         .foregroundStyle(tint)

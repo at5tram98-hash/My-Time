@@ -348,7 +348,7 @@ struct TasksScreen: View {
                         HStack(spacing: 6) {
                             Text((model.time.isSameDay(s, model.now) ? "" : model.time.dayLabel(s) + " ") + "\(model.hm(s))〜\(t.plannedEnd.map(model.hm) ?? "")")
                             // 始まるまで／終わりまでの残り
-                            if let rest = nextRemain(t) { Text(rest).foregroundStyle(t.status == .running ? .green : Color.accentColor) }
+                            if let rest = nextRemain(t) { Text(rest).foregroundStyle(rest.hasSuffix("おくれ") || rest.hasSuffix("超過") ? Color.red : t.status == .running ? .green : Color.accentColor).fontWeight(rest.hasSuffix("おくれ") || rest.hasSuffix("超過") ? .semibold : .regular) }
                         }
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
@@ -395,6 +395,9 @@ struct TasksScreen: View {
         let now = model.now
         if t.status == .running, let e = t.plannedEnd, e > now { return "残り\(lateText(Int((e - now) / MINUTE) + 1))" }
         if let s = t.plannedStart, s > now, s - now < 6 * 60 * MINUTE { return "あと\(lateText(Int((s - now) / MINUTE) + 1))" }
+        // 実行中で予定の終わりを過ぎた・始める時刻を過ぎてまだ始めていない（同じ日のうち）
+        if t.status == .running, let e = t.plannedEnd, e <= now { return "\(lateText(max(1, Int((now - e) / MINUTE))))超過" }
+        if t.status == .notStarted, let s = t.plannedStart, s <= now, now - s < DAY, model.time.isSameDay(s, now) { return "\(lateText(max(1, Int((now - s) / MINUTE))))おくれ" }
         return nil
     }
 

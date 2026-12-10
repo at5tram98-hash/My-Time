@@ -118,7 +118,8 @@ struct MonthView: View {
         HStack(spacing: 0) {
             ForEach(0..<7, id: \.self) { i in
                 Text(DomainTime.weekdayJa[i]).font(.caption2.weight(.medium))
-                    .foregroundStyle(i == 0 || i == 6 ? Color.secondary.opacity(0.6) : .secondary)
+                    // 日曜は赤、土曜は青（日本のカレンダーの見慣れた色を淡く）
+                    .foregroundStyle(i == 0 ? Color.red.opacity(0.75) : i == 6 ? Color.blue.opacity(0.75) : .secondary)
                     .frame(maxWidth: .infinity)
             }
         }
