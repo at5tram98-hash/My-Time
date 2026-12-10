@@ -298,6 +298,28 @@ struct EventDetailView: View {
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
+                // 進行中：どこまで進んだかの帯（開始・終了の時刻を両端に）
+                if !struck && !ev.allDay && now >= start && now < end && end > start {
+                    let f = Double(now - start) / Double(end - start)
+                    VStack(spacing: 3) {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(tint.opacity(0.18))
+                                Capsule().fill(tint.gradient).frame(width: max(6, g.size.width * f))
+                            }
+                        }
+                        .frame(height: 6)
+                        HStack {
+                            Text(model.hm(start)); Spacer()
+                            Text("\(Int(f * 100))%").fontWeight(.semibold).foregroundStyle(tint)
+                            Spacer(); Text(model.hm(end))
+                        }
+                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .padding(.top, 2)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("進み具合 \(Int(f * 100))パーセント")
+                }
             }
             Spacer(minLength: 0)
         }
@@ -423,7 +445,7 @@ struct EventDetailView: View {
                 } else {
                     setStruck(ev, originalStart: nil, true)
                 }
-            } label: { roundLabel(struck ? "中止をやめる" : "中止", struck ? "arrow.uturn.backward" : "strikethrough") }
+            } label: { roundLabel(struck ? "中止をやめる" : "中止", struck ? "arrow.uturn.backward" : "strikethrough", tint: struck ? .accentColor : .red) }
             .buttonStyle(PressableStyle())
             .accessibilityHint(struck ? "中止をやめて元の予定に戻します" : "この予定を中止します。削除せずに灰色にして線を引きます")
             .confirmationDialog("繰り返しの予定を中止します", isPresented: $askStrike, titleVisibility: .visible) {
@@ -448,12 +470,12 @@ struct EventDetailView: View {
     }
 
     /// 同じ幅のタイル（形の上に名前。文字が大きくても切れずに縮む）
-    private func roundLabel(_ title: String, _ symbol: String) -> some View {
+    private func roundLabel(_ title: String, _ symbol: String, tint: Color = .accentColor) -> some View {
         VStack(spacing: 3) {
             Image(systemName: symbol).font(.body.weight(.semibold)).frame(height: 22)
             Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
         }
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(tint)
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, minHeight: 56)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
