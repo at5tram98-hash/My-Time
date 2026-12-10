@@ -41,6 +41,24 @@ struct TimeRangeBar: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(.tertiarySystemFill))
                     .frame(height: 34).offset(y: 18)
+                // 過ぎた時間：斜線でうすく（いまの位置に細い赤い線）
+                let xNow = CGFloat(Date().timeIntervalSince(win) / perPt)
+                if xNow > 0 {
+                    let pw = min(w, xNow)
+                    Canvas { ctx, size in
+                        var path = Path()
+                        var x: CGFloat = -size.height
+                        while x < size.width { path.move(to: CGPoint(x: x, y: size.height)); path.addLine(to: CGPoint(x: x + size.height, y: 0)); x += 6 }
+                        ctx.stroke(path, with: .color(Color.secondary.opacity(0.22)), lineWidth: 1)
+                    }
+                    .frame(width: pw, height: 34)
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 10, bottomLeadingRadius: 10, bottomTrailingRadius: pw >= w ? 10 : 0, topTrailingRadius: pw >= w ? 10 : 0, style: .continuous))
+                    .offset(y: 18)
+                    .allowsHitTesting(false)
+                    if xNow < w {
+                        Rectangle().fill(Color.red.opacity(0.8)).frame(width: 1.5, height: 34).offset(x: xNow - 0.75, y: 18).allowsHitTesting(false)
+                    }
+                }
                 // 選んだ時間
                 let left = max(0, min(w, x0)), right = max(0, min(w, x1))
                 RoundedRectangle(cornerRadius: 9, style: .continuous)

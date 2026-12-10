@@ -130,7 +130,7 @@ struct TaskDetailView: View {
             // 見出し：進み具合の輪・名前・状態
             Section {
                 VStack(spacing: 12) {
-                    ProgressRing(value: ringValue, ideal: ideal, symbol: IconMap.symbol(task.icon), tint: tint, size: 76, running: task.status == .running, done: task.isDone)
+                    ProgressRing(value: ringValue, ideal: ideal, symbol: IconMap.symbol(task.icon), tint: task.isDone ? .green : tint, size: 76, running: task.status == .running, done: task.isDone)
                     VStack(spacing: 4) {
                         Text(task.title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                         HStack(spacing: 6) {

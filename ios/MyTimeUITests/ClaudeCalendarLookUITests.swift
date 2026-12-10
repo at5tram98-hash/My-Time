@@ -43,6 +43,38 @@ final class ClaudeCalendarLookUITests: XCTestCase {
         app.swipeUp(); sleep(1); shot("task-2")
     }
 
+    /// 新しい予定の入力・検索・タスクの詳細
+    func testCaptureEditorSearchTask() {
+        let ev0 = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev0.waitForExistence(timeout: 15) { break }
+            app.terminate()
+        }
+        sleep(2)
+        let add = app.buttons["追加"].firstMatch
+        for _ in 0..<3 where !app.staticTexts["新しい予定"].exists { add.tap(); _ = app.staticTexts["新しい予定"].waitForExistence(timeout: 4) }
+        sleep(1); shot("editor-1")
+        app.swipeUp(); sleep(1); shot("editor-2")
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["キャンセル", "閉じる"])).firstMatch
+        if cancel.exists { cancel.tap(); sleep(1) }
+        let discard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "破棄")).firstMatch
+        if discard.waitForExistence(timeout: 2) { discard.tap() }
+        sleep(1)
+        app.buttons["検索"].firstMatch.tap(); sleep(2)
+        let field = app.searchFields.firstMatch.exists ? app.searchFields.firstMatch : app.textFields.firstMatch
+        if field.waitForExistence(timeout: 3) { field.tap(); field.typeText("ドイツ") }
+        sleep(2); shot("search-1")
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
+        app.launch(); sleep(5)
+        let todo = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "完了、")).firstMatch
+        if todo.waitForExistence(timeout: 5) { todo.tap(); sleep(2); shot("done-1")
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "レポートの見直し")).firstMatch
+            if row.waitForExistence(timeout: 3) { row.tap(); sleep(2); shot("taskdetail-1"); app.swipeUp(); sleep(1); shot("taskdetail-2") }
+        }
+    }
+
     /// 見本データなし：タスクの空の状態
     func testCaptureEmptyTasks() {
         app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
