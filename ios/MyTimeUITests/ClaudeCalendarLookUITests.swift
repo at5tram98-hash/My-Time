@@ -75,6 +75,42 @@ final class ClaudeCalendarLookUITests: XCTestCase {
         }
     }
 
+    /// これからの予定の詳細・タスクの入力・7日の表示
+    func testCaptureMore() {
+        let ev0 = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev0.waitForExistence(timeout: 15) { break }
+            app.terminate()
+        }
+        sleep(1)
+        let ev2 = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 グローバル経済")).firstMatch
+        if ev2.exists { ev2.tap(); sleep(2); shot("future-1"); app.swipeUp(); sleep(1); shot("future-2")
+            app.buttons["閉じる"].firstMatch.tap(); sleep(2)
+        }
+        let add = app.buttons["追加"].firstMatch
+        for _ in 0..<3 where !app.staticTexts["新しい予定"].exists { add.tap(); _ = app.staticTexts["新しい予定"].waitForExistence(timeout: 4) }
+        let seg = app.segmentedControls.buttons["タスク"].firstMatch
+        if seg.exists { seg.tap() } else { app.buttons.matching(NSPredicate(format: "label == %@", "タスク")).allElementsBoundByIndex.first { $0.frame.minY < 300 }?.tap() }
+        sleep(1)
+        // キーボードを閉じる（見出しを押す）
+        if app.keyboards.firstMatch.exists { app.staticTexts["新しいタスク"].firstMatch.tap() }
+        sleep(1); shot("taskeditor-1")
+        let sv = app.scrollViews.firstMatch.exists ? app.scrollViews.firstMatch : app.collectionViews.firstMatch
+        sv.swipeUp(); sleep(1); shot("taskeditor-2")
+        sv.swipeUp(); sleep(1); shot("taskeditor-3")
+        app.buttons["キャンセル"].firstMatch.tap(); sleep(1)
+        let discard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "破棄")).firstMatch
+        if discard.waitForExistence(timeout: 2) { discard.tap() }
+        sleep(1)
+        let up = app.buttons["週の表示へ"]
+        if up.exists { up.tap(); sleep(2)
+            let seven = app.buttons["7日表示にする"]
+            if seven.exists { seven.tap(); sleep(2) }
+            shot("week7-1")
+        }
+    }
+
     /// 見本データなし：タスクの空の状態
     func testCaptureEmptyTasks() {
         app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]

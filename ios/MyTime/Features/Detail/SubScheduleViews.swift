@@ -55,6 +55,13 @@ struct EventDayPreview: View {
                         }
                         .offset(x: gutter - 3, y: y(now) - 3.5)
                         .allowsHitTesting(false)
+                        // 時刻の欄に、いまの時刻を赤い札で（日の表示とそろえる）
+                        Text(model.hm(now)).font(.system(size: 10, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+                            .padding(.horizontal, 4).padding(.vertical, 1.5)
+                            .background(Capsule().fill(.red))
+                            .frame(width: gutter - 2, alignment: .trailing)
+                            .offset(y: y(now) - 8)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
@@ -82,7 +89,8 @@ struct EventDayPreview: View {
                 HStack(alignment: .top, spacing: 6) {
                     Text("\((firstHour + i) % 24):00").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                         .frame(width: gutter - 6, alignment: .trailing)
-                        .offset(y: -6)
+                        // 一番上の時刻は枠で切れないよう、線の下に置く
+                        .offset(y: i == 0 ? 1 : -6)
                     Rectangle().fill(Color(.separator).opacity(0.6)).frame(height: 0.5)
                 }
                 .frame(height: hourH, alignment: .top)
