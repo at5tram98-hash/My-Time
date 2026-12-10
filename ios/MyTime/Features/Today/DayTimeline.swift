@@ -752,6 +752,11 @@ struct TimelineBlock: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// 予定がいま進行中か（取り消し・翌日の計画は除く）
+    private var ongoing: Bool {
+        block.kind == .event && !block.struck && !block.tomorrow && block.start <= model.now && model.now < block.end
+    }
+
     enum Edge { case top, bottom }
     struct DragInfo: Equatable { var active = false; var edge: Edge?; var dy: CGFloat = 0 }
     @State private var drag = DragInfo()
@@ -913,11 +918,23 @@ struct TimelineBlock: View {
             if clash { shape.strokeBorder(Color.red, lineWidth: 2) }
             else if block.plannedOutline { shape.strokeBorder(block.color.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if block.running { shape.strokeBorder(Color.green, lineWidth: 2) }
+            // 進行中の予定：白いふちで「いま」をはっきり
+            else if ongoing && filled { shape.strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5) }
             else if block.tomorrow { shape.strokeBorder(Color.gray.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if !filled { shape.strokeBorder(Color(.separator).opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: block.kind == .session ? [3, 2] : [])) }
         }
         .opacity(block.faded && !filled ? 0.55 : block.person != nil && Prefs.dimOthers ? 0.6 : 1)
         .clipShape(shape)
+        // 進行中の予定：右下に「いま」の札
+        .overlay(alignment: .bottomTrailing) {
+            if ongoing && filled && h >= 40 {
+                Text("いま").font(.system(size: 10, weight: .heavy)).foregroundStyle(block.color.deepened)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(.white))
+                    .padding(5)
+                    .allowsHitTesting(false)
+            }
+        }
         // ほかの人の予定：右上に人のしるし（自分の予定には付けない）
         .overlay(alignment: .topTrailing) {
             if let p = block.person, h >= 22 {
