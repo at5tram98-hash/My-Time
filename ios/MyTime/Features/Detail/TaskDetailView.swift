@@ -139,6 +139,16 @@ struct TaskDetailView: View {
                             if task.flagged { StatusPill(text: "フラグ", color: .orange, symbol: "flag.fill") }
                         }
                         Text(when(task)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().multilineTextAlignment(.center)
+                        // 済んだタスク：予定の終わりと比べて、どれだけ早く／おそく終えたか
+                        if task.isDone, task.kind == .do, let pe = task.plannedEnd, let ae = task.actualEnd {
+                            let diff = Int((ae - pe) / MINUTE)
+                            let (text, color): (String, Color) = abs(diff) <= 1 ? ("予定どおりに終了", .green)
+                                : diff < 0 ? ("予定より\(lateText(-diff))早く終了", .green) : ("予定より\(lateText(diff))おそく終了", .orange)
+                            Label(text, systemImage: diff > 1 ? "clock.badge.exclamationmark" : "checkmark.seal")
+                                .font(.caption.weight(.semibold)).foregroundStyle(color)
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(Capsule().fill(color.opacity(0.14)))
+                        }
                     }
                     if task.status == .running || task.status == .paused {
                         // 経過時間を大きく（秒まで）
