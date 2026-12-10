@@ -45,7 +45,8 @@ struct PagedWeekStrip: View {
             HStack(spacing: 0) {
                 ForEach(0..<7, id: \.self) { i in
                     Text(DomainTime.weekdayJa[i]).font(.caption2.weight(.semibold))
-                        .foregroundStyle(i == 0 || i == 6 ? Color.secondary.opacity(0.7) : .secondary)
+                        // 日曜は赤、土曜は青（月の表示とそろえる）
+                        .foregroundStyle(i == 0 ? Color.red.opacity(0.75) : i == 6 ? Color.blue.opacity(0.75) : .secondary)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -110,7 +111,8 @@ struct PagedWeekStrip: View {
                     VStack(spacing: 2) {
                         Text("\(model.time.calendar.component(.day, from: model.time.date(d)))")
                             .font(.title3.weight(on || today ? .semibold : .regular)).monospacedDigit()
-                            .foregroundStyle(on ? (today ? Color.white : Color(.systemBackground)) : today ? Color.red : weekend ? Color.secondary : Color.primary)
+                            // 過ぎた日は薄く（今日から先が目に入る）
+                            .foregroundStyle(on ? AnyShapeStyle(today ? Color.white : Color(.systemBackground)) : today ? AnyShapeStyle(Color.red) : d < model.time.startOfDay(now) ? AnyShapeStyle(.tertiary) : weekend ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                             .frame(width: 38, height: 38)
                             .background {
                                 if on {
