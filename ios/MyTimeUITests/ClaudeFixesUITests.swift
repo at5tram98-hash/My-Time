@@ -98,6 +98,31 @@ final class ClaudeFixesUITests: XCTestCase {
         app.swipeUp(velocity: .slow); sleep(1); shot("spec-3")
     }
 
+    /// 生活の「夜」：ホーム → 始める → 1つ進める → 最後まで
+    func testNightRoutine() {
+        app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
+        app.launch()
+        sleep(4)
+        shot("night-row")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "工程・約")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap(); sleep(2)
+        shot("night-home")
+        app.swipeUp(velocity: .slow); sleep(1); shot("night-home-2")
+        app.swipeDown(velocity: .slow); sleep(1)
+        app.buttons["夜の準備を始める"].firstMatch.tap(); sleep(2)
+        shot("night-run")
+        app.buttons["できた"].firstMatch.tap(); sleep(1)
+        shot("night-run-2")
+        for _ in 0..<8 {
+            let b = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "できた", "終わり・おやすみ")).firstMatch
+            guard b.exists else { break }
+            b.tap(); usleep(400_000)
+        }
+        sleep(1)
+        shot("night-done")
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }

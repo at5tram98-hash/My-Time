@@ -16,6 +16,7 @@ enum LifeKey: String {
     case notificationPolicy = "iosNotificationPolicy"
     case autoDelete = "iosAutoDelete"
     case everydayBring = "iosEverydayBring"
+    case night = "iosNight"
 }
 
 /// いつもの持ち物（毎日・出かける日に確かめる物）。確認の印は日ごと

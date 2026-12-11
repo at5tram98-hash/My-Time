@@ -7,7 +7,7 @@ enum AppTab: String, Hashable { case calendar, tasks, more }
 /// その他タブの中で開く画面
 enum MoreRoute: Hashable { case review, settings, dayPlan, employers, payroll, specSettings, live, autoDelete }
 /// タスクタブの中の画面（朝・清掃はタスクとして扱う）
-enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings }
+enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings, night, nightRun }
 
 /// 開くシート（下から出る画面）
 enum SheetRoute: Identifiable, Hashable {
@@ -286,7 +286,7 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(400))
                 let route = args[i + 1]
                 if args.contains("-inMemory"),
-                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings][route] {
+                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night][route] {
                     router.openTasks(center)
                 } else {
                     router.sheet = ["quickAdd": .quickAdd, "planAssist": .planAssist, "settings": .settings, "inbox": .inbox][route]
@@ -409,6 +409,7 @@ struct RootView: View {
             }
         case "morning": router.openTasks(model.morning.active != nil ? .morningRun : .morning)
         case "belongings": router.openTasks(.belongings)
+        case "night": router.openTasks(model.night.active != nil ? .nightRun : .night)
         case "cleaning": router.openTasks(model.cleaning.active != nil ? .cleaningRun : .cleaning)
         case "payroll": router.openMore(.payroll)
         case "autodelete": router.openMore(.autoDelete)

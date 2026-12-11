@@ -9,6 +9,7 @@ struct LifeTaskRows: View {
     @AppStorage("life.showMorning") private var showMorning = true
     @AppStorage("life.showCleaning") private var showCleaning = true
     @AppStorage("life.showBelongings") private var showBelongings = true
+    @AppStorage("life.showNight") private var showNight = true
 
     var body: some View {
         let m = model.morning
@@ -18,6 +19,13 @@ struct LifeTaskRows: View {
         row(title: "朝", symbol: "sunrise.fill", tint: .orange, line: morningLine(m), running: m.active != nil,
             progress: m.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
             router.tasksPath = [m.active != nil ? .morningRun : .morning]
+        }
+        }
+        if showNight {
+        let n = model.night
+        row(title: "夜", symbol: "moon.stars.fill", tint: .indigo, line: nightLine(n), running: n.active != nil,
+            progress: n.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
+            router.tasksPath = [n.active != nil ? .nightRun : .night]
         }
         }
         if showCleaning {
@@ -47,6 +55,17 @@ struct LifeTaskRows: View {
             return "起床 \(d) \(model.hm(n))・\(m.enabledSteps.count)工程"
         }
         return "\(m.enabledSteps.count)工程・アラームなし"
+    }
+
+    private func nightLine(_ n: NightRoutine) -> String {
+        if let r = n.active, let c = r.current { return "進行中 \(r.index + 1)/\(r.steps.count)・\(c.name)" }
+        if n.startedToday(now: model.now, time: model.time) { return "今夜は済みました・\(n.enabledSteps.count)工程" }
+        if let at = n.nextStart(after: model.now, time: model.time) {
+            let t = model.time
+            let d = t.isSameDay(at, model.now) ? "今夜" : t.isSameDay(at, t.addDays(model.now, 1)) ? "明日の夜" : t.dayLabel(at)
+            return "\(d) \(model.hm(at))から・\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分"
+        }
+        return "\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分"
     }
 
     private func cleaningLine(_ b: CleaningBook) -> String {

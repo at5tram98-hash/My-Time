@@ -177,6 +177,8 @@ struct TasksScreen: View {
                 case .cleaning: CleaningHomeView()
                 case .cleaningRun: CleaningSessionView()
                 case .belongings: BelongingsView()
+                case .night: NightHomeView()
+                case .nightRun: NightRunView()
                 }
             }
         }
