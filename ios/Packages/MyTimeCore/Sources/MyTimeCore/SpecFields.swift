@@ -41,7 +41,21 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
     .assignment: [
         .init(key: "course", label: "授業", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil),
         .init(key: "dueAt", label: "提出期限", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: nil),
-        .init(key: "submitUrl", label: "提出URL", kind: .url, unit: nil, options: [], placeholder: nil, hint: nil)
+        .init(key: "submitUrl", label: "提出URL", kind: .url, unit: nil, options: [], placeholder: nil, hint: nil),
+        // グループ課題・発表をまとめた分
+        .init(key: "members", label: "分担（グループのとき）", kind: .members, unit: nil, options: [], placeholder: nil, hint: nil),
+        .init(key: "talkMinutes", label: "発表の持ち時間", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: nil)
+    ],
+    .planning: [
+        .init(key: "goal", label: "目的", kind: .text, unit: nil, options: [], placeholder: "例：来月の生活費を決める", hint: nil),
+        .init(key: "dueAt", label: "決める期限", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: nil),
+        .init(key: "budget", label: "予算", kind: .money, unit: "円", options: [], placeholder: nil, hint: nil),
+        .init(key: "steps", label: "段取り", kind: .list, unit: nil, options: [], placeholder: nil, hint: "調べる・比べる・決める など")
+    ],
+    .work: [
+        .init(key: "amount", label: "量", kind: .text, unit: nil, options: [], placeholder: "例：100件・3箱", hint: nil),
+        .init(key: "dueAt", label: "期限", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: nil),
+        .init(key: "tools", label: "使うもの", kind: .list, unit: nil, options: [], placeholder: nil, hint: nil)
     ],
     .exam: [
         .init(key: "examAt", label: "試験日時", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: nil),

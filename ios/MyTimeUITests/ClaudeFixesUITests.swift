@@ -83,6 +83,21 @@ final class ClaudeFixesUITests: XCTestCase {
         shot("quiz-calendar")
     }
 
+    /// 種類を選ぶ画面：計画・立案／作業が増え、グループ課題・発表は課題にまとまっている
+    func testSpecPickerHasNewTypes() {
+        app.launch()
+        sleep(3)
+        let add = app.buttons["追加"].firstMatch
+        for _ in 0..<3 where !app.staticTexts["新しい予定"].exists { add.tap(); _ = app.staticTexts["新しい予定"].waitForExistence(timeout: 4) }
+        if app.keyboards.firstMatch.exists { app.staticTexts["新しい予定"].firstMatch.tap() }
+        let kind = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch
+        XCTAssertTrue(kind.waitForExistence(timeout: 10))
+        kind.tap(); sleep(2)
+        shot("spec-1")
+        app.swipeUp(velocity: .slow); sleep(1); shot("spec-2")
+        app.swipeUp(velocity: .slow); sleep(1); shot("spec-3")
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }

@@ -57,8 +57,8 @@ let SPEC_KEYWORDS: [SpecTypeId: Rx] = [
     .shiftRequest: Rx("(シフト希望|希望シフト|シフト提出|シフトを提出)"),
     .payday: Rx("(給料日|給与日|締め日|給料|給与)"),
     .class: Rx("(授業|講義|ゼミ|[1-7１-７]限)"),
-    .assignment: Rx("(課題|宿題|提出物|レポート(?!.*論文))"),
-    .exam: Rx("(試験|テスト|中間|期末|小テスト)"),
+    .assignment: Rx("(課題|宿題|提出物|レポート(?!.*論文)|プレゼン|発表|スライド|グループ|班|共同|チーム課題)"),
+    .exam: Rx("(試験|テスト|中間|期末|小テスト|資格|検定|簿記|基本情報|宅建)"),
     .language: Rx("(TOEIC|TOEFL|英検|英語|英単語|語彙|リスニング|語学)", .caseInsensitive),
     .certification: Rx("(資格|検定|簿記|基本情報|宅建)"),
     .report: Rx("(論文|卒論|修論|長いレポート)"),
@@ -81,6 +81,8 @@ let SPEC_KEYWORDS: [SpecTypeId: Rx] = [
     .paperwork: Rx("(申請|手続き|手続|役所|書類|届け出|届出|窓口)"),
     .payment: Rx("(支払い|支払う|払う|振込|振り込み|引き落とし|料金)"),
     .leisure: Rx("(趣味|自由時間|休憩|休む|ゲーム|映画|のんびり|昼寝|散歩)"),
+    .planning: Rx("(計画|立案|プラン|予算|家計|財政|資金|貯金)"),
+    .work: Rx("(作業|入力|整理|仕分け|梱包|データ)"),
 ]
 
 let SPEC_PREP: [SpecTypeId: [PrepItem]] = [
@@ -93,7 +95,7 @@ let SPEC_PREP: [SpecTypeId: [PrepItem]] = [
 
 /// 種類の判定順（具体的なものを先に。Web 版と同じ）
 /// 廃止した「読書」「朝・帰宅・就寝ルーティン」は判定しない（朝は「朝」、掃除は「清掃」）
-let SPEC_ORDER: [SpecTypeId] = [.shiftRequest, .payday, .shift, .groupWork, .report, .exam, .assignment, .presentation, .language, .certification, .class, .shopping, .appointment, .trip, .transit, .belongings, .morning, .outing, .cleaning, .chores, .cooking, .workout, .project, .paperwork, .payment, .leisure]
+let SPEC_ORDER: [SpecTypeId] = [.shiftRequest, .payday, .shift, .report, .exam, .assignment, .planning, .language, .class, .shopping, .appointment, .trip, .transit, .belongings, .morning, .outing, .cleaning, .chores, .cooking, .workout, .project, .paperwork, .payment, .leisure, .work]
 
 public func detectSpec(_ s: String) -> SpecTypeId? {
     SPEC_ORDER.first { SPEC_BY_ID[$0]!.keywords.test(s) }
