@@ -153,6 +153,31 @@ final class ClaudeFixesUITests: XCTestCase {
         if b.exists { b.tap(); sleep(2); shot("m-run-2") }
     }
 
+    /// 予定の詳細・タスクの詳細を上から下まで撮る（情報の量を見直すため）
+    func testCaptureDetails() {
+        var ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev.waitForExistence(timeout: 15) { break }
+            app.terminate()
+            ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        }
+        ev.tap(); sleep(2)
+        let list = app.collectionViews.firstMatch
+        for k in 0..<3 { shot("ed-\(k)"); list.swipeUp(velocity: .slow); sleep(1) }
+        app.buttons["その他の操作"].firstMatch.tap(); sleep(1); shot("ed-menu")
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
+        app.launch(); sleep(5)
+        let todo = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "完了、")).firstMatch
+        if todo.waitForExistence(timeout: 5) { todo.tap(); sleep(2) }
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "レポートの見直し")).firstMatch
+        if row.waitForExistence(timeout: 5) { row.tap(); sleep(2) }
+        let l2 = app.collectionViews.firstMatch
+        for k in 0..<2 { shot("td-\(k)"); l2.swipeUp(velocity: .slow); sleep(1) }
+        app.buttons["その他の操作"].firstMatch.tap(); sleep(1); shot("td-menu")
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }

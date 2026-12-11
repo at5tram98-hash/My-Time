@@ -48,6 +48,15 @@ struct TaskDetailView: View {
                         Menu {
                             Button("複製", systemImage: "plus.square.on.square") { duplicate(task) }
                             ShareLink(item: shareText(task)) { Label("共有", systemImage: "square.and.arrow.up") }
+                            // 画面に並べていた、ときどき使う操作はここにまとめる
+                            if let anchor = taskAnchor(task) ?? task.onDay {
+                                Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: anchor, model: model) }
+                            }
+                            if task.kind == .do && task.specType != .morning && task.specType != .cleaning {
+                                Button(task.status == .notStarted ? "すでに始めています" : "実際の開始時刻を修正", systemImage: "clock.arrow.circlepath") { editActualStart = true }
+                            }
+                            Divider()
+                            Button(task.kind == .check ? "確認を削除" : "タスクを削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         } label: { Image(systemName: "ellipsis") }
                         .accessibilityLabel("その他の操作")
                     }
@@ -91,7 +100,8 @@ struct TaskDetailView: View {
 
     /// 時間のカード（予定・作業した時間・終わる見込み・見積・締切）
     private func timeCards(_ task: MTTask, subs: [MTSubtask], now: EpochMs) -> [TimeCard] {
-        var out = [TimeCard(title: "予定", symbol: "calendar", tint: .red, value: when(task), sub: nil)]
+        // 予定の時刻は見出しに出ているので、カードには重ねない
+        var out: [TimeCard] = []
         if task.status != .notStarted && task.kind == .do {
             out.append(TimeCard(title: "作業した時間", symbol: "timer", tint: .green, value: formatDuration(workedMs(task, at: now)),
                                 sub: task.estimateMinutes.map { "見積 \(formatDuration(EpochMs($0) * MINUTE))" }))
@@ -134,7 +144,8 @@ struct TaskDetailView: View {
                     VStack(spacing: 4) {
                         Text(task.title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                         HStack(spacing: 6) {
-                            StatusPill(text: statusText(task, delay: delay), color: statusColor(task, delay: delay))
+                            // 済みは輪のしるしで分かるので、状態の札は出さない
+                            if !task.isDone { StatusPill(text: statusText(task, delay: delay), color: statusColor(task, delay: delay)) }
                             if let spec = task.specType, let def = SPEC_BY_ID[spec] { StatusPill(text: def.name, color: def.tint, symbol: def.symbol) }
                             if task.flagged { StatusPill(text: "フラグ", color: .orange, symbol: "flag.fill") }
                         }
@@ -197,7 +208,7 @@ struct TaskDetailView: View {
                             Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
                         }
                     }
-                } footer: { Text("残りの長さはそのままに、開始と終了をずらします。") }
+                }
             }
 
             // 時間を決めたまだのタスク：遅れていなくても、すぐにずらせる
@@ -257,16 +268,13 @@ struct TaskDetailView: View {
                         }
                         .tint(tint)
                         .accessibilityLabel("実績")
-                        if let ideal {
-                            Text("理想の進み \(Int((ideal * 100).rounded()))%").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
                     }
                     if (progress.value ?? 0) >= 1 && task.status != .done {
                         Button { model.perform("完了しました") { try model.repo.completeFromProgress(task.id) } } label: {
                             Label("完了にする", systemImage: "checkmark.seal.fill")
                         }
                     }
-                } header: { Text("進み具合") } footer: { Text("サブタスクがないときは、どこまで進んだかを手で記録します。") }
+                } header: { Text("進み具合") }
             }
 
             if !model.belongingsSelection(source: "task:\(task.id)").isEmpty {
@@ -296,8 +304,9 @@ struct TaskDetailView: View {
                 } header: { Text("場所") }
             }
             // 時間・見積・締切は横にめくるカードで（縦に長くしない）。そのほかは下の一覧
+            let cards = timeCards(task, subs: subs, now: now)
+            if !cards.isEmpty {
             Section {
-                let cards = timeCards(task, subs: subs, now: now)
                 CardCarousel(count: cards.count, height: 104) { i in
                     let c = cards[i]
                     CarouselCard(title: c.title, symbol: c.symbol, tint: c.tint) {
@@ -308,6 +317,7 @@ struct TaskDetailView: View {
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
+            }
             }
             let hasMore = (task.category.map { !$0.isEmpty } ?? false) || task.extra?["alarm"]?.boolValue == true || !(task.extra?["notifies"]?.arrayValue ?? []).isEmpty
             if hasMore {
@@ -320,7 +330,8 @@ struct TaskDetailView: View {
                 }
             }
 
-            if task.kind == .do && canAddSubtask(task) {
+            // 済んだタスクで、サブタスクが無ければ欄ごと出さない
+            if task.kind == .do && canAddSubtask(task) && !(task.isDone && subs.isEmpty) {
                 Section {
                     ForEach(subs, id: \.id) { s in
                         Button {
@@ -359,8 +370,7 @@ struct TaskDetailView: View {
 
             // つながり：準備のもとの予定・カレンダーのその時刻へ
             let source = task.sourceEventId.flatMap { id in model.events.first { $0.id == id } }
-            let anchor = taskAnchor(task) ?? task.onDay
-            if source != nil || anchor != nil {
+            if source != nil {
                 Section {
                     if let source {
                         Button { router.open(.event(source.id)) } label: {
@@ -373,16 +383,6 @@ struct TaskDetailView: View {
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                    if let anchor {
-                        Button { router.openCalendar(at: anchor, model: model) } label: {
-                            HStack(spacing: 12) {
-                                RowIcon(symbol: "calendar.day.timeline.left", tint: .red)
-                                Text("カレンダーで見る").foregroundStyle(.primary)
-                                Spacer()
-                                Text(model.time.dayLabel(anchor)).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -399,12 +399,6 @@ struct TaskDetailView: View {
                             Link(destination: u) { Label(l["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? (u.host() ?? s), systemImage: "link") }
                         }
                     }
-                }
-            }
-            // 純正リマインダー・カレンダーと同じく、一番下に赤い削除（中央ぞろえ）
-            Section {
-                Button(role: .destructive) { confirmDelete = true } label: {
-                    Text(task.kind == .check ? "確認を削除" : "タスクを削除").font(.body.weight(.medium)).frame(maxWidth: .infinity)
                 }
             }
         }
@@ -428,17 +422,11 @@ struct TaskDetailView: View {
                 }
             } else if avail.contains(.start) {
                 BigActionButton(title: task.specType == .morning ? "朝の準備を始める" : task.specType == .cleaning ? "清掃を始める" : "開始", symbol: "play.fill", tint: .accentColor, prominent: true) { model.startTask(task, router: router) }
-                Button("すでに始めています") { editActualStart = true }
-                    .font(.subheadline).frame(minHeight: 44)
             } else if avail.contains(.undoFinish) {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
             if avail.contains(.undoStart) && task.status == .running && workedMs(task, at: model.now) < 2 * MINUTE {
                 Button("開始を取り消す") { run(task, .undoStart) }.font(.footnote).buttonStyle(.borderless)
-            }
-            if task.status != .notStarted && task.kind == .do {
-                Button("実際の開始時刻を修正") { editActualStart = true }
-                    .font(.subheadline).frame(minHeight: 44)
             }
         }
     }

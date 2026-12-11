@@ -16,6 +16,8 @@ struct EventDetailView: View {
     @State private var prepTitle = ""
     @FocusState private var prepFocused: Bool
     @State private var openBelongings = false
+    /// 「…」の「準備を追加」で入力欄を出す
+    @State private var addingPrep = false
     @State private var deleted = 0
     @State private var copyOccurrence: EventOccurrence?
     /// 繰り返しの予定の取り消しで「この回のみ／すべての回」を選ぶ
@@ -57,11 +59,13 @@ struct EventDetailView: View {
                                 }
                             }
                         }
-                        Section {
-                            actions(ev, displayed: displayed, parsed: parsed, start: start, end: end)
+                        if displayed.extra?["meetingUrl"]?.stringValue != nil {
+                            Section {
+                                actions(ev, displayed: displayed, parsed: parsed, start: start, end: end)
+                            }
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
                         }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
                         // 出発：いつ・どこから出るか（授業は日ごと・曜日ごとに決める。続く授業は出発しない）
                         if !struckNow, !displayed.allDay,
                            let occ = model.visibleEvents(from: start - 1, to: end + 1).first(where: { $0.masterId == ev.id && $0.start == start }) {
@@ -150,7 +154,7 @@ struct EventDetailView: View {
                         }
                         // この予定のための準備のタスク（文章で追加などで作ったもの）。押すとそのタスク
                         let prep = model.tasks.filter { $0.sourceEventId == ev.id && !$0.isCancelled }.sorted { (taskAnchor($0) ?? .max) < (taskAnchor($1) ?? .max) }
-                        if !prep.isEmpty || end > model.now {
+                        if !prep.isEmpty || addingPrep {
                             Section {
                                 ForEach(prep, id: \.id) { t in
                                     Button { router.open(.task(t.id)) } label: {
@@ -168,7 +172,7 @@ struct EventDetailView: View {
                                     }
                                 }
                                 // この予定の準備を書き足す（予定の日のタスクになる。続けて入力できる）
-                                if end > model.now {
+                                if end > model.now && (addingPrep || !prep.isEmpty) {
                                     HStack(spacing: 10) {
                                         Image(systemName: "plus.circle.fill").foregroundStyle(Color.accentColor)
                                         TextField("準備を追加（例：資料を印刷）", text: $prepTitle)
@@ -184,22 +188,8 @@ struct EventDetailView: View {
                                 }
                             }
                         }
-                        // カレンダーのその日・時刻で見る（検索や通知から開いたとき）
-                        Section {
-                            Button { router.openCalendar(at: start, model: model) } label: {
-                                Label("カレンダーで見る", systemImage: "calendar.day.timeline.left")
-                            }
-                        }
                         if !displayed.notes.isEmpty && !(cardCount >= 2 && !struckNow) {
                             Section("メモ") { Text(displayed.notes).textSelection(.enabled) }
-                        }
-                        // 純正カレンダーと同じく、一番下に赤い「予定を削除」（中央ぞろえ）
-                        Section {
-                            Button(role: .destructive) { confirmDelete = true } label: {
-                                Text(ev.recurrence == nil ? "予定を削除" : "予定を削除…")
-                                    .font(.body.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                            }
                         }
                     }
                     .contentMargins(.top, 0, for: .scrollContent)
@@ -213,7 +203,33 @@ struct EventDetailView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Button("編集") { router.open(.editor(EditorSeed(kind: .event, eventId: ev.id))) }
                     }
+                    // よく使わない操作は「…」にまとめる（詳細の画面を予定の中身だけにする）
+                    ToolbarItem(placement: .primaryAction) {
+                        let struck = isStruck(ev, parsed)
+                        Menu {
+                            Button("複製", systemImage: "plus.square.on.square") { duplicate(displayed, start: start, end: end) }
+                            Button("ほかの日へコピー", systemImage: "calendar.badge.plus") {
+                                copyOccurrence = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.id == occurrenceId || $0.masterId == ev.id && $0.start == start }
+                            }
+                            ShareLink(item: shareText(displayed, start: start, end: end)) { Label("共有", systemImage: "square.and.arrow.up") }
+                            Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: start, model: model) }
+                            if end > model.now { Button("準備を追加", systemImage: "checklist") { addingPrep = true; prepFocused = true } }
+                            Divider()
+                            Button(struck ? "中止をやめる" : "中止にする", systemImage: struck ? "arrow.uturn.backward" : "strikethrough") {
+                                if struck { setStruck(ev, originalStart: ev.isStruckAll ? nil : parsed?.originalStart, false) }
+                                else if ev.recurrence != nil && parsed != nil { askStrike = true }
+                                else { setStruck(ev, originalStart: nil, true) }
+                            }
+                            Button(ev.recurrence == nil ? "予定を削除" : "予定を削除…", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                        } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("その他の操作")
+                    }
                 }
+                .confirmationDialog("繰り返しの予定を中止します", isPresented: $askStrike, titleVisibility: .visible) {
+                    Button("この回のみ中止") { setStruck(ev, originalStart: parsed?.originalStart, true) }
+                    Button("すべての回を中止") { setStruck(ev, originalStart: nil, true) }
+                    Button("キャンセル", role: .cancel) {}
+                } message: { Text("予定を中止にします。削除はせず、灰色にして線を引きます。") }
                 // 削除の確認は画面の中央に（吹き出しがずれたり重なったりしない）
                 .alert(ev.recurrence == nil ? "この予定を削除しますか？" : "繰り返しの予定を削除します", isPresented: $confirmDelete) {
                     if let p = parsed, ev.recurrence != nil {
@@ -296,7 +312,8 @@ struct EventDetailView: View {
                 }
                 // 人と今の状態を1行に（枠や塗りは付けず、文字だけ）
                 HStack(spacing: 10) {
-                    if model.calendars.count > 1 {
+                    // 人は、ほかの人の予定のときだけ（自分の予定に「自分」を出さない）
+                    if model.calendars.count > 1 && model.isOtherPerson(ev.calendarId) {
                         PersonLabel(calendar: model.calendar(ev.calendarId), size: 20)
                             .font(.subheadline.weight(.medium))
                             .saturation(struck ? 0 : 1)
@@ -318,12 +335,6 @@ struct EventDetailView: View {
                             }
                         }
                         .frame(height: 6)
-                        HStack {
-                            Text(model.hm(start)); Spacer()
-                            Text("\(Int(f * 100))%").fontWeight(.semibold).foregroundStyle(tint)
-                            Spacer(); Text(model.hm(end))
-                        }
-                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     }
                     .padding(.top, 2)
                     .accessibilityElement(children: .ignore)
@@ -374,7 +385,6 @@ struct EventDetailView: View {
                     } else if let a = place?.address, !a.isEmpty {
                         Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    Text("押すと Apple マップで開きます").font(.caption2).foregroundStyle(.tertiary)
                 }
             case "bring":
                 CarouselCard(title: "持ち物", symbol: "bag.fill", tint: .brown, action: { openBelongings = true }) {
@@ -424,8 +434,7 @@ struct EventDetailView: View {
             if let url = displayed.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
                 primaryButton("参加する", "video.fill") { openURL(u) }
             }
-            // 経路のボタンは出さない（場所は下の Apple マップのプレビューから）
-            secondaryActions(ev, displayed: displayed, parsed: parsed, start: start, end: end)
+            // 複製・ほかの日へ・共有・中止は右上の「…」へ（ここに並べると情報が多すぎるため）
         }
         .padding(.vertical, 2)
         .animation(Motion.pop, value: isStruck(ev, parsed))

@@ -57,10 +57,7 @@ struct SpecPanel: View {
                 Spacer()
                 if let p = str("period") { metric("時限", p, symbol: "number") }
             }
-            // 次の小テスト（回ごとに付けたもの。これまでの1件も読む）
-            if let q = ClassQuiz.items(details, time: model.time).first(where: { $0.day >= model.time.startOfDay(model.now) }) {
-                quizBanner(q.day, scope: q.scope)
-            }
+            // 小テストは授業の詳細の「小テスト」の欄に出す（ここに重ねて出さない）
         case .shift:
             let wage = details["hourlyWage"]?.doubleValue
             let brk = Int(details["breakMinutes"]?.intValue ?? 0)

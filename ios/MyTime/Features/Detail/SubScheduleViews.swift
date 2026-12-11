@@ -29,7 +29,8 @@ struct EventDayPreview: View {
 
     var body: some View {
         let w = window
-        let hourH: CGFloat = min(88, max(44, 340 / CGFloat(w.hours)))
+        // 小さめに（予定の詳細の中の見本。詳しくは押して開く）
+        let hourH: CGFloat = min(60, max(36, 220 / CGFloat(w.hours)))
         let winEnd = w.start + EpochMs(w.hours) * HOUR
         let items = SubSchedule.items(event.extra)
         let total = max(1, Int((end - start) / MINUTE))

@@ -67,8 +67,6 @@ struct ClassQuizSection: View {
             }
         } header: {
             Text("小テスト")
-        } footer: {
-            Text("付けた回は、カレンダーに「小テスト」と出て、前の日の20時に知らせます。")
         }
         .onAppear { scope = here?.scope ?? "" }
     }
