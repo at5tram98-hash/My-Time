@@ -60,6 +60,29 @@ final class ClaudeFixesUITests: XCTestCase {
         }
     }
 
+    /// 授業の詳細の「小テスト」：1回押すと付き、範囲を書け、カレンダーの札に橙の「小テスト」が出る
+    func testClassQuizToggle() {
+        var ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev.waitForExistence(timeout: 15) { break }
+            app.terminate()
+            ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        }
+        ev.tap()
+        let list = app.collectionViews.firstMatch
+        let toggle = app.buttons["classQuizToggle"]
+        for _ in 0..<6 where !(toggle.exists && toggle.isHittable) { list.swipeUp(velocity: .slow); sleep(1) }
+        shot("quiz-off")
+        toggle.tap(); sleep(1)
+        let field = app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "範囲")).firstMatch
+        if field.waitForExistence(timeout: 3) { field.tap(); field.typeText("第5回\n"); sleep(1) }
+        shot("quiz-on")
+        app.buttons["閉じる"].firstMatch.tap()
+        sleep(2)
+        shot("quiz-calendar")
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }

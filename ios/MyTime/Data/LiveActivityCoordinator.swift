@@ -327,7 +327,7 @@ final class LiveActivityCoordinator {
             let room = rawRoom.map(Self.roomText)
             let from = c.start - EpochMs(prefs.classLeadMinutes) * MINUTE
             let until = min(c.end, c.start + EpochMs(prefs.classEndAfterStart) * MINUTE)
-            let quiz = c.event.extra?["spec"]?["details"]?["quizAt"]?.intValue.map { time.isSameDay($0, c.start) } ?? false
+            let quiz = ClassQuiz.on(c.event, day: c.start, time: time) != nil
             let t = timed(start: c.start, end: until)
             // 同じ日のこの後の授業（授業中・休み時間に「次」が分かる）
             let after: String? = privacy ? nil : LivePlanner.followingClass(after: c, in: occ, isClass: isClass, time: time)

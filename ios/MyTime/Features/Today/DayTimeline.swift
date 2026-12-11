@@ -601,8 +601,8 @@ struct DayTimeline: View {
         var m: [Meta] = []
         if let r = e.classInfo?["room"]?.stringValue, !r.isEmpty { m.append(Meta(symbol: "door.left.hand.open", text: compactRoom(r))) }
         // その日に小テストがあれば目立たせる
-        if let q = e.extra?["spec"]?["details"]?["quizAt"]?.intValue, model.time.isSameDay(q, day) {
-            let scope = e.extra?["spec"]?["details"]?["quizScope"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        if let q = ClassQuiz.on(e, day: day, time: model.time) {
+            let scope = q.scope
             m.insert(Meta(symbol: "pencil.and.list.clipboard", text: "小テスト" + (scope.map { "・\($0)" } ?? "")), at: 0)
         }
         // 詳細スケジュール：件数と最初の予定（予定の中の予定）
@@ -882,6 +882,13 @@ struct TimelineBlock: View {
                     if compact {
                         Text(model.hm(block.start)).font(.caption2).monospacedDigit().foregroundStyle(sub).lineLimit(1)
                     }
+                    // 小テストの回：補足が入らない短い札でも分かるよう、題名の横に橙の印
+                    if block.meta.contains(where: { $0.symbol == "pencil.and.list.clipboard" }) && (compact || metaRows == 0) {
+                        Text("小テスト").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange))
+                            .fixedSize()
+                    }
                     if block.pending { PendingBadge(compact: h < 40) }
                 }
                 .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
@@ -891,9 +898,18 @@ struct TimelineBlock: View {
                 }
                 // 場所・持ち物・メモ（入る分だけ）
                 ForEach(Array(block.meta.prefix(metaRows).enumerated()), id: \.offset) { _, m in
-                    Label(m.text, systemImage: m.symbol)
-                        .labelStyle(CompactLabel())
-                        .font(.caption2).foregroundStyle(sub).lineLimit(1)
+                    if m.symbol == "pencil.and.list.clipboard" {
+                        // 小テストは目立つ橙の札で
+                        Label(m.text, systemImage: m.symbol)
+                            .labelStyle(CompactLabel())
+                            .font(.caption2.weight(.bold)).foregroundStyle(.white).lineLimit(1)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange))
+                    } else {
+                        Label(m.text, systemImage: m.symbol)
+                            .labelStyle(CompactLabel())
+                            .font(.caption2).foregroundStyle(sub).lineLimit(1)
+                    }
                 }
                 if clash {
                     Label("重なり", systemImage: "exclamationmark.triangle.fill").font(.caption2.weight(.bold)).foregroundStyle(filled ? .white : .red)

@@ -68,6 +68,8 @@ struct EventDetailView: View {
                             let _ = model.departureRevision
                             DepartureSection(occurrence: occ, leave: Departure.leave(for: occ),
                                              continues: Departure.isClass(occ.event) && Departure.continuesClass(occ))
+                            // 授業：この回の小テスト
+                            if Departure.isClass(occ.event) { ClassQuizSection(occurrence: occ) }
                         }
                         // 勤務：勤務先の条件で給与を計算し、出勤・退勤を記録する
                         if isShift(ev, model: model) {

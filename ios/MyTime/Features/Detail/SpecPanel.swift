@@ -57,8 +57,9 @@ struct SpecPanel: View {
                 Spacer()
                 if let p = str("period") { metric("時限", p, symbol: "number") }
             }
-            if let q = date("quizAt") {
-                quizBanner(q, scope: str("quizScope"))
+            // 次の小テスト（回ごとに付けたもの。これまでの1件も読む）
+            if let q = ClassQuiz.items(details, time: model.time).first(where: { $0.day >= model.time.startOfDay(model.now) }) {
+                quizBanner(q.day, scope: q.scope)
             }
         case .shift:
             let wage = details["hourlyWage"]?.doubleValue

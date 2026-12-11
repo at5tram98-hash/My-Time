@@ -34,10 +34,10 @@ enum NotificationScheduler {
             let isClass = kind == .class || ev.specType == .class
             let isShift = kind == .job || ev.specType == .shift
             // 小テストの前の日の夜（20時）に知らせる
-            if let q = ev.extra?["spec"]?["details"]?["quizAt"]?.intValue, time.isSameDay(q, e.start) {
+            if let q = ClassQuiz.on(ev, day: e.start, time: time) {
                 let eve = time.at(day: time.addDays(e.start, -1), hour: 20)
                 if eve > now {
-                    let scope = ev.extra?["spec"]?["details"]?["quizScope"]?.stringValue.flatMap { $0.isEmpty ? nil : "範囲 \($0)" }
+                    let scope = q.scope.map { "範囲 \($0)" }
                     out.append(Plan(id: "quiz:\(e.id)", title: "\(e.title)の小テスト", body: [range(e.start, e.end), scope].compactMap { $0 }.joined(separator: "・"), at: eve, subtitle: "明日の授業で実施", calendarID: ev.calendarId))
                 }
             }
@@ -59,7 +59,7 @@ enum NotificationScheduler {
                 if let name = ev.employerId.flatMap({ employers[$0] }), !e.title.contains(name) { parts.append(name) }
                 if ev.extra?["shiftPending"]?.boolValue == true { parts.append("シフト調整中") }
             }
-            if isClass, let q = ev.extra?["spec"]?["details"]?["quizAt"]?.intValue, time.isSameDay(q, e.start) {
+            if isClass, ClassQuiz.on(ev, day: e.start, time: time) != nil {
                 parts.append("小テストあり")
             }
             let what = isShift && !e.title.contains("勤務") ? "\(e.title)の勤務" : e.title
