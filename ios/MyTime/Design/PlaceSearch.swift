@@ -228,7 +228,10 @@ struct PlaceTravelScreen: View {
                     if calculating && travel == nil {
                         SkeletonBlock(cornerRadius: 5).frame(width: 120, height: 22)
                     } else {
-                        Text(travel.map { "移動 \(durationLabel($0))" } ?? "移動なし").font(.title3.weight(.semibold)).monospacedDigit()
+                        // 空のときは「いつもの移動時間」（設定）で出発を出す。0 は「出発しない」
+                        Text(travel.map { $0 == 0 ? "移動なし（出発しない）" : "移動 \(durationLabel($0))" }
+                             ?? (Departure.settings.defaultTravelMinutes.map { "いつもの移動 \(durationLabel($0))" } ?? "移動なし"))
+                            .font(.title3.weight(.semibold)).monospacedDigit()
                             .contentTransition(.numericText())
                     }
                     if let t = travel, t > 0 {
@@ -249,7 +252,7 @@ struct PlaceTravelScreen: View {
                         .background(Capsule().fill(Color(.tertiarySystemFill)))
                 }
             }
-            GlassSlider(value: Binding(get: { travel ?? 0 }, set: { travel = $0 == 0 ? nil : $0 }),
+            GlassSlider(value: Binding(get: { travel ?? Departure.settings.defaultTravelMinutes ?? 0 }, set: { travel = $0 }),
                         steps: Array(stride(from: 0, through: 120, by: 5)),
                         label: { $0 == 0 ? "なし" : durationLabel($0) },
                         tint: .orange, symbol: mode.symbol, title: "直す")

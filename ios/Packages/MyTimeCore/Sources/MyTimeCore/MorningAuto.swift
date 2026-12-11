@@ -67,16 +67,21 @@ public enum MorningAuto {
             $0.event.specType != .morning && $0.event.extra?["excludeMorning"]?.boolValue != true &&
             $0.start >= day && $0.start < end && $0.end > $0.start
         }.map {
-            MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
-                          travelMinutes: travel($0.event.travelMinutes, place: $0.event.placeName))
+            // 出発の決まり（授業の手の時刻・既定の移動時間）があればそれを使う。朝は出発の時刻に間に合うように置く
+            let leave = Departure.leave(for: $0)
+            return MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
+                          travelMinutes: leave.map { $0.minutes } ?? travel($0.event.travelMinutes, place: $0.event.placeName))
         }
         anchors += tasks.compactMap { task in
             guard task.kind == .do, !task.isDone, !task.isArchived, !task.isCancelled,
                   task.specType != .morning, !task.isAutoMorning, task.calendarId != MTCalendar.mioId,
                   task.extra?["allDay"]?.boolValue != true, task.extra?["excludeMorning"]?.boolValue != true,
                   let start = task.plannedStart, start >= day, start < end else { return nil }
+            let place = task.extra?["place"]?["name"]?.stringValue ?? task.location
+            // 場所のあるタスクも、移動時間が空なら既定の移動時間で考える
+            let fallback = (place ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || place == Departure.settings.home ? nil : Departure.settings.defaultTravelMinutes
             return MorningAnchor(id: "task:\(task.id)", kind: .task, title: task.title, start: start,
-                                 travelMinutes: travel(task.travelMinutes, place: task.extra?["place"]?["name"]?.stringValue ?? task.location))
+                                 travelMinutes: task.travelMinutes ?? fallback ?? travel(nil, place: place))
         }
         return anchors.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }

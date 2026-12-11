@@ -15,6 +15,8 @@ final class AppModel {
     /// 画面に出す予定・タスク（自動削除で片づけたものは含まない）
     private(set) var tasks: [MTTask] = []
     private(set) var events: [MTEvent] = []
+    /// 出発の決まり（授業の出発時刻など）を変えたら増やす。出発を出す画面が描き直される
+    var departureRevision = 0
     /// 自動削除で片づけた予定・タスク（1か月は分析のために中に残す）
     private(set) var archivedTasks: [MTTask] = []
     private(set) var archivedEvents: [MTEvent] = []
@@ -71,6 +73,12 @@ final class AppModel {
     }
 
     private func load() {
+        // 出発の決まりが同じ日の授業の並びを見られるように（読み直すたびに覚えた分を捨てる）
+        departureRevision &+= 1
+        Departure.setDayProvider(time: time) { [weak self] day in
+            guard let self, Thread.isMainThread else { return nil }
+            return MainActor.assumeIsolated { self.visibleEvents(from: day, to: day + DAY) }
+        }
         let allTasks = repo.tasks(), allEvents = repo.events()
         tasks = allTasks.filter { !$0.isArchived }
         archivedTasks = allTasks.filter(\.isArchived)

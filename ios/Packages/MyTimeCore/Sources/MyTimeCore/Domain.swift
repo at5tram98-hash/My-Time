@@ -449,13 +449,10 @@ public extension MTEvent {
 }
 
 public extension EventOccurrence {
-    var departureTime: EpochMs? {
-        guard let minutes = event.travelMinutes, minutes > 0 else { return nil }
-        let (duration, invalidDuration) = EpochMs(minutes).multipliedReportingOverflow(by: MINUTE)
-        guard !invalidDuration else { return nil }
-        let (departure, invalidDeparture) = start.subtractingReportingOverflow(duration)
-        return invalidDeparture ? nil : departure
-    }
+    /// 出発の時刻（授業の続き・手で決めた時刻・既定の移動時間を含む。決まりは Departure）
+    var departureTime: EpochMs? { Departure.leave(for: self)?.at }
+    /// 出発までの移動の分（出発するときだけ）
+    var departureMinutes: Int? { Departure.leave(for: self)?.minutes }
 
     /// この回が取り消されているか
     var isStruck: Bool {

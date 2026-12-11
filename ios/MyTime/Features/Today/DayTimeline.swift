@@ -317,7 +317,7 @@ struct DayTimeline: View {
         let end = day + 23 * HOUR
         guard cursor < end else { return [] }
         let mine = events.filter { !$0.event.allDay && !$0.isStruck && !model.isOtherPerson($0.event.calendarId) && $0.start < d1 && $0.end > day }
-        let busy = (mine.map { ($0.start - EpochMs($0.event.travelMinutes ?? 0) * MINUTE, $0.end) }
+        let busy = (mine.map { ($0.departureTime ?? $0.start, $0.end) }
             + tasks.compactMap { t in t.isDone ? nil : t.plannedStart.flatMap { s in t.plannedEnd.map { (s, $0) } } })
             .filter { $0.0 < end && $0.1 > cursor }
             .sorted { $0.0 < $1.0 }
@@ -505,7 +505,7 @@ struct DayTimeline: View {
             let symbol = e.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar"
             let id = "event:\(e.id)"
             add(0, Draft(item: TimedItem(id: id, start: e.start, end: e.end)) { p in
-                Block(id: id, kind: .event, refId: e.id, title: e.title, start: e.start, end: e.end, plannedEnd: e.end, color: color, symbol: symbol, lane: 0, placed: p, faded: e.end <= now, running: false, meta: eventMeta(e.event), pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck ? nil : e.event.travelMinutes.flatMap { $0 > 0 ? $0 : nil })
+                Block(id: id, kind: .event, refId: e.id, title: e.title, start: e.start, end: e.end, plannedEnd: e.end, color: color, symbol: symbol, lane: 0, placed: p, faded: e.end <= now, running: false, meta: eventMeta(e.event), pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck ? nil : e.departureMinutes)
             })
         }
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

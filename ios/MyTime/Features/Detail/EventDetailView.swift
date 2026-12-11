@@ -62,6 +62,13 @@ struct EventDetailView: View {
                         }
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
+                        // 出発：いつ・どこから出るか（授業は日ごと・曜日ごとに決める。続く授業は出発しない）
+                        if !struckNow, !displayed.allDay,
+                           let occ = model.visibleEvents(from: start - 1, to: end + 1).first(where: { $0.masterId == ev.id && $0.start == start }) {
+                            let _ = model.departureRevision
+                            DepartureSection(occurrence: occ, leave: Departure.leave(for: occ),
+                                             continues: Departure.isClass(occ.event) && Departure.continuesClass(occ))
+                        }
                         // 勤務：勤務先の条件で給与を計算し、出勤・退勤を記録する
                         if isShift(ev, model: model) {
                             ShiftWorkSection(event: ev, start: start, end: end)
@@ -359,8 +366,8 @@ struct EventDetailView: View {
             case "place":
                 CarouselCard(title: "場所", symbol: "mappin.and.ellipse", tint: .red, action: { if let place { Task { await AppleMaps.open(place) } } }) {
                     Text(place?.name ?? "").font(.headline).lineLimit(2)
-                    if let m = ev.travelMinutes, m > 0 {
-                        Label("\(model.hm(start - EpochMs(m) * MINUTE))に出発・移動\(durationLabel(m))", systemImage: "tram.fill")
+                    if let o = occ, let leave = o.departureTime, let m = o.departureMinutes {
+                        Label("\(model.hm(leave))に出発・移動\(durationLabel(m))", systemImage: "tram.fill")
                             .font(.subheadline).foregroundStyle(.orange).labelStyle(CompactLabel())
                     } else if let a = place?.address, !a.isEmpty {
                         Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(2)

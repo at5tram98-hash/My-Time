@@ -381,7 +381,7 @@ struct EditorView: View {
             // 場所と移動は別の画面で（検索・地図・移動時間。編集の画面をすっきりさせる）
             NavigationLink { PlaceTravelScreen(place: $place, travel: $travel, start: start, history: placeHistory) } label: {
                 // 移動時間を先に（場所の名前が長くても、数値と単位が切れないように）
-                row("場所と移動", "mappin.and.ellipse", .red, value: [travel.map { "移動" + Self.span($0) }, place?.name].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
+                row("場所と移動", "mappin.and.ellipse", .red, value: [travel.map { $0 == 0 ? "移動なし" : "移動" + Self.span($0) }, place?.name].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
                     .betaAnimation(value: travel)
             }
             NavigationLink { NotifyPicker(selection: $notifies, base: kind == .event ? "予定の開始" : isCheck ? "確認の時刻" : "開始の時刻") } label: {

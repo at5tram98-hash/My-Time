@@ -92,8 +92,7 @@ struct NowTicker: View {
         let upcoming = mine.filter { $0.start > now }
 
         // 1. 出発の時刻（移動時間のある次の予定。出発の2時間前から）
-        if let o = upcoming.first(where: { ($0.event.travelMinutes ?? 0) > 0 && $0.start < d1 }) {
-            let leave = o.start - EpochMs(o.event.travelMinutes ?? 0) * MINUTE
+        if let o = upcoming.first(where: { $0.departureTime != nil && $0.start < d1 }), let leave = o.departureTime {
             let left = Int((leave - now) / MINUTE)
             if left <= 120 {
                 out.append(Item(id: "leave:\(o.id)", symbol: left <= 0 ? "figure.walk.departure" : "tram.fill", tint: left <= 10 ? .red : .orange,

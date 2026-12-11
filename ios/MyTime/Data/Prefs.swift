@@ -12,6 +12,9 @@ enum Prefs {
     static let tickerOn = "pref.tickerOn"            // 今日のお知らせの行
     static let tickerSeconds = "pref.tickerSeconds"  // お知らせが変わる間隔（秒）
     static let otherPeople = "pref.otherPeople"      // ほかの人の予定：faint・normal・hidden
+    static let defaultTravel = "pref.defaultTravel"  // 移動時間が空の授業・場所のある予定の移動（分）。0 で付けない
+    static let classDepartWeekday = "pref.classDepartWeekday" // 授業の日の出発時刻（曜日 → 分）
+    static let classDepartDay = "pref.classDepartDay"         // 授業の日の出発時刻（その日の 0:00 → 分）
     static let weekFromToday = "pref.weekFromToday"  // 週表示は今日から（オフ：日曜から）
     static let haptics = "pref.haptics"              // 軽い振動
     static let bringAlarm = "pref.bringAlarm"        // 出発前に、持ち物の確認がまだなら鳴らす
@@ -37,5 +40,34 @@ enum Prefs {
         MorningAuto.leadMinutes = int(morningLead, 120)
         MorningAuto.wakeMargin = int(wakeMargin, 30)
         MorningAuto.firstAlarmLead = int(wakeLead, 15)
+        applyDeparture()
     }
+
+    /// 出発の決まり（既定の移動時間・授業の日の出発時刻）をコアへ
+    static func applyDeparture() {
+        let travel = int(defaultTravel, 30)
+        let wd = (UserDefaults.standard.dictionary(forKey: classDepartWeekday) as? [String: Int]) ?? [:]
+        let dd = (UserDefaults.standard.dictionary(forKey: classDepartDay) as? [String: Int]) ?? [:]
+        Departure.settings = DepartureSettings(
+            defaultTravelMinutes: travel > 0 ? travel : nil,
+            classWeekday: Dictionary(uniqueKeysWithValues: wd.compactMap { k, v in Int(k).map { ($0, v) } }),
+            classDay: Dictionary(uniqueKeysWithValues: dd.compactMap { k, v in EpochMs(k).map { ($0, v) } }))
+    }
+
+    /// 授業の日の出発時刻を決める（weekday を渡すと曜日ごと、day を渡すとその日だけ。minute が nil なら消す）
+    static func setClassDeparture(weekday: Int? = nil, day: EpochMs? = nil, minute: Int?) {
+        let key = day != nil ? classDepartDay : classDepartWeekday
+        var d = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        let k = day.map { String($0) } ?? String(weekday ?? 0)
+        d[k] = minute
+        // 過ぎた日の分は捨てる（増え続けないように）
+        if day != nil {
+            let old = EpochMs(Date().timeIntervalSince1970 * 1000) - 14 * DAY
+            d = d.filter { (EpochMs($0.key) ?? 0) >= old }
+        }
+        UserDefaults.standard.set(d, forKey: key)
+        applyDeparture()
+    }
+    static func classDeparture(weekday: Int) -> Int? { ((UserDefaults.standard.dictionary(forKey: classDepartWeekday) as? [String: Int]) ?? [:])[String(weekday)] }
+    static func classDeparture(day: EpochMs) -> Int? { ((UserDefaults.standard.dictionary(forKey: classDepartDay) as? [String: Int]) ?? [:])[String(day)] }
 }

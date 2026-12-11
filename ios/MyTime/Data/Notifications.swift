@@ -43,7 +43,7 @@ enum NotificationScheduler {
             }
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
-            if let tm = ev.travelMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
+            if let tm = e.departureMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
                 // 出発：純正の「出発時刻」と同じく、出発のときに知らせる
                 let (at, overflow) = leave.subtractingReportingOverflow(EpochMs(minutesBefore) * MINUTE)
                 if !overflow {

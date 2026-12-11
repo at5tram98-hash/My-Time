@@ -30,4 +30,37 @@ final class ClaudeFixesUITests: XCTestCase {
         // 時刻の欄は読み上げの対象外なので、画面を撮って目で確かめる
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = "bottom-\(name)"; a.lifetime = .keepAlways; add(a)
     }
+
+    /// 予定の詳細の「出発」：授業は出発の時刻を手で決められる
+    func testClassDepartureSection() {
+        var ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev.waitForExistence(timeout: 15) { break }
+            app.terminate()
+            ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        }
+        shot("cal-diamond")
+        ev.tap()
+        let title = app.staticTexts["出発"].firstMatch
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !title.isHittable { list.swipeUp(velocity: .slow); sleep(1) }
+        list.swipeUp(velocity: .slow); sleep(1)
+        shot("detail-departure")
+        let row = list.buttons.matching(NSPredicate(format: "label CONTAINS %@", "に出発")).firstMatch
+        if row.waitForExistence(timeout: 3) {
+            row.tap(); sleep(2); shot("departure-sheet")
+            // 毎週の出発を 8:05 などに決めて保存 → 詳細が「手動」になる
+            let save = app.buttons["保存"]
+            if save.waitForExistence(timeout: 3) {
+                let wheels = app.pickerWheels
+                if wheels.count >= 2 { wheels.element(boundBy: 1).adjust(toPickerWheelValue: "00") }
+                save.tap(); sleep(2); shot("detail-manual")
+            }
+        }
+    }
+
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
+    }
 }
