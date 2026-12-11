@@ -112,10 +112,10 @@ final class ClaudeFixesUITests: XCTestCase {
         app.swipeDown(velocity: .slow); sleep(1)
         app.buttons["夜の準備を始める"].firstMatch.tap(); sleep(2)
         shot("night-run")
-        app.buttons["できた"].firstMatch.tap(); sleep(1)
+        app.buttons["完了"].firstMatch.tap(); sleep(1)
         shot("night-run-2")
         for _ in 0..<8 {
-            let b = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "できた", "終わり・おやすみ")).firstMatch
+            let b = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "完了", "夜の準備を完了")).firstMatch
             guard b.exists else { break }
             b.tap(); usleep(400_000)
         }
@@ -137,6 +137,20 @@ final class ClaudeFixesUITests: XCTestCase {
         let shown = action.waitForExistence(timeout: 30)
         shot("lock-cover")
         if shown { action.tap(); sleep(2); shot("lock-after") }
+    }
+
+    /// 朝の画面（夜とそろえるため）
+    func testCaptureMorning() {
+        app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks", "-route", "morning"]
+        app.launch(); sleep(4)
+        shot("m-home")
+        app.swipeUp(velocity: .slow); sleep(1); shot("m-home-2")
+        app.swipeUp(velocity: .slow); sleep(1); shot("m-home-3")
+        app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast); sleep(1)
+        let start = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "始める")).firstMatch
+        if start.waitForExistence(timeout: 3) { start.tap(); sleep(2); shot("m-run") }
+        let b = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "始める")).firstMatch
+        if b.exists { b.tap(); sleep(2); shot("m-run-2") }
     }
 
     private func shot(_ name: String) {

@@ -15,7 +15,7 @@ struct NightHomeView: View {
         List {
             Section { hero(n) }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(EdgeInsets())
             Section {
                 Toggle(isOn: Binding(get: { n.startMinute != nil }, set: { on in var r = n; r.startMinute = on ? (r.startMinute ?? 22 * 60) : nil; model.saveNight(r) })) {
                     rowLabel("始める時刻に知らせる", "bell.fill", .indigo)
@@ -104,39 +104,56 @@ struct NightHomeView: View {
         }
     }
 
+    /// 朝の「今朝の準備」と同じ形（輪・工程の粒・大きなボタン）。色だけ夜の藍
     private func hero(_ n: NightRoutine) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(n.startedToday(now: model.now, time: model.time) ? "今夜は済みました" : "今夜の準備").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("約\(n.estimateMinutes())").font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
-                        Text("分").font(.title3.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    Text("\(n.enabledSteps.count)工程" + (n.startMinute.map { "・\(model.hm(model.time.startOfDay(model.now) + EpochMs($0) * MINUTE))から" } ?? ""))
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.85)).monospacedDigit()
+        let run = n.active
+        let done = n.startedToday(now: model.now, time: model.time) && run == nil
+        let steps = run?.steps ?? n.enabledSteps
+        let idx = run?.index ?? 0
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().stroke(Color(.tertiarySystemFill), lineWidth: 7)
+                    Circle().trim(from: 0, to: done ? 1 : steps.isEmpty ? 0 : Double(idx) / Double(steps.count))
+                        .stroke(Color.green.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: done ? "checkmark" : "moon.stars.fill")
+                        .font(.title3.weight(.bold)).foregroundStyle(done ? Color.green : Color.indigo)
                 }
-                Spacer()
-                Image(systemName: "moon.stars.fill").font(.system(size: 40)).foregroundStyle(.white.opacity(0.9))
-                    .symbolEffect(.pulse, options: .repeating.speed(0.4))
+                .frame(width: 62, height: 62)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(run != nil ? "準備中 \(min(idx + 1, steps.count))/\(steps.count)" : done ? "今夜の準備は済みました" : "今夜の準備")
+                        .font(.caption.weight(.bold)).foregroundStyle(.indigo)
+                    Text(run?.current?.name ?? "\(steps.count)工程").font(.title3.weight(.bold)).lineLimit(1)
+                    Text("約\(n.estimateMinutes())分" + (n.startMinute.map { "・\(model.hm(model.time.startOfDay(model.now) + EpochMs($0) * MINUTE))から" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                Spacer(minLength: 0)
+            }
+            if !steps.isEmpty && !done {
+                HStack(spacing: 4) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { i, _ in
+                        Capsule().fill(i < idx ? Color.indigo : i == idx && run != nil ? Color.indigo.opacity(0.6) : Color.indigo.opacity(0.15))
+                            .frame(height: i == idx && run != nil ? 8 : 5)
+                    }
+                }
+                .frame(height: 8)
             }
             Button {
                 model.startNight()
                 router.tasksPath = [.nightRun]
             } label: {
-                Label(n.active != nil ? "続ける" : "夜の準備を始める", systemImage: "play.fill")
-                    .font(.headline).frame(maxWidth: .infinity).frame(height: 50)
-                    .foregroundStyle(.indigo)
-                    .background(Capsule().fill(.white))
+                Label(run != nil ? "夜の準備を続ける" : done ? "もう一度始める" : "夜の準備を始める",
+                      systemImage: run != nil ? "arrow.forward.circle.fill" : "play.fill")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(.white)
+                    .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(PressableStyle())
             .disabled(n.enabledSteps.isEmpty)
         }
-        .padding(20)
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous)
-            .fill(LinearGradient(colors: [Color(red: 0.16, green: 0.14, blue: 0.42), .indigo], startPoint: .topLeading, endPoint: .bottomTrailing)))
-        .padding(.horizontal, 16)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func rowLabel(_ t: String, _ s: String, _ c: Color) -> some View {
@@ -185,13 +202,10 @@ struct NightRunView: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var feedback = 0
-    @State private var finished = false
     @State private var confirmStop = false
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.07, green: 0.06, blue: 0.2), Color(red: 0.16, green: 0.14, blue: 0.42)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+        Group {
             if let run = model.night.active {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     running(run, now: model.time.ms(ctx.date))
@@ -200,12 +214,13 @@ struct NightRunView: View {
                 done
             }
         }
-        .preferredColorScheme(.dark)
+        .navigationTitle("夜の準備")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(model.night.active != nil && model.night.lockPhone)
         .toolbar {
             if model.night.active != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("やめる", systemImage: "xmark") { confirmStop = true }
+                    Button("やめる", systemImage: "ellipsis.circle") { confirmStop = true }
                 }
             }
         }
@@ -214,7 +229,6 @@ struct NightRunView: View {
             Button("続ける", role: .cancel) {}
         }
         .sensoryFeedback(.success, trigger: feedback)
-        // スマホをロックする：終わるまで画面を消さない
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = model.night.lockPhone && model.night.active != nil
             // 実行中は下のタブを隠して、工程だけに集中する（画面の切り替えで出し直されるので少し後で）
@@ -226,74 +240,97 @@ struct NightRunView: View {
         }
     }
 
+    /// 朝の準備の画面と同じ並び（工程目・進み具合・現在の工程・次・完了・戻る／一時停止／スキップ）。色だけ夜の藍
     private func running(_ run: MorningRun, now: EpochMs) -> some View {
-        let total = max(1, run.steps.count)
-        let progress = Double(run.doneCount) / Double(total)
-        return VStack(spacing: 22) {
-            HStack {
-                Text("夜の準備").font(.headline).foregroundStyle(.white.opacity(0.8))
-                Spacer()
-                Text("\(min(run.index + 1, total)) / \(total)").font(.headline).monospacedDigit().foregroundStyle(.white.opacity(0.8))
-            }
-            ZStack {
-                Circle().stroke(.white.opacity(0.12), lineWidth: 14)
-                Circle().trim(from: 0, to: progress).stroke(Color.indigo.gradient, style: StrokeStyle(lineWidth: 14, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.smooth, value: progress)
-                VStack(spacing: 6) {
-                    if let cur = run.current {
-                        Text(cur.group).font(.subheadline.weight(.semibold)).foregroundStyle(Color(red: 0.72, green: 0.7, blue: 1))
-                        Text(cur.name).font(.system(size: 34, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                            .multilineTextAlignment(.center).minimumScaleFactor(0.6).lineLimit(2)
-                            .contentTransition(.opacity)
-                        Text(clock(run.stepElapsed(now: now))).font(.system(size: 26, weight: .medium, design: .rounded)).monospacedDigit()
-                            .foregroundStyle(run.isPaused ? .white.opacity(0.4) : .white.opacity(0.9))
-                            .contentTransition(.numericText())
-                        if let m = cur.plannedMinutes { Text("目安 \(m)分").font(.caption).foregroundStyle(.white.opacity(0.6)) }
-                    }
-                }
-                .padding(30)
-            }
-            .frame(width: 280, height: 280)
-            if let next = run.next {
-                Label("次：\(next.name)", systemImage: "arrow.turn.down.right").font(.subheadline).foregroundStyle(.white.opacity(0.7))
-            } else {
-                Label("これで最後です", systemImage: "moon.zzz.fill").font(.subheadline).foregroundStyle(.white.opacity(0.7))
+        VStack(spacing: 20) {
+            VStack(spacing: 6) {
+                Text("全\(run.steps.count)工程中 \(min(run.steps.count, run.index + 1))工程目").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                ProgressView(value: Double(run.doneCount), total: Double(max(1, run.steps.count))).tint(.green)
+                    .animation(Motion.value, value: run.doneCount)
             }
             Spacer(minLength: 0)
-            Button {
-                feedback += 1
-                withAnimation(.snappy) { model.advanceNight() }
-            } label: {
-                Label(run.next == nil ? "終わり・おやすみ" : "できた", systemImage: "checkmark")
-                    .font(.title3.weight(.bold)).frame(maxWidth: .infinity).frame(height: 60)
+            if let cur = run.current {
+                VStack(spacing: 8) {
+                    Text(run.isPaused ? "一時停止中" : "現在").font(.caption.weight(.bold)).foregroundStyle(.indigo)
+                    Text(cur.name).font(.system(size: 40, weight: .bold, design: .rounded)).multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.5).lineLimit(2)
+                        .id(cur.id)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .identity))
+                    Text(clock(run.stepElapsed(now: now))).font(.system(size: 30, weight: .medium, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(run.isPaused ? .secondary : .primary)
+                    if let m = cur.plannedMinutes { Text("目安 \(m)分").font(.caption).foregroundStyle(.secondary) }
+                }
+                if let n = run.next {
+                    Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Text("左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
+            Text("準備の経過 \(clock(run.elapsed(now: now)))" + (run.isPaused ? "（一時停止中）" : "")).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            Button { complete() } label: {
+                Label(run.next == nil ? "夜の準備を完了" : "完了", systemImage: "checkmark").font(.title3.weight(.bold))
+                    .symbolEffect(.bounce, value: run.index)
+                    .frame(maxWidth: .infinity, minHeight: 60)
                     .foregroundStyle(.white)
-                    .background(Capsule().fill(Color.indigo.gradient))
+                    .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(PressableStyle())
-            HStack(spacing: 28) {
-                Button("戻る", systemImage: "chevron.backward") { model.controlNight { $0.back(now: model.now) } }
-                    .disabled(run.index == 0)
-                Button(run.isPaused ? "再開" : "一時停止", systemImage: run.isPaused ? "play.fill" : "pause.fill") {
+            HStack(spacing: 10) {
+                small("戻る", "chevron.backward", disabled: run.index == 0) { model.controlNight { $0.back(now: model.now) } }
+                small(run.isPaused ? "再開" : "一時停止", run.isPaused ? "play.fill" : "pause.fill") {
                     model.controlNight { r in if r.isPaused { r.resume(now: model.now) } else { r.pause(now: model.now) } }
                 }
-                Button("スキップ", systemImage: "forward.end") { withAnimation(.snappy) { model.advanceNight(skipped: true) } }
+                small("スキップ", "forward.end.fill", disabled: run.current == nil) { withAnimation(.snappy) { model.advanceNight(skipped: true) } }
             }
-            .font(.subheadline).foregroundStyle(.white.opacity(0.8)).buttonStyle(.borderless)
         }
-        .padding(.horizontal, 24).padding(.bottom, 24).padding(.top, 8)
+        .padding()
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 40).onEnded { v in
+            guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+            if v.translation.width < 0 { complete() } else if run.index > 0 { model.controlNight { $0.back(now: model.now) } }
+        })
+        .background(alignment: .top) {
+            // 進むほど上から夜の色が広がる（朝の朝日と対になる）
+            LinearGradient(colors: [Color.indigo.opacity(0.2), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 120 + 380 * CGFloat(run.doneCount) / CGFloat(max(1, run.steps.count)))
+                .ignoresSafeArea()
+                .animation(Motion.value, value: run.doneCount)
+                .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.2), value: run.current?.id)
+    }
+
+    private func complete() {
+        feedback += 1
+        withAnimation(.snappy) { model.advanceNight() }
+    }
+
+    private func small(_ title: String, _ symbol: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.title3)
+                Text(title).font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
     }
 
     private var done: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "moon.zzz.fill").font(.system(size: 64)).foregroundStyle(.white)
+        VStack(spacing: 14) {
+            Image(systemName: "moon.zzz.fill").font(.system(size: 56)).foregroundStyle(.indigo)
                 .symbolEffect(.bounce, value: feedback)
-            Text("おやすみなさい").font(.largeTitle.weight(.bold)).foregroundStyle(.white)
+            Text("おやすみなさい").font(.title.weight(.bold))
             if let last = model.night.history.first, model.time.isSameDay(last.startedAt, model.now) {
-                Text("\(Int(last.elapsed(now: model.now) / MINUTE))分で\(last.measuredCount)工程").font(.headline).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
+                Text("\(Int(last.elapsed(now: model.now) / MINUTE))分で\(last.measuredCount)工程").font(.headline).foregroundStyle(.secondary).monospacedDigit()
             }
-            Button("閉じる") { dismiss() }.font(.headline).foregroundStyle(.white).padding(.top, 8)
+            Button("閉じる") { dismiss() }.font(.headline).padding(.top, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 
     private func clock(_ ms: EpochMs) -> String {

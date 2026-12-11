@@ -26,6 +26,7 @@ struct MorningHomeView: View {
     @AppStorage(Prefs.morningShake) private var morningShake = true
     @AppStorage(Prefs.morningFlip) private var morningFlip = true
     @AppStorage(Prefs.morningSpeak) private var morningSpeak = false
+    @AppStorage(PhoneLock.morningKey) private var lockMorning = false
     /// 自動の起床アラームを編集している日
     @State private var editingWakeDay: EpochMs?
     /// 起床アラームだけを出す（朝の画面の「起床アラーム」の行から開く詳細）
@@ -64,6 +65,20 @@ struct MorningHomeView: View {
             }
 
             if !alarmsOnly && (beta || showDeparture) { departureSection(r) }
+            // 夜と同じ「スマホをロックする」（準備を始める時刻から、始めるまで全面の画面と知らせ）
+            if !alarmsOnly {
+                Section {
+                    Toggle(isOn: $lockMorning) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 12) { RowIcon(symbol: "lock.iphone", tint: .red); Text("スマホをロックする") }
+                            Text("準備を始める時刻から、始めるまで数分おきに鳴らし、アプリを開くと全面の画面を出します。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(.red)
+                    .onChange(of: lockMorning) { _, _ in model.scheduleNotifications() }
+                }
+            }
             if !alarmsOnly {
                 Section {
                     if r.active == nil {
