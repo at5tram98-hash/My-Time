@@ -56,6 +56,8 @@ struct WeekTimeline: View {
                         }
                         .background(alignment: .topLeading) { gridLines }
                     }
+                    // 浮かぶタブバー・ボタンの下に 23時台が隠れないように
+                    .contentMargins(.bottom, 140, for: .scrollContent)
                     .guardsTaps()
                     .dockTabBarOnScroll()
                     .refreshable { await model.refreshAll() }

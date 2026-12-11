@@ -211,7 +211,8 @@ struct DayTimeline: View {
             .dockTabBarOnScroll()
             .modifier(HeaderFoldTracker(enabled: !beta))
             // 下に浮かぶ「今日」などに、最後の時間が隠れないように
-            .contentMargins(.bottom, beta ? 0 : 76, for: .scrollContent)
+            // 浮かぶタブバー・ボタンの下に 23時台が隠れないよう、どちらの見た目でも余白をとる
+            .contentMargins(.bottom, 140, for: .scrollContent)
             // 下に引っぱって最新に（予定・朝・ChatGPT・ロック画面）
             .refreshable { await model.refreshAll() }
             .scrollIndicators(.hidden)
