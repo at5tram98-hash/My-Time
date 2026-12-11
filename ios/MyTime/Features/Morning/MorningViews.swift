@@ -71,7 +71,7 @@ struct MorningHomeView: View {
                     Toggle(isOn: $lockMorning) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 12) { RowIcon(symbol: "lock.iphone", tint: .red); Text("スマホをロックする") }
-                            Text("準備を始める時刻から、始めるまで数分おきに鳴らし、アプリを開くと全面の画面を出します。")
+                            Text("始めるまで数分おきに鳴らします")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -238,7 +238,7 @@ struct MorningHomeView: View {
                     // 合計の見込み（実測の平均か目安）
                     if !beta {
                         let e = r.estimate()
-                        Text(e.unknown == 0 ? "・約\(e.minutes)分" : "・\(e.unknown)工程は未入力")
+                        Text(e.unknown == 0 ? "・約\(e.minutes)分" : "")
                             .monospacedDigit().contentTransition(.numericText())
                     }
                     Spacer()
@@ -535,9 +535,8 @@ struct MorningHomeView: View {
                         Text("\(minutes)分" + (routine.average(stepId: s.id) != nil ? "（平均）" : "（目安）"))
                             .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     }
-                } else if s.enabled {
-                    Label("時間が未入力", systemImage: "clock.badge.questionmark").font(.caption2).foregroundStyle(.orange)
                 }
+                // 時間が無い工程は、行ごとに「未入力」を並べない（見出しのカードで1回だけ知らせる）
             }
             Spacer(minLength: 0)
         }

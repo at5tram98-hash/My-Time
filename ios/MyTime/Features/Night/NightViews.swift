@@ -49,7 +49,7 @@ struct NightHomeView: View {
                 Toggle(isOn: Binding(get: { n.lockPhone }, set: { v in var r = n; r.lockPhone = v; model.saveNight(r) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         rowLabel("スマホをロックする", "lock.iphone", .red)
-                        Text("始める時刻から、始めるまで数分おきに鳴らします。始めたら終わるまで、この画面を全面に出します。")
+                        Text("始めるまで数分おきに鳴らします")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

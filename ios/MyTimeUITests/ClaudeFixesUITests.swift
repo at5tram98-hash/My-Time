@@ -142,7 +142,7 @@ final class ClaudeFixesUITests: XCTestCase {
     /// 朝の画面（夜とそろえるため）
     func testCaptureMorning() {
         app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks", "-route", "morning"]
-        app.launch(); sleep(4)
+        app.launch(); sleep(6)
         shot("m-home")
         app.swipeUp(velocity: .slow); sleep(1); shot("m-home-2")
         app.swipeUp(velocity: .slow); sleep(1); shot("m-home-3")
