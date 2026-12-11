@@ -204,6 +204,8 @@ struct RootView: View {
     @State private var showUndo = false
     /// 鳴っているアラーム（アプリを開いているとき）
     @State private var ringing: MTTask?
+    /// スマホをロックする：いまロックしているもの
+    @State private var lockTarget: LockTarget?
     @State private var fired = Set<String>()
 
     // 長い修飾の列を2つに分ける（CI の遅い機械で型の確認が時間切れにならないように）
@@ -351,6 +353,25 @@ struct RootView: View {
                     ringing = t
                 }
             }
+        }
+        // スマホをロックする：決めた時刻を過ぎて始めていなければ、全面の画面を出す（20秒ごと・開いたときに確かめる）
+        .task {
+            while !Task.isCancelled {
+                let t = PhoneLock.current(model: model, now: model.now)
+                if t?.id != lockTarget?.id { lockTarget = t }
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
+        .onChange(of: scenePhase) { _, p in if p == .active { lockTarget = PhoneLock.current(model: model, now: model.now) } }
+        .fullScreenCover(item: Binding(get: { ringing == nil ? lockTarget : nil }, set: { if $0 == nil { lockTarget = nil } })) { t in
+            PhoneLockCover(target: t, onAction: {
+                PhoneLock.act(t, model: model, router: router)
+                lockTarget = nil
+            }, onSnooze: {
+                PhoneLock.snooze(t.id, now: model.now)
+                lockTarget = nil
+            })
+            .environment(model)
         }
         .fullScreenCover(item: $ringing) { t in
             AlarmView(task: t, onStarted: { router.taskStarted($0, model: model) }) { ringing = nil }

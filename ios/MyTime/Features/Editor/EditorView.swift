@@ -63,6 +63,8 @@ struct EditorView: View {
     @State private var error: String?
     @State private var keyboardUp = false
     @State private var alarm = false
+    /// スマホをロックする（始めるまで全面の画面と知らせ）
+    @State private var lockPhone = false
     /// シフトの勤務先と調整中（新しいシフトは最初から調整中）
     @State private var employerId: String?
     @State private var shiftPending = true
@@ -397,6 +399,19 @@ struct EditorView: View {
                         }
                     }
                 }
+            }
+            if (kind == .task && hasTime && !isCheck) || (kind == .event && !allDay) {
+                Toggle(isOn: $lockPhone) {
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: "lock.iphone", tint: .red)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("スマホをロックする")
+                            Text(kind == .task ? "始めるまで、全面の画面と知らせが続きます" : "出発するまで、全面の画面と知らせが続きます")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .tint(.red)
             }
         }
         Section {
@@ -904,6 +919,7 @@ struct EditorView: View {
         } ?? []
         color = extra?["color"]?.stringValue
         alarm = extra?["alarm"]?.boolValue ?? false
+        lockPhone = extra?["lockPhone"]?.boolValue ?? false
         details = extra?["spec"]?["details"]?.objectValue ?? [:]
         // 持ち物は1か所に：以前の種類の項目（授業・通院の「持ち物」、旅行の「持ち物」）もここへまとめる
         bring = model.belongingsSelection(source: kind == .event ? "event:\(event.id)" : "task:\(task.id)")
@@ -989,6 +1005,7 @@ struct EditorView: View {
         }
         if kind == .event { extra["shiftPending"] = isShiftKind && shiftPending ? .bool(true) : nil }
         extra["alarm"] = kind == .task && alarm && (isCheck || hasTime) ? .bool(true) : nil
+        extra["lockPhone"] = lockPhone && ((kind == .task && hasTime && !isCheck) || (kind == .event && !allDay)) ? .bool(true) : nil
         extra["bring"] = .array(bring.map { .string($0.name) })
         extra["belongingIDs"] = .array(bring.map { .string($0.id) })
         extra["includeWorkplaceBelongings"] = .bool(includeWorkplaceBring)

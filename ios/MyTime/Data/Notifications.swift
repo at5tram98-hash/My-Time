@@ -200,6 +200,15 @@ enum NotificationScheduler {
                 }
             }
         }
+        // スマホをロックする：始めるまで、2分おきに鳴らし続ける（始めたら次の予約で消える）
+        for w in PhoneLock.windows(model: model, from: now, to: horizon).prefix(3) {
+            for k in 0..<PhoneLock.nagCount {
+                let at = w.since + EpochMs(k * PhoneLock.nagEvery) * MINUTE
+                guard at > now, at < w.until else { continue }
+                all.append(Plan(id: "lock:\(w.id)-\(k)", title: w.title, body: w.subtitle + (k > 0 ? "（\(k * PhoneLock.nagEvery)分過ぎ）" : ""),
+                                at: at, alarm: true, subtitle: k == 0 ? "スマホをロックする" : "まだ始めていません"))
+            }
+        }
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
         func coveredByAlarm(_ p: Plan) -> Bool {
             let c = AlarmService.confirmed

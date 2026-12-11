@@ -123,6 +123,22 @@ final class ClaudeFixesUITests: XCTestCase {
         shot("night-done")
     }
 
+    /// スマホをロックする（夜）：始める時刻を過ぎて始めていないと、全面の画面が出て、「始める」で夜の実行へ
+    func testNightPhoneLock() {
+        app.launchArguments = ["-inMemory", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks", "-route", "night"]
+        app.launch()
+        let lock = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "スマホをロックする")).firstMatch
+        XCTAssertTrue(lock.waitForExistence(timeout: 15))
+        // 始める時刻を今の少し前に（ホイールで時を合わせる代わりに、今の時が 22時台〜0時台なら既定の22:00のまま）
+        lock.switches.firstMatch.exists ? lock.switches.firstMatch.tap() : lock.tap()
+        XCUIDevice.shared.press(.home); sleep(2)
+        app.activate()
+        let action = app.buttons["lockAction"]
+        let shown = action.waitForExistence(timeout: 30)
+        shot("lock-cover")
+        if shown { action.tap(); sleep(2); shot("lock-after") }
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }

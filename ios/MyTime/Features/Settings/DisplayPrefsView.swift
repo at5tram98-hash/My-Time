@@ -8,6 +8,7 @@ struct DisplayPrefsView: View {
     @AppStorage(Prefs.tabMinimize) private var tabMinimize = true
     @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
     @AppStorage(Prefs.defaultTravel) private var defaultTravel = 30
+    @AppStorage(PhoneLock.morningKey) private var lockMorning = false
     @AppStorage(Prefs.wakeLead) private var wakeLead = 15
     @AppStorage(Prefs.tickerOn) private var tickerOn = true
     @AppStorage("calendar.showTodayFocus") private var showTodayCard = true
@@ -72,6 +73,8 @@ struct DisplayPrefsView: View {
                     Text("付けない").tag(0); Text("15分").tag(15); Text("20分").tag(20); Text("30分").tag(30)
                     Text("45分").tag(45); Text("60分").tag(60); Text("90分").tag(90)
                 } label: { row("いつもの移動時間", "figure.walk.departure", .orange) }
+                Toggle(isOn: $lockMorning) { row("朝はスマホをロックする", "lock.iphone", .red) }
+                    .tint(.red)
             } header: { Text("朝とアラーム") } footer: {
                 Text("準備の開始＝最初の予定・タスク − 移動時間 − 持ち物チェック2分 − 準備後のゆとり − 準備の見込み。移動時間を入れていない授業・場所のある予定は「いつもの移動時間」で出発（◆）を出し、朝もそれに合わせて置きます。授業が4時間未満で続くときは出発しません。工程の目安は「タスク」の朝で設定できます。")
             }
@@ -79,6 +82,7 @@ struct DisplayPrefsView: View {
         .navigationTitle("表示と動き")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: defaultTravel) { _, _ in model.reload() }
+        .onChange(of: lockMorning) { _, _ in model.scheduleNotifications() }
         .onChange(of: wakeLead) { _, _ in
             Prefs.apply()
             model.autoPlaceMornings()
