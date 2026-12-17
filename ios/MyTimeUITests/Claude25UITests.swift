@@ -244,4 +244,28 @@ final class Claude25UITests: XCTestCase {
         from.tap(); sleep(2)
         shot("recur-struck")
     }
+
+    /// 持ち物センター：いつもの／今回だけ、今回だけの追加、持ち物の管理（毎日・勤務先・授業ごと）、カレンダーの朝 → 持ち物チェック
+    func testBelongingsCenter25() {
+        app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "belongings"]
+        app.launch(); sleep(4)
+        shot("bag-0")
+        let add = app.textFields["belongings.addOnce"]
+        XCTAssertTrue(add.waitForExistence(timeout: 4))
+        add.tap(); add.typeText("折りたたみ傘\n"); sleep(1)
+        shot("bag-once")
+        XCTAssertTrue(app.staticTexts["折りたたみ傘"].exists)
+        add.typeText("\n"); sleep(1)
+        app.swipeUp(); app.swipeUp(); sleep(1)
+        let manage = app.buttons["いつもの"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 3))
+        manage.tap(); sleep(2); shot("bag-settings")
+        XCTAssertTrue(app.staticTexts["授業すべて"].exists)
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(5)
+        shot("bag-calendar")
+        let m = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "持ち物チェック")).firstMatch
+        XCTAssertTrue(m.exists, "カレンダーの朝の札に「→ 持ち物チェック」")
+    }
 }

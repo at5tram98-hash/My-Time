@@ -210,6 +210,18 @@ enum NotificationScheduler {
                     all.append(Plan(id: "bring:\(ctx.id)", title: "持ち物の確認", body: "まだ\(left.count)個：" + left.prefix(4).map(\.name).joined(separator: "・"),
                                     at: at, alarm: true, subtitle: "\(model.hm(plan.leaveAt))に出発"))
                 }
+                // 何段かで知らせる：前の晩（用意しておく）・出発の時刻（最後のひと声）
+                if !left.isEmpty && Prefs.bool(Prefs.bringLayers, true) {
+                    let eve = model.time.addDays(day, -1) + EpochMs(Prefs.int(Prefs.bringEveHour, 21)) * HOUR
+                    if eve > now && eve < at {
+                        all.append(Plan(id: "bring-eve:\(ctx.id)", title: "明日の持ち物", body: "\(left.count)個：" + left.prefix(5).map(\.name).joined(separator: "・") + "。今夜のうちに用意しておきましょう",
+                                        at: eve, alarm: false, subtitle: "\(model.hm(plan.leaveAt))に出発"))
+                    }
+                    if plan.leaveAt > now {
+                        all.append(Plan(id: "bring-leave:\(ctx.id)", title: "出発の時刻です", body: "持ち物の確認がまだ\(left.count)個：" + left.prefix(3).map(\.name).joined(separator: "・"),
+                                        at: plan.leaveAt, alarm: false, subtitle: "持ち物"))
+                    }
+                }
             }
             // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
             if Prefs.bool(Prefs.morningNudge, true) {

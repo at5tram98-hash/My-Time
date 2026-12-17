@@ -22,6 +22,8 @@ enum Prefs {
     static let haptics = "pref.haptics"              // 軽い振動
     static let bringAlarm = "pref.bringAlarm"        // 出発前に、持ち物の確認がまだなら鳴らす
     static let bringAlarmLead = "pref.bringAlarmLead" // 出発の何分前に（分）
+    static let bringLayers = "pref.bringLayers"      // 前の晩と出発の時刻にも知らせる（既定オン）
+    static let bringEveHour = "pref.bringEveHour"    // 前の晩の何時に（時）
     static let morningNudge = "pref.morningNudge"    // 朝の準備を始めていなければ、もう一度知らせる
     static let monthShowRoutine = "pref.monthShowRoutine" // 月の表示に朝・夜・持ち物チェックを出す（既定は出さない）
     static let myClock = "pref.myClock"              // My Clock：始める前に秒の数え下げと音

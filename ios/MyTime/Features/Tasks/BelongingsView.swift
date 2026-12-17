@@ -81,6 +81,9 @@ struct BelongingsView: View {
     @State private var catalog = false
     @State private var everyday = false
     @State private var customizing = false
+    @State private var managing = false
+    @State private var onceName = ""
+    @FocusState private var onceFocused: Bool
     @State private var feedback = 0
     @State private var celebrate = 0
     /// 選んでいる「いつの分」（今日・明日・いまから）
@@ -181,6 +184,7 @@ struct BelongingsView: View {
                         Button("いつもの持ち物を決める") { everyday = true }.buttonStyle(.bordered)
                     }
                 }
+                Section { addOnceRow } header: { groupHeader("今回だけ", []) }
             } else {
                 Section {
                     Picker("確認状況", selection: $filter) {
@@ -197,23 +201,26 @@ struct BelongingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                ForEach(sections(shown), id: \.0) { title, list in
+                let groups = sections(shown)
+                ForEach(groups, id: \.0) { title, list in
                     Section {
                         ForEach(list) { item in
                             itemRow(item)
                                 // 今日・明日・いまからを切り替えると、横からすっと入れ替わる
                                 .transition(.push(from: .trailing).combined(with: .opacity))
+                                .swipeActions(edge: .trailing) {
+                                    if !item.regular, model.belongingsSelection(source: "once:\(context.id)").contains(where: { $0.id == item.id }) {
+                                        Button("外す", systemImage: "minus.circle", role: .destructive) { _ = model.removeOnceBelonging(item.id, context: context) }
+                                    }
+                                }
                         }
+                        if title == "今回だけ" { addOnceRow }
                     } header: {
-                        if groupBySource || groupByCategory {
-                            HStack {
-                                Text(title)
-                                Spacer()
-                                Text("\(list.filter(\.done).count)/\(list.count)").monospacedDigit()
-                                    .contentTransition(.numericText())
-                            }
-                        }
+                        if groupBySource || groupByCategory { groupHeader(title, list) }
                     }
+                }
+                if !groups.contains(where: { $0.0 == "今回だけ" }) {
+                    Section { addOnceRow } header: { if groupBySource && !groupByCategory { groupHeader("今回だけ", []) } }
                 }
                 Section {
                     if left > 0 && visibleUnchecked.count < left && visibleUnchecked.count > 1 {
@@ -299,7 +306,7 @@ struct BelongingsView: View {
             Section {
                 HStack(spacing: 10) {
                     tile("一覧", "bag.badge.plus", .brown) { catalog = true }
-                    tile("いつもの", "house.fill", .orange) { everyday = true }
+                    tile("いつもの", "house.fill", .orange) { managing = true }
                     tile("新しいリスト", "plus", .blue) { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) }
                 }
                 .listRowInsets(EdgeInsets())
@@ -308,6 +315,7 @@ struct BelongingsView: View {
                 Text("右へなぞると確認、左へなぞると戻ります。長押しでほかの操作。")
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("belongings.center")
         .navigationTitle("持ち物センター")
         .toolbar {
@@ -330,6 +338,7 @@ struct BelongingsView: View {
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
         .sheet(isPresented: $everyday) { EverydayBringEditor().environment(model) }
         .sheet(isPresented: $customizing) { customizeSheet }
+        .navigationDestination(isPresented: $managing) { BetaBelongingsSettings() }
         .sheet(isPresented: $pickingDate) {
             NavigationStack {
                 DatePicker("確認する日", selection: $dateDraft, displayedComponents: .date)
@@ -394,11 +403,46 @@ struct BelongingsView: View {
         var keys: [String] = []
         var dict: [String: [BelongingDisplayItem]] = [:]
         for it in ordered {
-            let k = groupByCategory ? it.category ?? "分類なし" : it.sources.first ?? "そのほか"
+            // 既定：いつもの（毎日・勤務先・授業）と今回だけ（その予定・タスク・この出発だけ）
+            let k = groupByCategory ? it.category ?? "分類なし" : it.regular ? "いつもの" : "今回だけ"
             if dict[k] == nil { keys.append(k) }
             dict[k, default: []].append(it)
         }
+        if !groupByCategory { keys.sort { a, _ in a == "いつもの" } }
         return keys.compactMap { key in dict[key].map { (key, $0) } }
+    }
+
+    /// 純正のリマインダーのように、一覧の最後の行で今回だけの持ち物を足す
+    private var addOnceRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.blue)
+            TextField("今回だけの持ち物を追加", text: $onceName)
+                .focused($onceFocused)
+                .submitLabel(.done)
+                .onSubmit {
+                    if model.addOnceBelonging(onceName, context: context) {
+                        onceName = ""; feedback += 1; onceFocused = true
+                    }
+                }
+                .accessibilityIdentifier("belongings.addOnce")
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func groupHeader(_ title: String, _ list: [BelongingDisplayItem]) -> some View {
+        HStack(spacing: 6) {
+            if !groupByCategory {
+                Image(systemName: title == "いつもの" ? "arrow.triangle.2.circlepath" : "sparkle")
+                    .foregroundStyle(title == "いつもの" ? Color.brown : Color.orange)
+            }
+            Text(title)
+            Spacer()
+            if !list.isEmpty {
+                Text("\(list.filter(\.done).count)/\(list.count)").monospacedDigit()
+                    .foregroundStyle(list.allSatisfy(\.done) ? Color.green : Color.secondary)
+                    .contentTransition(.numericText())
+            }
+        }
     }
 
     /// いつの分か：今日・明日・いまから（ガラスの切り替え。選んだ印がすべって動く）
@@ -521,7 +565,7 @@ struct BelongingsView: View {
                     groupByCategory = value == 2
                 })) {
                     Text("まとめない").tag(0)
-                    Text("出どころ").tag(1)
+                    Text("いつもの・今回だけ").tag(1)
                     Text("分類").tag(2)
                 }
                 Toggle(isOn: $checkedLast) { Label("確認した物を下へ", systemImage: "arrow.down.to.line") }
@@ -547,10 +591,10 @@ struct BelongingsView: View {
                     .symbolEffect(.bounce, value: item.done)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.name).strikethrough(item.done).foregroundStyle(item.done ? .secondary : .primary)
-                    if showSources && (!groupBySource || groupByCategory) && !item.sources.isEmpty {
-                        Text(item.sources.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } else if showSources && item.sources.count > 1 {
-                        Text(item.sources.dropFirst().joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // 出どころ（「いつもの持ち物」だけのときは出さない）
+                    let src = item.sources.filter { $0 != "いつもの持ち物" && $0 != "今回だけ" }
+                    if showSources && !src.isEmpty {
+                        Text(src.joined(separator: "・")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if let at = item.checkedAt {
                         Text("\(model.hm(at))に確認").font(.caption2).foregroundStyle(.secondary)

@@ -451,6 +451,17 @@ extension Repository {
             try putBelongings(book)
         }
     }
+    /// 予定・タスク・勤務先以外の持ち物のまとまり（授業すべて "class:all"・授業ごと "class:name:<名前>"・今回だけ "once:<確認>"）
+    public func saveBelongingsSelection(_ selection: [BelongingItem], source: String) throws {
+        guard source.hasPrefix("class:") || source.hasPrefix("once:") else { throw RepositoryError("この持ち物の一覧は保存できません") }
+        var book = try belongingsSnapshot(); try book.setSelection(selection, for: source)
+        if selection.isEmpty { book.links[source] = nil }
+        try store.transaction { try putBelongings(book) }
+    }
+    /// 授業の名前ごとの持ち物の一覧の名前
+    public static func classBelongingsSource(_ title: String) -> String {
+        "class:name:" + title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     public func saveEverydayBelongings(_ selection: [BelongingItem], enabled: Bool) throws {
         var book = try belongingsSnapshot(); try book.setSelection(selection, for: "everyday")
         try store.transaction {

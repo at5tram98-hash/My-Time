@@ -223,25 +223,105 @@ struct BetaBelongingsSettings: View {
 
     var body: some View {
         List {
+            // いつもの：毎日・勤務先ごと・授業ごと（純正の設定のように、行を押してその一覧を開く）
             Section {
                 Button { everyday = true } label: {
-                    DailyRow(title: "いつもの持ち物", icon: "house",
-                              detail: model.everydayBring.enabled ? "毎日の確認に含める" : "毎日の確認ではオフ",
+                    DailyRow(title: "毎日", icon: "house.fill",
+                              detail: model.everydayBring.enabled ? "どの出発にも入れる" : "オフ",
                               value: "\(model.belongingsSelection(source: "everyday").count)点", tint: .brown, arrow: true)
                 }.buttonStyle(.plain)
-                NavigationLink { BelongingsCatalogView() } label: {
-                    DailyRow(title: "持ち物の管理", icon: "tray.full", detail: "名前・分類・候補を編集", tint: .brown)
+            } header: { Text("いつもの持ち物") } footer: {
+                Text("いつもの持ち物は、出発の確認に毎回入ります。今回だけの物は、持ち物チェックの「今回だけの持ち物を追加」で足せます。")
+            }
+            if !model.employers.isEmpty {
+                Section("勤務先ごと") {
+                    ForEach(model.employers, id: \.id) { e in
+                        NavigationLink {
+                            SourceBelongingsEditor(source: "workplace:\(e.id)", title: e.name, icon: "briefcase.fill", tint: .orange)
+                        } label: {
+                            DailyRow(title: e.name, icon: "briefcase.fill", detail: "勤務の日に入れる",
+                                     value: count("workplace:\(e.id)"), tint: .orange)
+                        }
+                    }
                 }
             }
             Section {
+                NavigationLink {
+                    SourceBelongingsEditor(source: "class:all", title: "授業すべて", icon: "graduationcap.fill", tint: .indigo)
+                } label: {
+                    DailyRow(title: "授業すべて", icon: "graduationcap.fill", detail: "どの授業の日にも入れる", value: count("class:all"), tint: .indigo)
+                }
+                ForEach(model.classTitles, id: \.self) { t in
+                    let key = Repository.classBelongingsSource(t)
+                    NavigationLink {
+                        SourceBelongingsEditor(source: key, title: t, icon: "book.closed.fill", tint: .purple)
+                    } label: {
+                        DailyRow(title: t, icon: "book.closed.fill", value: count(key), tint: .purple)
+                    }
+                }
+            } header: { Text("授業ごと") } footer: {
+                if model.classTitles.isEmpty { Text("「大学の授業」の予定を作ると、授業ごとに決められます。") }
+            }
+            Section {
+                NavigationLink { BelongingsCatalogView() } label: {
+                    DailyRow(title: "持ち物の一覧", icon: "tray.full", detail: "名前・分類を編集", tint: .gray)
+                }
                 Button { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) } label: {
                     DailyRow(title: "確認タスクを作る", icon: "checklist", detail: "特定の日や出発用の確認", tint: .brown, arrow: true)
                 }.buttonStyle(.plain)
             }
         }
-        .navigationTitle("持ち物の設定")
+        .navigationTitle("持ち物を管理")
         .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("belongings.settings")
         .sheet(isPresented: $everyday) { EverydayBringEditor() }
         .betaAnimation(value: model.everydayBring.enabled)
+    }
+
+    private func count(_ key: String) -> String {
+        let n = model.belongingsSelection(source: key).count
+        return n == 0 ? "なし" : "\(n)点"
+    }
+}
+
+/// 勤務先・授業ごとの持ち物を選ぶ（その場で保存）
+struct SourceBelongingsEditor: View {
+    let source: String
+    let title: String
+    let icon: String
+    let tint: Color
+    @Environment(AppModel.self) private var model
+    @State private var selection: [BelongingItem] = []
+    @State private var loaded = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: icon).font(.title2).foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(tint.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.title3.weight(.bold))
+                        Text(selection.isEmpty ? "まだありません" : "\(selection.count)点・毎回の確認に入ります").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Section("持ち物") { BelongingsEditor(selection: $selection, spec: source.hasPrefix("class:") ? .class : source.hasPrefix("workplace:") ? .shift : nil) }
+                .betaAnimation(value: selection.map(\.id))
+        }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .onAppear { if !loaded { selection = model.belongingsSelection(source: source); loaded = true } }
+        .onChange(of: selection.map(\.id)) { _, _ in save() }
+    }
+
+    private func save() {
+        guard loaded else { return }
+        if source.hasPrefix("workplace:"), let e = model.employer(String(source.dropFirst("workplace:".count))) {
+            _ = model.perform { try model.repo.updateEmployer(e.id, name: e.name, pay: e.pay, belongings: selection) }
+        } else {
+            _ = model.perform { try model.repo.saveBelongingsSelection(selection, source: source) }
+        }
     }
 }

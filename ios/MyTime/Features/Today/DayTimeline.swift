@@ -511,13 +511,20 @@ struct DayTimeline: View {
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for t in tasks {
             if beta && t.specType == .morning && t.isArchived { continue }
+            // 朝のあとに持ち物チェック（その日の出発の持ち物の数と、確認した数）
+            let bag: (total: Int, left: Int)? = {
+                guard t.specType == .morning || t.isAutoMorning else { return nil }
+                let items = model.belongingsItems(for: model.belongingsContext(for: t.plannedEnd ?? t.plannedStart ?? d0))
+                return items.isEmpty ? nil : (items.count, items.filter { !$0.done }.count)
+            }()
+            let bagMeta = bag.map { [Meta(symbol: $0.left == 0 ? "checkmark.circle.fill" : "bag.fill", text: $0.left == 0 ? "持ち物OK" : "持ち物 \($0.total - $0.left)/\($0.total)")] } ?? []
             if t.kind == .do && !beta {
                 // 前の札（予定の時間に1枚。遅れていれば今まで伸ばす）
                 if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
                     let end = delayInfo(t, now: now).delayed ? max(e, now) : e
                     let id = "task:\(t.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: taskMeta(t), late: delayInfo(t, now: now).delayed)
+                        Block(id: id, kind: .task, refId: t.id, title: bag != nil ? "\(t.title) → 持ち物チェック" : t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayInfo(t, now: now).delayed)
                     })
                 }
             } else if t.kind == .do {
@@ -526,10 +533,10 @@ struct DayTimeline: View {
                     let actual = span.source == .actual
                     let id = "task:\(span.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: span.start, end: span.end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: beta && t.specType == .morning ? "朝" : t.title, start: span.start, end: span.end,
+                        Block(id: id, kind: .task, refId: t.id, title: beta && t.specType == .morning ? (bag.map { _ in "朝 → 持ち物チェック" } ?? "朝") : t.title, start: span.start, end: span.end,
                               plannedEnd: span.end, color: taskColor(t), symbol: beta && t.specType == .morning ? "sunrise.fill" : actual ? "clock.fill" : "calendar",
                               lane: taskLane, placed: p, faded: actual && t.isDone, running: actual && span.running,
-                              meta: [Meta(symbol: actual ? "clock" : "calendar", text: actual ? "実績" : "予定")] + taskMeta(t),
+                              meta: bagMeta + [Meta(symbol: actual ? "clock" : "calendar", text: actual ? "実績" : "予定")] + taskMeta(t),
                               late: !actual && t.status == .notStarted && span.start < now,
                               actual: actual, plannedOutline: !actual)
                     })

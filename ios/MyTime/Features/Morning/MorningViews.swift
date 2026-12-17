@@ -22,6 +22,7 @@ struct MorningHomeView: View {
     @AppStorage("morning.historyDays") private var historyDays = 7
     @AppStorage(Prefs.bringAlarm) private var bringAlarm = true
     @AppStorage(Prefs.bringAlarmLead) private var bringAlarmLead = 10
+    @AppStorage(Prefs.bringLayers) private var bringLayers = true
     @AppStorage(Prefs.morningNudge) private var morningNudge = true
     @AppStorage(Prefs.morningShake) private var morningShake = true
     @AppStorage(Prefs.morningAssistant) private var morningAssistant = true
@@ -326,6 +327,12 @@ struct MorningHomeView: View {
                         Toggle(isOn: $bringAlarm) { Label("持ち物確認アラーム", systemImage: "bag.badge.questionmark") }
                         if bringAlarm {
                             Picker("出発の何分前", selection: $bringAlarmLead) { Text("5分前").tag(5); Text("10分前").tag(10); Text("15分前").tag(15); Text("30分前").tag(30) }
+                            Toggle(isOn: $bringLayers) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label("前の晩と出発の時刻にも", systemImage: "bell.badge")
+                                    Text("前の晩21時・出発の時刻にも、まだの持ち物を知らせます").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     } header: { Text("起きられない・忘れないために") } footer: {
                         Text("朝の準備を始める時刻を10分・20分過ぎても始めていないとき、出発前に持ち物の確認がまだのときに知らせます。")
@@ -344,7 +351,7 @@ struct MorningHomeView: View {
             .environment(model)
         }
         .animation(.snappy, value: [showDeparture, showAlarms, showHistory])
-        .onChange(of: [bringAlarm, morningNudge]) { _, _ in model.scheduleNotifications() }
+        .onChange(of: [bringAlarm, morningNudge, bringLayers]) { _, _ in model.scheduleNotifications() }
         .onChange(of: bringAlarmLead) { _, _ in model.scheduleNotifications() }
         .refreshable { await model.refreshAll() }
         .navigationDestination(isPresented: $running) { MorningRunView() }

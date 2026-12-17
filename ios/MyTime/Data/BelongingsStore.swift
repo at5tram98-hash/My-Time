@@ -8,6 +8,8 @@ struct BelongingDisplayItem: Identifiable {
     var sources: [String]
     var category: String? = nil
     var checkedAt: EpochMs? = nil
+    /// いつもの（毎日・勤務先・授業の決まった持ち物）か、今回だけ（その予定・タスク・この出発だけ）か
+    var regular = false
 
     func matches(_ query: String) -> Bool {
         query.isEmpty || name.localizedStandardContains(query) ||
@@ -87,6 +89,11 @@ extension AppModel {
                let employer = employer(occurrence.event.employerId) {
                 sources.append(("workplace:\(employer.id)", "\(employer.name)の持ち物"))
             }
+            // 大学の授業：授業すべての持ち物と、その授業の持ち物
+            if occurrence.event.specType == .class {
+                sources.append(("class:all", "授業の持ち物"))
+                sources.append((Repository.classBelongingsSource(occurrence.title), "\(occurrence.title)の持ち物"))
+            }
         }
         for task in tasks where !task.isArchived && !task.isCancelled &&
             (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
@@ -100,8 +107,15 @@ extension AppModel {
             }
             sources.append((key, task.title))
         }
+        // この出発だけの持ち物（今回だけ）
+        sources.append(("once:\(context.id)", "今回だけ"))
         var seen = Set<String>()
         return sources.filter { seen.insert($0.key).inserted }
+    }
+
+    /// いつもの持ち物になる一覧（毎日・勤務先・授業）
+    static func isRegularBelongingsSource(_ key: String) -> Bool {
+        key == "everyday" || key.hasPrefix("workplace:") || key.hasPrefix("class:")
     }
 
     func belongingsItems(for context: BelongingsCheckContext) -> [BelongingDisplayItem] {
@@ -109,9 +123,11 @@ extension AppModel {
         let ids = book.combinedIDs(sources: sources.map(\.key))
         let check = book.checks[context.id]
         var titlesByID: [String: [String]] = [:]
+        var regular = Set<String>()
         for source in sources {
-            for id in book.links[source.key] ?? [] where !titlesByID[id, default: []].contains(source.title) {
-                titlesByID[id, default: []].append(source.title)
+            for id in book.links[source.key] ?? [] {
+                if Self.isRegularBelongingsSource(source.key) { regular.insert(id) }
+                if !titlesByID[id, default: []].contains(source.title) { titlesByID[id, default: []].append(source.title) }
             }
         }
         let candidates = Dictionary(book.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -119,7 +135,7 @@ extension AppModel {
             guard let item = candidates[id] else { return nil }
             return BelongingDisplayItem(id: id, name: item.name, done: check?.checkedIDs.contains(id) == true,
                                         sources: titlesByID[id, default: []], category: item.category,
-                                        checkedAt: check?.checkedAt?[id])
+                                        checkedAt: check?.checkedAt?[id], regular: regular.contains(id))
         }
     }
 
@@ -127,6 +143,7 @@ extension AppModel {
         let book = belongingsBook
         var sources = [book.eventSource(masterID: event.id, key: key)]
         if event.extra?["includeWorkplaceBelongings"]?.boolValue != false, let employer = event.employerId { sources.append("workplace:\(employer)") }
+        if event.specType == .class { sources += ["class:all", Repository.classBelongingsSource(event.title)] }
         return book.combinedIDs(sources: sources).compactMap(book.item)
     }
 
@@ -175,5 +192,30 @@ extension AppModel {
                 try repo.completeBelongings(context: context, requiredIDs: ids)
             }
         }
+    }
+
+    /// 今回だけの持ち物を足す（この出発の確認だけに入る）
+    @discardableResult
+    func addOnceBelonging(_ name: String, context: BelongingsCheckContext) -> Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return false }
+        let key = "once:\(context.id)"
+        let existing = belongingsBook.items.first { $0.name == n && $0.archivedAt == nil }
+        let sel = belongingsSelection(source: key) + [existing ?? BelongingItem(name: n)]
+        return perform { try repo.saveBelongingsSelection(sel, source: key) }
+    }
+
+    /// 今回だけの持ち物から外す
+    @discardableResult
+    func removeOnceBelonging(_ id: String, context: BelongingsCheckContext) -> Bool {
+        let key = "once:\(context.id)"
+        return perform { try repo.saveBelongingsSelection(belongingsSelection(source: key).filter { $0.id != id }, source: key) }
+    }
+
+    /// 授業の名前（重なりなし・よく出る順）
+    var classTitles: [String] {
+        var count: [String: Int] = [:]
+        for e in events where e.specType == .class && !e.isArchived { count[e.title.trimmingCharacters(in: .whitespacesAndNewlines), default: 0] += 1 }
+        return count.keys.filter { !$0.isEmpty }.sorted { (count[$0]!, $1) > (count[$1]!, $0) }
     }
 }
