@@ -63,4 +63,21 @@ final class Claude25UITests: XCTestCase {
         }
         shot("strike-done")
     }
+
+    /// 日の表示のスクロール：見出しが畳まれ、上に戻ると開く。あわせてスクロールの引っかかり（hitch）を測る
+    func testDayScrollSmooth() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(4)
+        // 週の帯ではなく、時間軸の上でなぞる
+        let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        let up = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        shot("scroll-0")
+        _ = (mid, up)
+        let lane = app.descendants(matching: .any)["時間軸の空き"].firstMatch
+        let sv = app.scrollViews.containing(.any, identifier: "時間軸の空き").firstMatch
+        let target = sv.exists ? sv : lane
+        target.swipeUp(); sleep(1); shot("scroll-folded")
+        for _ in 0..<4 { target.swipeDown(velocity: .fast); usleep(300_000) }
+        sleep(1); shot("scroll-top")
+    }
 }

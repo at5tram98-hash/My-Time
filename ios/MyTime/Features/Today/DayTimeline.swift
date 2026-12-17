@@ -1216,28 +1216,30 @@ struct BetaAppear: ViewModifier {
 struct HeaderFoldTracker: ViewModifier {
     var enabled: Bool
     @Environment(Router.self) private var router
-    @State private var anchor: CGFloat = 0
-    @State private var last: CGFloat = 0
-    @State private var byFinger = false
+    /// スクロールの位置は毎フレーム変わるので、画面の書き直しを起こさない入れ物に覚える
+    /// （@State だと1フレームごとに書き直しが走り、スクロールがカクつく原因になっていた）
+    private final class Track { var anchor: CGFloat = 0; var last: CGFloat = 0; var byFinger = false }
+    @State private var track = Track()
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *), enabled {
             content
                 .onScrollGeometryChange(for: CGFloat.self) { g in g.contentOffset.y + g.contentInsets.top } action: { _, y in
-                    guard byFinger else { last = y; anchor = y; return }
-                    let dy = y - last
-                    last = y
+                    let t = track
+                    guard t.byFinger else { t.last = y; t.anchor = y; return }
+                    let dy = y - t.last
+                    t.last = y
                     if y <= 4 {
                         if router.calendarHeaderFolded { router.calendarHeaderFolded = false }
-                        anchor = y; return
+                        t.anchor = y; return
                     }
                     if dy > 0 {
-                        if router.calendarHeaderFolded { anchor = y } else if y - anchor >= 40 { router.calendarHeaderFolded = true; anchor = y }
+                        if router.calendarHeaderFolded { t.anchor = y } else if y - t.anchor >= 40 { router.calendarHeaderFolded = true; t.anchor = y }
                     } else if dy < 0 {
-                        if !router.calendarHeaderFolded { anchor = y } else if anchor - y >= 320 { router.calendarHeaderFolded = false; anchor = y }
+                        if !router.calendarHeaderFolded { t.anchor = y } else if t.anchor - y >= 320 { router.calendarHeaderFolded = false; t.anchor = y }
                     }
                 }
-                .onScrollPhaseChange { _, p in byFinger = p == .interacting || p == .decelerating }
+                .onScrollPhaseChange { _, p in track.byFinger = p == .interacting || p == .decelerating }
         } else {
             content
         }
