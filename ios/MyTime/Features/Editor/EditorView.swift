@@ -117,6 +117,16 @@ struct EditorView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            // キーボードを閉じる（キーボードの上の「閉じる」）
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    } label: { Label("閉じる", systemImage: "keyboard.chevron.compact.down") }
+                    .accessibilityIdentifier("editor.closeKeyboard")
+                }
+            }
             .contentMargins(.top, 4, for: .scrollContent)
             .navigationTitle(isNew ? (kind == .event ? "新しい予定" : "新しいタスク") : (kind == .event ? "予定を編集" : "タスクを編集"))
             .navigationBarTitleDisplayMode(.inline)

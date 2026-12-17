@@ -159,4 +159,26 @@ final class Claude25UITests: XCTestCase {
         if start.waitForExistence(timeout: 6) { start.tap() }
         sleep(4); shot("assist-run")
     }
+
+    /// 新しい予定・タスクの「場所と移動」：検索の画面と、場所を選んだ後の画面
+    func testPlaceTravelScreens() {
+        for kind in ["newEvent", "newTask"] {
+            app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", kind]
+            app.launch(); sleep(4)
+            shot("\(kind)-0")
+            let close = app.buttons["editor.closeKeyboard"]
+            if close.waitForExistence(timeout: 2) { close.tap(); sleep(1); shot("\(kind)-kbclosed") }
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "場所と移動")).firstMatch
+            for _ in 0..<5 where !row.isHittable { app.swipeUp(); usleep(400_000) }
+            guard row.exists else { shot("\(kind)-norow"); app.terminate(); continue }
+            row.tap(); sleep(2); shot("\(kind)-search")
+            let ksu = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "京都産業大学")).firstMatch
+            if ksu.waitForExistence(timeout: 3) { ksu.tap() } else {
+                app.textFields.firstMatch.typeText("京都産業大学\n")
+            }
+            sleep(3); shot("\(kind)-chosen")
+            app.swipeUp(); sleep(1); shot("\(kind)-chosen2")
+            app.terminate()
+        }
+    }
 }

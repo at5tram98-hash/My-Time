@@ -292,6 +292,8 @@ struct RootView: View {
                 if args.contains("-inMemory"),
                    let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night][route] {
                     router.openTasks(center)
+                } else if route == "newEvent" || route == "newTask" {
+                    router.open(.editor(EditorSeed(kind: route == "newEvent" ? .event : .task)))
                 } else {
                     router.sheet = ["quickAdd": .quickAdd, "planAssist": .planAssist, "settings": .settings, "inbox": .inbox][route]
                 }

@@ -121,6 +121,8 @@ struct PlaceTravelScreen: View {
             if place != nil && !searching { travelSection }
         }
         .listSectionSpacing(.custom(24))
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("閉じる") { focused = false } } }
         .navigationTitle("場所と移動")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -140,27 +142,17 @@ struct PlaceTravelScreen: View {
             Section {
                 PlaceMapPreview(place: p, height: 170)
                     .listRowInsets(EdgeInsets())
-                HStack(spacing: 12) {
-                    Button { searching = true; focused = true } label: {
-                        Label("変更", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
-                    }
-                    // お気に入りに入れる・外す（☆）
-                    let fav = FavoritePlaces.decode(favoritesRaw).contains { $0.name == p.name && $0.address == p.address }
-                    Button {
+                // 3つの同じ大きさのボタン（1行で収める）
+                let fav = FavoritePlaces.decode(favoritesRaw).contains { $0.name == p.name && $0.address == p.address }
+                HStack(spacing: 10) {
+                    placeButton("変更", "magnifyingglass", .accentColor) { searching = true; focused = true }
+                    placeButton(fav ? "お気に入り" : "お気に入りへ", fav ? "star.fill" : "star", .yellow) {
                         FavoritePlaces.toggle(p)
                         favoritesRaw = UserDefaults.standard.string(forKey: FavoritePlaces.key) ?? "[]"
-                    } label: {
-                        Label(fav ? "お気に入り" : "☆に追加", systemImage: fav ? "star.fill" : "star").frame(maxWidth: .infinity)
-                            .contentTransition(.symbolEffect(.replace))
-                            .symbolEffect(.bounce, value: fav)
                     }
-                    .tint(.yellow)
-                    Button(role: .destructive) { place = nil; travel = nil; autoValue = nil; searching = true } label: {
-                        Label("外す", systemImage: "xmark").frame(maxWidth: .infinity)
-                    }
+                    .symbolEffect(.bounce, value: fav)
+                    placeButton("外す", "xmark", .red) { place = nil; travel = nil; autoValue = nil; searching = true }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
             } header: { Text("場所") }
@@ -256,6 +248,31 @@ struct PlaceTravelScreen: View {
                         steps: Array(stride(from: 0, through: 120, by: 5)),
                         label: { $0 == 0 ? "なし" : durationLabel($0) },
                         tint: .orange, symbol: mode.symbol, title: "直す")
+            // よく使う長さをすぐ選べる（なぞらなくてよい）
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([0, 10, 15, 20, 30, 45, 60, 90], id: \.self) { m in
+                        let on = travel == m
+                        Button { withAnimation(.snappy) { travel = m } } label: {
+                            Text(m == 0 ? "移動なし" : durationLabel(m)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .foregroundStyle(on ? Color.white : Color.primary)
+                                .background(on ? AnyShapeStyle(Color.orange.gradient) : AnyShapeStyle(Color(.tertiarySystemFill)), in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                    if travel != nil {
+                        Button { withAnimation(.snappy) { travel = nil; autoValue = nil } } label: {
+                            Label("いつもの", systemImage: "arrow.uturn.backward").font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 10, trailing: 16))
         } header: {
             // 行き方（見出しの下に、枠の外で選ぶ）
             VStack(alignment: .leading, spacing: 8) {
@@ -292,18 +309,33 @@ struct PlaceTravelScreen: View {
         }
     }
 
-    private var schoolLabel: String { schoolName.isEmpty ? "学校" : schoolName }
+    private var schoolLabel: String { AppleMaps.school?.name ?? (schoolName.isEmpty ? "学校" : schoolName) }
 
     private var quickPlaces: [PlaceValue] {
         let k = query.trimmingCharacters(in: .whitespaces)
         var out: [PlaceValue] = []
         if !homeAddress.isEmpty, k.isEmpty || "自宅".contains(k) || homeAddress.contains(k) { out.append(PlaceValue(name: "自宅", address: homeAddress)) }
-        if k.isEmpty || schoolLabel.contains(k) || schoolAddress.contains(k) { out.append(PlaceValue(name: schoolLabel, address: schoolAddress)) }
+        let school = AppleMaps.school ?? PlaceValue(name: schoolLabel, address: schoolAddress)
+        if k.isEmpty || school.name.contains(k) || school.address.contains(k) { out.append(school) }
         for h in history where (k.isEmpty || h.name.localizedCaseInsensitiveContains(k) || h.address.localizedCaseInsensitiveContains(k)) && !out.contains(where: { $0.name == h.name }) {
             out.append(h)
             if out.count >= (k.isEmpty ? 5 : 4) { break }
         }
         return out
+    }
+
+    private func placeButton(_ title: String, _ symbol: String, _ tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.body.weight(.semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
     }
 
     private func suggestionRow(_ p: PlaceValue, symbol: String, action: @escaping () -> Void) -> some View {
