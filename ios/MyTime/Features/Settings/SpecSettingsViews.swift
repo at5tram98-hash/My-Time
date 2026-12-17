@@ -249,22 +249,22 @@ struct LiveActivitySettingsView: View {
             Section {
                 Picker("同時に出す数", selection: $p.maxConcurrent) { Text("1つ").tag(1); Text("2つ").tag(2) }
                 GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: initialTimings.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
-                Picker("授業：開始の何分後に終える", selection: $p.classEndAfterStart) {
-                    ForEach(timingChoices([0, 5, 10, 15, 30], including: initialTimings.classEndAfterStart), id: \.self) {
-                        Text($0 == 0 ? "開始時刻" : "\($0)分後").tag($0)
-                    }
-                }
-                .accessibilityIdentifier("live.classEndAfter")
-                if !p.disabled.contains(.classNext) && p.classLeadMinutes == 0 && p.classEndAfterStart == 0 {
-                    Label("授業の表示時間がありません。開始前か開始後の時間を選んでください。", systemImage: "clock")
-                        .foregroundStyle(.secondary)
-                }
                 GlassSlider(value: $p.transitLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: initialTimings.transitLeadMinutes), label: leadLabel, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
                 GlassSlider(value: $p.checkpointLeadMinutes, steps: timingChoices([5, 10, 15, 20, 30, 45, 60], including: initialTimings.checkpointLeadMinutes),
                             label: { $0 == 0 ? "事前表示なし" : leadLabel($0) }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
                 NavigationLink { EmployersView() } label: { Text("バイト：勤務先ごとに設定") }
             } header: { Text("タイミング") } footer: {
-                Text("iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。それより前の iOS では、アプリを開いたときに出し、通知で代わりに知らせます。終わる時刻を過ぎると「終了」と表示し、次にアプリを開いたときに消えます。")
+                Text("授業・バイトは「始まるまで」を出し、始まったら消します（授業中・勤務中に大きく出し続けません）。iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。")
+            }
+            Section {
+                let cals = model.calendars.filter { $0.kind == .class || $0.kind == .job || $0.id == MTCalendar.selfId }
+                ForEach(cals, id: \.id) { c in
+                    Toggle(isOn: Binding(get: { p.keepDuring.contains(c.id) }, set: { on in if on { p.keepDuring.insert(c.id) } else { p.keepDuring.remove(c.id) } })) {
+                        Label(c.name, systemImage: c.kind == .class ? "graduationcap.fill" : c.kind == .job ? "briefcase.fill" : "calendar")
+                    }
+                }
+            } header: { Text("授業中・勤務中も出す") } footer: {
+                Text("オンにしたカレンダーの授業・バイトだけ、終わるまで出したままにします（Dynamic Island は小さいまま）。")
             }
             Section {
                 Button(checking ? "表示を確認中" : "いま照合する", systemImage: "arrow.triangle.2.circlepath") {

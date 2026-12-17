@@ -51,7 +51,8 @@ func phaseLabel(_ k: String, _ p: Phase) -> String {
     switch p {
     case .before: return k == "shift" ? "出勤まで" : k == "transit" ? "出発まで" : k == "classNext" ? "開始まで" : "あと"
     case .active: return k == "shift" ? "勤務中" : k == "classNext" ? "授業中" : k == "transit" ? "移動中" : "進行中"
-    case .ended: return "終了"
+    // 授業・バイトは始まったら役目を終える（「終了」ではなく「始まりました」）
+    case .ended: return k == "classNext" ? "始まりました" : k == "shift" ? "出勤の時刻" : "終了"
     case .run: return k == "study" ? "集中" : "経過"
     }
 }

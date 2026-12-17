@@ -322,11 +322,19 @@ final class LiveActivityCoordinator {
 
         // 授業：次の授業を1つ（休講＝取り消し・削除した回は occ に入らない。教室の変更はそのまま反映される）
         let isClass: (MTEvent) -> Bool = { e in e.specType == .class || e.classInfo != nil || model.calendar(e.calendarId)?.kind == .class }
-        if let c = LivePlanner.nextClass(occ, isClass: isClass, now: now, endAfterStartMinutes: prefs.classEndAfterStart) {
+        // 授業・バイトは「始まるまで」が大事：始まったら終える（授業中・勤務中に大きく出し続けない）。
+        // 予定で「最中も出す」にしたもの・選んだカレンダーだけ、終わるまで出す
+        func keepDuring(_ o: EventOccurrence) -> Bool {
+            o.event.extra?["liveDuring"]?.boolValue == true || prefs.keepDuring.contains(o.event.calendarId)
+        }
+        // 最中も出す授業が進行中ならそれを、無ければ次に始まる授業（始まって1分で外れる）
+        if let c = LivePlanner.nextClass(occ.filter(keepDuring), isClass: isClass, now: now, endAfterStartMinutes: 1_440)
+            ?? LivePlanner.nextClass(occ, isClass: isClass, now: now, endAfterStartMinutes: 1) {
             let rawRoom = (c.event.extra?["spec"]?["details"]?["room"]?.stringValue ?? c.event.classInfo?["room"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
             let room = rawRoom.map(Self.roomText)
             let from = c.start - EpochMs(prefs.classLeadMinutes) * MINUTE
-            let until = min(c.end, c.start + EpochMs(prefs.classEndAfterStart) * MINUTE)
+            let keep = keepDuring(c)
+            let until = keep ? c.end : c.start + MINUTE
             let quiz = ClassQuiz.on(c.event, day: c.start, time: time) != nil
             let t = timed(start: c.start, end: until)
             // 同じ日のこの後の授業（授業中・休み時間に「次」が分かる）
@@ -338,7 +346,7 @@ final class LiveActivityCoordinator {
             out.append(Item(
                 candidate: LiveCandidate(id: "class:\(c.id)@\(from)", kind: .classNext, showFrom: from, showUntil: until, start: c.start),
                 content: .init(title: privacy ? "授業" : c.title, headline: privacy ? nil : room?.full, detail: range(c.start, c.end),
-                               countdownTo: date(c.start), status: quiz && !privacy ? "小テストあり" : nil, endsAt: date(c.end),
+                               countdownTo: date(c.start), status: quiz && !privacy ? "小テストあり" : nil, endsAt: date(keep ? c.end : c.start),
                                tint: model.eventColor(c.event), symbol: "graduationcap.fill", url: "mytime://event/\(c.id)", canComplete: false,
                                compactLeading: privacy ? nil : room?.code, phase: t.phase,
                                subNow: sub(c).now, subNext: sub(c).next, routeURL: route(c), after: after),
@@ -352,12 +360,14 @@ final class LiveActivityCoordinator {
             let p = emp?.pay ?? PayProfile()
             let from = o.start - EpochMs(p.noticeMinutes) * MINUTE
             let name = emp?.name ?? o.title
-            let t = timed(start: o.start, end: o.end)
+            let keep = keepDuring(o)
+            guard keep || o.start + MINUTE > now else { continue }
+            let t = timed(start: o.start, end: keep ? o.end : o.start + MINUTE)
             out.append(Item(
-                candidate: LiveCandidate(id: "shift:\(o.id)@\(from)", kind: .shift, showFrom: from, showUntil: o.end, start: o.start),
+                candidate: LiveCandidate(id: "shift:\(o.id)@\(from)", kind: .shift, showFrom: from, showUntil: keep ? o.end : o.start + MINUTE, start: o.start),
                 content: .init(title: privacy ? "勤務" : (name.contains("勤務") ? name : "\(name)勤務"),
                                headline: "\(time.hm(o.start)) 出勤", detail: range(o.start, o.end),
-                               countdownTo: date(o.start), endsAt: date(o.end),
+                               countdownTo: date(o.start), endsAt: date(keep ? o.end : o.start),
                                tint: emp.map { $0.pay.color } ?? model.eventColor(o.event), symbol: p.symbol, url: "mytime://event/\(o.id)", canComplete: false,
                                compactLeading: privacy ? nil : Self.short(name, 4), phase: t.phase,
                                subNow: sub(o).now, subNext: sub(o).next, routeURL: route(o)),

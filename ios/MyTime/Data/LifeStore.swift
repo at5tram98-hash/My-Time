@@ -311,6 +311,8 @@ struct LivePrefs: Codable, Equatable {
     /// 授業：開始の何分前から出すか・開始の何分後に終えるか
     var classLeadMinutes = 60
     var classEndAfterStart = 10
+    /// 授業中・勤務中も出したままにするカレンダー（既定は空：授業・バイトは始まるまで）
+    var keepDuring: Set<String> = []
     /// 移動：出発の何分前から
     var transitLeadMinutes = 30
     /// チェックポイント：何分前から
@@ -323,7 +325,7 @@ struct LivePrefs: Codable, Equatable {
     var pausedUntil: EpochMs?
 
     init() {}
-    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder, pausedUntil }
+    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder, pausedUntil, keepDuring }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         disabled = (try? c.decode(Set<LiveKind>.self, forKey: .disabled)) ?? []
@@ -336,6 +338,7 @@ struct LivePrefs: Codable, Equatable {
         let savedOrder = (try? c.decode([String].self, forKey: .priorityOrder)) ?? []
         priorityOrder = savedOrder.compactMap(LiveKind.init(rawValue:))
         pausedUntil = try? c.decode(EpochMs.self, forKey: .pausedUntil)
+        keepDuring = (try? c.decode(Set<String>.self, forKey: .keepDuring)) ?? []
     }
 
     func pauseEnd(at now: EpochMs) -> EpochMs? {

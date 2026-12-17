@@ -54,14 +54,18 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
-        // 授業を開始の30分後まで出す（見本の授業は15分前に始まっている）
-        let endAfter = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "授業：開始の何分後に終える")).firstMatch
-        for _ in 0..<8 where !(endAfter.exists && endAfter.isHittable && endAfter.frame.midY < app.frame.height * 0.76) {
-            edgeScroll(up: true)
-        }
-        XCTAssertTrue(endAfter.waitForExistence(timeout: 8))
-        endAfter.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
-        tap(app.buttons["30分後"])
+        // 2.5：授業は始まるまで。見本の授業は15分前に始まっているので、まず出ていないこと
+        let cls0 = any("授業：ドイツ語基礎")
+        reconcileOnce()
+        capture("la-class-started-hidden")
+        XCTAssertFalse(cls0.exists, "始まった授業が出たまま")
+        // 「授業中・勤務中も出す」でこのカレンダーをオンにすると、終わるまで出る
+        let section = any("授業中・勤務中も出す")
+        for _ in 0..<10 where !(section.exists && section.isHittable) { edgeScroll(up: true) }
+        let toggles = app.switches.allElementsBoundByIndex.filter { $0.frame.minY > section.frame.maxY }
+        XCTAssertFalse(toggles.isEmpty, "カレンダーの切り替えが無い")
+        toggles.first?.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        sleep(1)
         let reconcile = any("いま照合する")
         for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
         sleep(2)
@@ -100,6 +104,13 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         tap(row)
+    }
+
+    private func reconcileOnce() {
+        let reconcile = any("いま照合する")
+        for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
+        if reconcile.exists { reconcile.tap() }
+        sleep(2)
     }
 
     private func reconcileUntil(_ item: XCUIElement) {
