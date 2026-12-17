@@ -24,6 +24,8 @@ struct MorningHomeView: View {
     @AppStorage(Prefs.bringAlarmLead) private var bringAlarmLead = 10
     @AppStorage(Prefs.morningNudge) private var morningNudge = true
     @AppStorage(Prefs.morningShake) private var morningShake = true
+    @AppStorage(Prefs.morningAssistant) private var morningAssistant = true
+    @AppStorage(Prefs.myClock) private var myClock = true
     @AppStorage(Prefs.morningFlip) private var morningFlip = true
     @AppStorage(Prefs.morningSpeak) private var morningSpeak = false
     @AppStorage(PhoneLock.morningKey) private var lockMorning = false
@@ -312,6 +314,12 @@ struct MorningHomeView: View {
                         Toggle(isOn: $morningSpeak) { Label("工程の名前を読み上げる", systemImage: "speaker.wave.2.fill") }
                     } header: { Text("さわらずに進める") } footer: {
                         Text("手がぬれている・ふさがっているときに。朝の準備の画面で使えます。読み上げは「音声案内」がオンで、イヤホンがつながっているときだけ話します。")
+                    }
+                    Section {
+                        Toggle(isOn: $morningAssistant) { Label("Morning Assistant", systemImage: "bell.and.waves.left.and.right.fill") }
+                        Toggle(isOn: $myClock) { Label("My Clock", systemImage: "clock.badge.fill") }
+                    } header: { Text("時間どおりに") } footer: {
+                        Text("Morning Assistant：準備中、出発の30・20・15・10・5・3・1分前と出発の時刻にチャイムと声で知らせ、工程が目安を過ぎたら教えます（スピーカーでも鳴ります）。My Clock：朝・夜・持ち物確認の5分前から画面の下で秒を数え、10秒前からカチッと鳴らします。")
                     }
                     Section {
                         Toggle(isOn: $morningNudge) { Label("始めていなければもう一度知らせる", systemImage: "bell.badge") }
@@ -723,7 +731,10 @@ struct MorningRunView: View {
             if let run = model.morning.active {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let now = model.time.ms(context.date)
-                    if beta { running(run, now: now) } else { classicRunning(run, now: now) }
+                    Group {
+                        if beta { running(run, now: now) } else { classicRunning(run, now: now) }
+                    }
+                    .background { MorningAssistantDriver(run: run, now: now) }
                 }
             } else if let finished {
                 summary(finished)

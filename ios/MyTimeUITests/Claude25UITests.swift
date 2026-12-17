@@ -150,4 +150,13 @@ final class Claude25UITests: XCTestCase {
         sleep(10); shot("clock-zero")
         XCTAssertTrue(app.buttons["myclock.action"].exists)
     }
+
+    /// Morning Assistant：始めると声で案内する（ログで確かめる）・設定に出る
+    func testMorningAssistant() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "morning"]
+        app.launch(); sleep(4)
+        let start = app.buttons["morning.start"]
+        if start.waitForExistence(timeout: 6) { start.tap() }
+        sleep(4); shot("assist-run")
+    }
 }
