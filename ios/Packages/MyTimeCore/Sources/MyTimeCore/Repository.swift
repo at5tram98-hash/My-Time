@@ -439,9 +439,10 @@ public final class Repository {
             if let i = m.exceptions.firstIndex(where: { $0.originalStart == s }) {
                 guard m.exceptions[i].kind == .override else { throw RepositoryError("この回は削除されています") }
                 m.exceptions[i].raw = m.exceptions[i].raw.merging(.object(["struck": .bool(struck)]))
-            } else if struck {
+            } else if struck || (m.struckFrom.map { s >= $0 } ?? false) {
+                // 「この回以降を中止」の中の1回だけやめるときも、その回に印を付ける
                 var x = RecurrenceException(originalStart: s, kind: .override)
-                x.raw = .object(["struck": .bool(true)])
+                x.raw = .object(["struck": .bool(struck)])
                 m.exceptions.append(x)
             }
         } else {
@@ -453,6 +454,26 @@ public final class Repository {
         try store.transaction {
             store.put(.event, id: eventId, json: m.json)
             record(.event, eventId, op: "put", action: struck ? "strike" : "unstrike", detail: prev.map { ["snapshot": $0] })
+        }
+    }
+
+    /// 繰り返しの予定を「この回以降」中止にする・やめる（from = 元の開始。やめるときは nil）
+    public func setStruckFrom(eventId: String, from: EpochMs?) throws {
+        guard var m = event(eventId), m.recurrence != nil else { throw RepositoryError("繰り返しの予定が見つかりません") }
+        let prev = store.get(.event, id: eventId)
+        var o = m.extra?.objectValue ?? [:]
+        o["struckFrom"] = from.map { .number(Double($0)) }
+        m.extra = .object(o)
+        // それより後の回に付けた「この回だけ中止をやめる」印は外す（以降すべてに合わせる）
+        if let from {
+            for i in m.exceptions.indices where m.exceptions[i].originalStart >= from && m.exceptions[i].kind == .override {
+                if var r = m.exceptions[i].raw.objectValue { r["struck"] = nil; m.exceptions[i].raw = .object(r) }
+            }
+        }
+        m.updatedAt = clock()
+        try store.transaction {
+            store.put(.event, id: eventId, json: m.json)
+            record(.event, eventId, op: "put", action: from == nil ? "unstrike" : "strikeFrom", detail: prev.map { ["snapshot": $0] })
         }
     }
 

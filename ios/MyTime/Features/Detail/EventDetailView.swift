@@ -216,7 +216,8 @@ struct EventDetailView: View {
                             if end > model.now { Button("準備を追加", systemImage: "checklist") { addingPrep = true; prepFocused = true } }
                             Divider()
                             Button(struck ? "中止をやめる" : "中止にする", systemImage: struck ? "arrow.uturn.backward" : "strikethrough") {
-                                if struck { setStruck(ev, originalStart: ev.isStruckAll ? nil : parsed?.originalStart, false) }
+                                if struck, let f = ev.struckFrom, let p = parsed, p.originalStart == f { setStruckFrom(ev, nil) }
+                                else if struck { setStruck(ev, originalStart: ev.isStruckAll ? nil : parsed?.originalStart, false) }
                                 else if ev.recurrence != nil && parsed != nil { askStrike = true }
                                 else { setStruck(ev, originalStart: nil, true) }
                             }
@@ -227,6 +228,7 @@ struct EventDetailView: View {
                 }
                 .confirmationDialog("繰り返しの予定を中止します", isPresented: $askStrike, titleVisibility: .visible) {
                     Button("この回のみ中止") { setStruck(ev, originalStart: parsed?.originalStart, true) }
+                    Button("この回以降を中止") { if let p = parsed { setStruckFrom(ev, p.originalStart) } }
                     Button("すべての回を中止") { setStruck(ev, originalStart: nil, true) }
                     Button("キャンセル", role: .cancel) {}
                 } message: { Text("予定を中止にします。削除はせず、灰色にして線を引きます。") }
@@ -273,10 +275,21 @@ struct EventDetailView: View {
     private func isStruck(_ ev: MTEvent, _ parsed: (masterId: String, originalStart: EpochMs)?) -> Bool {
         if ev.isStruckAll { return true }
         guard let p = parsed else { return false }
-        return ev.exceptions.first { $0.originalStart == p.originalStart }?.raw["struck"]?.boolValue == true
+        if let x = ev.exceptions.last(where: { $0.originalStart == p.originalStart })?.raw["struck"]?.boolValue { return x }
+        // 「この回以降を中止」
+        if let f = ev.struckFrom, p.originalStart >= f { return true }
+        return false
     }
 
     /// 取り消す・取り消しを戻す（削除はしない。振ると元に戻せる）
+    /// 繰り返しの「この回以降を中止」（nil でやめる）
+    private func setStruckFrom(_ ev: MTEvent, _ from: EpochMs?) {
+        let snapshot = ev
+        if model.perform(from != nil ? "この回以降を中止にしました" : "以降の中止を戻しました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }, {
+            try model.repo.setStruckFrom(eventId: ev.id, from: from)
+        }) { struckTick += 1 }
+    }
+
     private func setStruck(_ ev: MTEvent, originalStart: EpochMs?, _ on: Bool) {
         let snapshot = ev
         if model.perform(on ? "予定を中止にしました" : "中止を戻しました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }, {

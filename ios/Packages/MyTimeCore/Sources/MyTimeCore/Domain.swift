@@ -446,6 +446,8 @@ public func parseOccurrenceId(_ id: String) -> (masterId: String, originalStart:
 
 public extension MTEvent {
     var isStruckAll: Bool { extra?["struck"]?.boolValue == true }
+    /// 繰り返しの「この回以降を中止」：この時刻（元の開始）以降の回を中止
+    var struckFrom: EpochMs? { extra?["struckFrom"]?.intValue }
 }
 
 public extension EventOccurrence {
@@ -458,6 +460,14 @@ public extension EventOccurrence {
     var isStruck: Bool {
         if event.isStruckAll { return true }
         guard let s = originalStart else { return false }
-        return event.exceptions.last { $0.originalStart == s }?.raw["struck"]?.boolValue == true
+        if let x = event.exceptions.last(where: { $0.originalStart == s })?.raw["struck"]?.boolValue { return x }
+        if let from = event.struckFrom, s >= from { return true }
+        return false
+    }
+
+    /// 「この回以降を中止」で中止になっている回か（中止をやめるときに使う）
+    var isStruckByFrom: Bool {
+        guard let s = originalStart, let from = event.struckFrom else { return false }
+        return s >= from && event.exceptions.last(where: { $0.originalStart == s })?.raw["struck"]?.boolValue == nil
     }
 }

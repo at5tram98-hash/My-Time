@@ -292,6 +292,13 @@ struct RootView: View {
                 if args.contains("-inMemory"),
                    let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night][route] {
                     router.openTasks(center)
+                } else if route == "recurEvent" {
+                    // 毎日の繰り返しの予定を作って、明日の回を開く（中止の確認用）
+                    let d0 = model.time.startOfDay(model.now)
+                    var e = MTEvent.make(title: "毎日のゼミ", calendarId: MTCalendar.selfId, start: d0 + 10 * HOUR, end: d0 + 11 * HOUR, now: model.now, id: "recur-test")
+                    e.recurrence = .init(freq: .daily)
+                    model.perform { try model.repo.saveEvent(e, isNew: true) }
+                    router.open(.event("recur-test@\(model.time.addDays(d0, 1) + 10 * HOUR)"))
                 } else if route == "newEvent" || route == "newTask" {
                     router.open(.editor(EditorSeed(kind: route == "newEvent" ? .event : .task)))
                 } else {

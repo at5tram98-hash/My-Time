@@ -230,4 +230,18 @@ final class Claude25UITests: XCTestCase {
         app.swipeUp(); sleep(1); shot("task-notime")
         XCTAssertTrue(app.staticTexts["かかる時間"].exists)
     }
+
+    /// 繰り返しの予定の中止：「この回以降を中止」
+    func testStrikeFrom() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "recurEvent"]
+        app.launch(); sleep(4)
+        shot("recur-0")
+        app.buttons["その他の操作"].firstMatch.tap(); sleep(1)
+        app.buttons["中止にする"].firstMatch.tap(); sleep(1)
+        shot("recur-dialog")
+        let from = app.buttons["この回以降を中止"].firstMatch
+        XCTAssertTrue(from.waitForExistence(timeout: 3))
+        from.tap(); sleep(2)
+        shot("recur-struck")
+    }
 }
