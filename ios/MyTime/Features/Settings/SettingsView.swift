@@ -74,7 +74,7 @@ struct SettingsView: View {
                     Toggle("通知", isOn: Binding(get: { model.notificationsEnabled }, set: setNotify))
                     if model.notificationsEnabled {
                         GlassSlider(value: Binding(get: { model.notifyMinutesBefore }, set: { model.setNotifications(minutes: $0) }),
-                                    steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻" : "\($0)分前" },
+                                    steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻だけ" : "\($0)分前と開始時刻" },
                                     tint: .pink, symbol: "bell.fill", title: "予定の通知")
                     }
                     NavigationLink { NotificationPolicyView() } label: {
@@ -271,7 +271,7 @@ private struct NotificationPolicyView: View {
                 if !policy.mutedKinds.contains(.taskStart) {
                     Picker("タスクの開始前", selection: $policy.taskMinutes) {
                         let choices = Set([0, 5, 10, 15, 30, 60, 120, policy.taskMinutes]).sorted()
-                        ForEach(choices, id: \.self) { value in Text(value == 0 ? "開始時刻" : "\(value)分前").tag(value) }
+                        ForEach(choices, id: \.self) { value in Text(value == 0 ? "開始時刻だけ" : "\(value)分前と開始時刻").tag(value) }
                     }
                 }
                 if !policy.mutedKinds.contains(.deadline) {

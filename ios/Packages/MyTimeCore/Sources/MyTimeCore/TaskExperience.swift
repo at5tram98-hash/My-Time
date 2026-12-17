@@ -43,7 +43,7 @@ public func calendarTasksForDay(_ tasks: [MTTask], day: EpochMs, now: EpochMs, t
 }
 
 public struct TaskStartReminder: Equatable, Sendable, Identifiable {
-    public enum Kind: String, Sendable { case upcoming, missingStart }
+    public enum Kind: String, Sendable { case upcoming, atStart, missingStart }
     public var taskID: String
     public var scheduledStart: EpochMs
     public var at: EpochMs
@@ -58,10 +58,12 @@ public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int
         .flatMap { task -> [TaskStartReminder] in
             guard let start = task.plannedStart else { return [] }
             let lead = max(0, min(120, task.notifyMinutesBefore ?? leadMinutes))
+            // 前もって（既定5分前）・開始ちょうど・始めていなければ5分後
             return [
-                TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE, kind: .upcoming),
+                lead > 0 ? TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE, kind: .upcoming) : nil,
+                TaskStartReminder(taskID: task.id, scheduledStart: start, at: start, kind: .atStart),
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart)
-            ].filter { $0.at > now }
+            ].compactMap { $0 }.filter { $0.at > now }
         }
         .sorted { ($0.at, $0.id) < ($1.at, $1.id) }
 }

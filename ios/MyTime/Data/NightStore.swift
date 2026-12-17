@@ -88,7 +88,7 @@ extension AppModel {
     /// 7日分の夜を置く（曜日・始める時刻・見込みの長さから）。変えたら true
     func placeNights() -> Bool {
         let n = night
-        var changed = false
+        var changed = (try? repo.pruneStaleNights(before: now, time: time)) == true
         for offset in 0..<7 {
             let day = time.addDays(time.startOfDay(now), offset)
             if (try? repo.autoPlaceNight(day: day, startMinute: n.startMinute, weekdays: n.weekdays,

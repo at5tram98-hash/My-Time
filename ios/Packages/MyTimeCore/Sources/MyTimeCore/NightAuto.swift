@@ -54,4 +54,19 @@ public extension Repository {
         }
         return changed
     }
+
+    /// 過ぎた日の、始めなかった自動の夜を片付ける（期限切れとして残り続けないように）。始めた・手で動かした分は残す
+    @discardableResult
+    func pruneStaleNights(before today: EpochMs, time: DomainTime = .current) throws -> Bool {
+        let today = time.startOfDay(today)
+        let stale = tasks().filter { t in NightAuto.canReposition(t) && (NightAuto.dayKey(t) ?? today) < today }
+        guard !stale.isEmpty else { return false }
+        try store.transaction {
+            for t in stale {
+                store.delete(.task, id: t.id)
+                record(.task, t.id, op: "delete", action: "pruneNight", detail: ["snapshot": t.json])
+            }
+        }
+        return true
+    }
 }

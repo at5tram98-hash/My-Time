@@ -123,4 +123,19 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(app.buttons["取り消す"].waitForExistence(timeout: 2))
         app.buttons["取り消す"].tap(); sleep(1); shot("run-undo")
     }
+
+    /// 通知の既定：オン・「5分前と開始時刻」
+    func testNotifyDefaults() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-autoPlace", "-tab", "tasks"]
+        app.launch(); sleep(4)
+        shot("tasks-list")
+        app.buttons["その他"].firstMatch.tap(); sleep(2)
+        let s = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "設定")).firstMatch
+        for _ in 0..<4 where !s.isHittable { app.swipeUp(); usleep(400_000) }
+        shot("more"); s.tap(); sleep(2)
+        let t = app.staticTexts["5分前と開始時刻"]
+        for _ in 0..<5 where !t.exists { app.swipeUp(); usleep(500_000) }
+        shot("notify")
+        XCTAssertTrue(t.exists)
+    }
 }

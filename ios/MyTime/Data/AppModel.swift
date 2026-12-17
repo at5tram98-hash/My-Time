@@ -259,8 +259,9 @@ final class AppModel {
     }
 
     /// iOS 版だけの設定（Web 版の設定に項目を足すだけ。Web 版は知らない項目を無視する）
-    var notificationsEnabled: Bool { settings.raw["iosNotifications"]?.boolValue ?? false }
-    var notifyMinutesBefore: Int { settings.raw["iosNotifyMinutes"]?.intValue.map(Int.init) ?? 10 }
+    /// 既定でオン（2.5 から。開始の5分前と開始ちょうどに知らせる。iOS の許可は別）
+    var notificationsEnabled: Bool { settings.raw["iosNotifications"]?.boolValue ?? true }
+    var notifyMinutesBefore: Int { settings.raw["iosNotifyMinutes"]?.intValue.map(Int.init) ?? 5 }
     func setNotifications(enabled: Bool? = nil, minutes: Int? = nil) {
         updateSettings { s in
             var o: [String: JSONValue] = [:]

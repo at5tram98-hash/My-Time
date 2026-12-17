@@ -87,4 +87,15 @@ final class NotificationPolicyTests: XCTestCase {
         policy.mutedKinds = [.quiz, .check]
         XCTAssertEqual(try JSONValue.from(policy).decode(NotificationPolicy.self), policy)
     }
+
+    func testAtStartNoticesKeepKindAndLink() {
+        func n(_ id: String) -> NoticeCandidate { NoticeCandidate(id: id, title: "t", body: "", at: 1) }
+        XCTAssertEqual(n("event0:abc").kind, .event)
+        XCTAssertEqual(n("leave0:abc").kind, .departure)
+        XCTAssertEqual(n("event0:abc").link(), "mytime://event/abc")
+        XCTAssertEqual(n("cp0:cp1@100").link(), n("cp:cp1@100").link())
+        var policy = NotificationPolicy(); policy.mutedKinds = [.event]
+        XCTAssertFalse(policy.allows(n("event0:abc"), ordinaryEnabled: true, time: .current))
+        XCTAssertTrue(policy.allows(n("cp0:cp1@100"), ordinaryEnabled: false, time: .current))
+    }
 }

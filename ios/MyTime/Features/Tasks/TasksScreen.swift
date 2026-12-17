@@ -691,6 +691,9 @@ struct TasksScreen: View {
     }
 
     private func matches(_ t: MTTask, _ f: Filter) -> Bool {
+        // 自動で置いた朝・夜は、今日の分（と始めたもの）だけ一覧に出す（毎日の分が並ばないように）
+        if t.isAutoMorning || t.isAutoNight, t.status == .notStarted,
+           !(t.plannedStart.map { model.time.isSameDay($0, model.now) } ?? false) { return false }
         switch f {
         case .open: return !t.isDone
         case .today: return tasksForDay([t], day: model.time.startOfDay(model.now), time: model.time).isEmpty == false || (!t.isDone && t.onDay.map { model.time.isSameDay($0, model.now) } == true)

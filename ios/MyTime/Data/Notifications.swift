@@ -44,12 +44,15 @@ enum NotificationScheduler {
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
             if let tm = e.departureMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
-                // 出発：純正の「出発時刻」と同じく、出発のときに知らせる
+                // 出発：純正の「出発時刻」と同じく、出発のときに知らせる（前もって＋出発ちょうど）
                 let (at, overflow) = leave.subtractingReportingOverflow(EpochMs(minutesBefore) * MINUTE)
                 if !overflow {
-                    out.append(Plan(id: "leave:\(e.id)", title: e.title,
-                                    body: ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・"),
+                    let body = ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・")
+                    out.append(Plan(id: "leave:\(e.id)", title: e.title, body: body,
                                     at: at, subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発"), calendarID: ev.calendarId))
+                    if minutesBefore > 0 {
+                        out.append(Plan(id: "leave0:\(e.id)", title: e.title, body: body, at: leave, subtitle: "出発の時刻です", calendarID: ev.calendarId))
+                    }
                     continue
                 }
             }
@@ -66,6 +69,11 @@ enum NotificationScheduler {
             out.append(Plan(id: "event:\(e.id)", title: what, body: parts.joined(separator: "・"),
                             at: e.start - EpochMs(minutesBefore) * MINUTE,
                             subtitle: minutesBefore == 0 ? "開始の時刻です" : soon(minutesBefore, "開始"), calendarID: ev.calendarId))
+            // 開始の時刻ちょうどにも知らせる（前もっての通知と2段）
+            if minutesBefore > 0 {
+                out.append(Plan(id: "event0:\(e.id)", title: what, body: parts.joined(separator: "・"),
+                                at: e.start, subtitle: "開始の時刻です", calendarID: ev.calendarId))
+            }
         }
         // アラーム：開始の時刻に、1分おきに3回
         for t in tasks {
@@ -80,9 +88,12 @@ enum NotificationScheduler {
         for reminder in taskStartReminders(tasks, now: now, leadMinutes: min(120, max(0, policy.taskMinutes))) {
             guard let task = byID[reminder.taskID] else { continue }
             let missing = reminder.kind == .missingStart
+            let atStart = reminder.kind == .atStart
             out.append(Plan(id: reminder.id, title: task.title,
-                            body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。" : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
-                            at: reminder.at, subtitle: missing ? "開始の確認" : "まもなくタスクです",
+                            body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。"
+                                : atStart ? "開始の時刻です。開始すると作業時間を記録します。"
+                                : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
+                            at: reminder.at, subtitle: missing ? "開始の確認" : atStart ? "開始の時刻です" : "まもなくタスクです",
                             calendarID: task.calendarId ?? MTCalendar.selfId))
         }
         for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
@@ -130,8 +141,16 @@ enum NotificationScheduler {
         await AlarmService.sync(model: model)
         let pending = await center.pendingNotificationRequests()
         let ownPending = pending.filter { $0.identifier.hasPrefix(prefix) }
-        let settings = await center.notificationSettings()
+        var settings = await center.notificationSettings()
         guard revision == generation else { return }
+        // 通知は既定でオン：まだ聞いていなければ一度だけ許可を求める（断られたら二度と聞かない）
+        if settings.authorizationStatus == .notDetermined, model.notificationsEnabled,
+           !UserDefaults.standard.bool(forKey: "pref.askedNotify") {
+            UserDefaults.standard.set(true, forKey: "pref.askedNotify")
+            _ = await requestAuthorization()
+            settings = await center.notificationSettings()
+            guard revision == generation else { return }
+        }
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
             center.removePendingNotificationRequests(withIdentifiers: ownPending.map(\.identifier))
             Diagnostics.setCount("notifications", 0)
@@ -150,6 +169,10 @@ enum NotificationScheduler {
             let name = c.title.isEmpty ? "チェックポイント" : c.title
             if let n = c.notifyBefore, c.at - EpochMs(n) * MINUTE > now {
                 all.append(Plan(id: "cp:\(c.id)@\(c.at)", title: name, body: c.notes.isEmpty ? model.hm(c.at) : "\(model.hm(c.at))・\(c.notes)", at: c.at - EpochMs(n) * MINUTE, subtitle: n == 0 ? "時刻になりました" : "\(n)分後"))
+            }
+            // 前もって知らせるときは、時刻ちょうどにももう一度（アラームを付けたときはアラームが鳴る）
+            if let n = c.notifyBefore, n > 0, !c.alarm, c.at > now {
+                all.append(Plan(id: "cp0:\(c.id)@\(c.at)", title: name, body: c.notes.isEmpty ? model.hm(c.at) : "\(model.hm(c.at))・\(c.notes)", at: c.at, subtitle: "時刻になりました"))
             }
             if c.alarm { all.append(Plan(id: "cpalarm:\(c.id)@\(c.at)", title: name, body: c.notes.isEmpty ? "チェックポイント" : c.notes, at: c.at, alarm: true, subtitle: model.hm(c.at))) }
         }

@@ -69,7 +69,8 @@ final class TaskExperienceTests: XCTestCase {
         var task = MTTask.make(title: "課題", now: base, id: "task")
         task.plannedStart = base + HOUR
         let first = taskStartReminders([task], now: base, leadMinutes: 5)
-        XCTAssertEqual(first.count, 2)
+        XCTAssertEqual(first.count, 3)   // 5分前・開始ちょうど・始めていなければ5分後
+        XCTAssertEqual(first.map(\.at), [base + HOUR - 5 * MINUTE, base + HOUR, base + HOUR + 5 * MINUTE])
         XCTAssertEqual(first, taskStartReminders([task], now: base + MINUTE, leadMinutes: 5))
         task.plannedStart = base + 2 * HOUR
         XCTAssertTrue(Set(first.map(\.id)).isDisjoint(with: taskStartReminders([task], now: base, leadMinutes: 5).map(\.id)))

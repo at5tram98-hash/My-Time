@@ -36,4 +36,16 @@ final class NightAutoTests: XCTestCase {
         try repo.autoPlaceNight(day: day, startMinute: 21 * 60, weekdays: [], minutes: 30, steps: 3, time: time)
         XCTAssertEqual(repo.tasks().first { $0.isAutoNight }?.plannedStart, day + 23 * HOUR)
     }
+
+    func testPrunesStaleUntouchedNights() throws {
+        let time = DomainTime.current
+        let repo = Repository(store: InMemoryStore(), clock: { 0 })
+        let today = time.startOfDay(time.ms(Date()))
+        let yesterday = time.addDays(today, -1)
+        try repo.autoPlaceNight(day: yesterday, startMinute: 22 * 60, weekdays: Set(0...6), minutes: 30, steps: 3, time: time)
+        try repo.autoPlaceNight(day: today, startMinute: 22 * 60, weekdays: Set(0...6), minutes: 30, steps: 3, time: time)
+        XCTAssertTrue(try repo.pruneStaleNights(before: today, time: time))
+        XCTAssertEqual(repo.tasks().filter(\.isAutoNight).count, 1)
+        XCTAssertFalse(try repo.pruneStaleNights(before: today, time: time))
+    }
 }

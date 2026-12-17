@@ -16,7 +16,8 @@ struct Checkpoint: Identifiable, Equatable, Hashable {
     /// 毎日・平日・毎週（nil：その日だけ）
     var repeatRule: String? = nil
 
-    init(id: String, title: String, at: EpochMs, notes: String = "", alarm: Bool = false, notifyBefore: Int? = nil, repeatRule: String? = nil) {
+    /// 新しいチェックポイントは既定で「5分前」と「ちょうど」に知らせる
+    init(id: String, title: String, at: EpochMs, notes: String = "", alarm: Bool = false, notifyBefore: Int? = 5, repeatRule: String? = nil) {
         self.id = id; self.title = title; self.at = at; self.notes = notes; self.alarm = alarm; self.notifyBefore = notifyBefore; self.repeatRule = repeatRule
     }
 
@@ -174,7 +175,7 @@ struct CheckpointSheet: View {
             }
             HStack(spacing: 8) {
                 if checkpoint.alarm { StatusPill(text: "アラーム", color: .orange, symbol: "alarm.fill") }
-                if let n = checkpoint.notifyBefore { StatusPill(text: n == 0 ? "ちょうどに通知" : "\(n)分前に通知", color: .pink, symbol: "bell.fill") }
+                if let n = checkpoint.notifyBefore { StatusPill(text: n == 0 ? "ちょうどに通知" : "\(n)分前とちょうどに通知", color: .pink, symbol: "bell.fill") }
                 if let r = checkpoint.repeatRule { StatusPill(text: Self.repeatLabel(r), color: .indigo, symbol: "repeat") }
             }
             if !checkpoint.notes.isEmpty { Text(checkpoint.notes).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
@@ -226,7 +227,7 @@ struct CheckpointSheet: View {
                 .tint(.orange)
                 Picker(selection: $checkpoint.notifyBefore) {
                     Text("なし").tag(Int?.none)
-                    ForEach([0, 5, 10, 15, 30, 60], id: \.self) { m in Text(m == 0 ? "ちょうど" : "\(m)分前").tag(Optional(m)) }
+                    ForEach([0, 5, 10, 15, 30, 60], id: \.self) { m in Text(m == 0 ? "ちょうど" : "\(m)分前とちょうど").tag(Optional(m)) }
                 } label: { Label("通知", systemImage: "bell.fill") }
                 Picker(selection: $checkpoint.repeatRule) {
                     Text("しない").tag(String?.none)

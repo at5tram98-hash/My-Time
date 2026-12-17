@@ -38,8 +38,8 @@ public struct NoticeCandidate: Equatable, Sendable {
 
     public var kind: NoticeKind? {
         switch id.split(separator: ":", maxSplits: 1).first {
-        case "event": return .event
-        case "leave": return .departure
+        case "event", "event0": return .event
+        case "leave", "leave0": return .departure
         case "task-reminder": return id.hasSuffix(".missingStart") ? .missedStart : .taskStart
         case "check": return .check
         case "due": return .deadline
@@ -50,7 +50,7 @@ public struct NoticeCandidate: Equatable, Sendable {
 
     private var priority: Int {
         if alarm { return 0 }
-        if id.hasPrefix("cp:") { return 1 }
+        if id.hasPrefix("cp:") || id.hasPrefix("cp0:") { return 1 }
         return kind == .quiz ? 2 : 3
     }
 
@@ -61,10 +61,10 @@ public struct NoticeCandidate: Equatable, Sendable {
         parts.scheme = scheme
         let identifier = String(pieces[1])
         switch pieces[0] {
-        case "event", "leave", "quiz":
+        case "event", "event0", "leave", "leave0", "quiz":
             parts.host = "event"
             parts.path = "/" + identifier
-        case "cp", "cpalarm":
+        case "cp", "cp0", "cpalarm":
             parts.host = "checkpoint"
             let key = parseOccurrenceId(identifier)?.masterId ?? identifier
             parts.path = "/" + key
@@ -99,13 +99,13 @@ public struct NotificationPolicy: Codable, Equatable, Sendable {
     public var quietStartHour = 22
     public var quietEndHour = 7
     public var hideDetails = false
-    public var taskMinutes = 10
+    public var taskMinutes = 5
     public var deadlineMinutes = 180
 
     public init() {}
 
     public func allows(_ notice: NoticeCandidate, ordinaryEnabled: Bool, time: DomainTime) -> Bool {
-        if notice.alarm || notice.id.hasPrefix("cp:") { return true }
+        if notice.alarm || notice.id.hasPrefix("cp:") || notice.id.hasPrefix("cp0:") { return true }
         guard ordinaryEnabled else { return false }
         if let kind = notice.kind, mutedKinds.contains(kind) { return false }
         if let calendarID = notice.calendarID, mutedCalendars.contains(calendarID) { return false }
@@ -119,7 +119,7 @@ public struct NotificationPolicy: Codable, Equatable, Sendable {
     }
 
     public func displayCopy(_ notice: NoticeCandidate) -> NoticeCandidate {
-        guard hideDetails, !notice.alarm, !notice.id.hasPrefix("cp:") else { return notice }
+        guard hideDetails, !notice.alarm, !notice.id.hasPrefix("cp:"), !notice.id.hasPrefix("cp0:") else { return notice }
         var notice = notice
         notice.title = "My Time"
         notice.subtitle = ""
