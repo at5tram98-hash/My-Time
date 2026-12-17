@@ -1,0 +1,46 @@
+import XCTest
+
+/// MyTime 2.5 の確認（iPhone 15 Pro シミュレーター）
+final class Claude25UITests: XCTestCase {
+    let app = XCUIApplication()
+
+    override func setUp() {
+        continueAfterFailure = true
+        app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+    }
+
+    private func shot(_ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
+    }
+
+    /// 通知を許可して、ホーム画面に戻る（このあと外から通知を送り、押して落ちないことを確かめる）
+    func testGrantNotifications() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launch(); sleep(3)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR identifier CONTAINS %@", "設定", "gearshape")).firstMatch.tap()
+        sleep(2)
+        let t = app.switches["通知"].firstMatch
+        if t.waitForExistence(timeout: 5) {
+            if (t.value as? String) != "1" { t.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        }
+        let allow = springboard.buttons["許可"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        sleep(2); shot("notify-on")
+        XCUIDevice.shared.press(.home); sleep(1)
+    }
+
+    /// 通知を押してアプリが落ちないこと（外から simctl push で「テスト」の通知を送る）
+    func testTapNotificationDoesNotCrash() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launch(); sleep(3)
+        XCUIDevice.shared.press(.home); sleep(1)
+        let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "押すとアプリを開きます")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 60))
+        banner.tap()
+        sleep(4)
+        shot("after-tap")
+        XCTAssertEqual(app.state, .runningForeground)
+        sleep(3)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+}
