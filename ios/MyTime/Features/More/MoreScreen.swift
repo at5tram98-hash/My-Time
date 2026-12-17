@@ -77,7 +77,7 @@ struct MoreScreen: View {
 
                 Section("データ") {
                     NavigationLink { ChatGPTTransferView() } label: {
-                        row("ChatGPT", "bubble.left.and.text.bubble.right.fill", Color(hex: "#10A37F"),
+                        row("AI連携", "sparkles", Color(hex: "#6E5BF0"),
                             !model.chatGPT.proposals.isEmpty ? "確認が必要 \(model.chatGPT.proposals.count)件"
                             : model.chatGPT.connected ? "つながっています・変更はすぐ反映" : "話しかけて予定を編集・TimeTree からコピー")
                     }

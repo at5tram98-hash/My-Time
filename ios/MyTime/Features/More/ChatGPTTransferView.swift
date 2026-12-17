@@ -31,12 +31,12 @@ struct ChatGPTFileExchangeView: View {
                         if selected { kinds.insert(kind) } else { kinds.remove(kind) }
                     }))
                 }
-                Button("ChatGPTに渡すファイルを書き出す", systemImage: "square.and.arrow.up", action: export)
+                Button("AIに渡すファイルを書き出す", systemImage: "square.and.arrow.up", action: export)
                     .disabled(kinds.isEmpty)
             } header: {
                 Text("My Timeのデータを渡す")
             } footer: {
-                Text("選んだ種類と期間のデータを書き出し、ChatGPTのチャットに添付します。日時未定のタスクも含みます。共有前に内容を確認してください。")
+                Text("選んだ種類と期間のデータを書き出し、AIのチャットに添付します。日時未定のタスクも含みます。共有前に内容を確認してください。")
             }
             Section {
                 Button("JSONファイルを選ぶ", systemImage: "square.and.arrow.down") { importing = true }
@@ -46,7 +46,7 @@ struct ChatGPTFileExchangeView: View {
             } header: {
                 Text("変更を読み込む")
             } footer: {
-                Text("ChatGPTが作った変更や、TimeTree Companionで取得した予定のコピーを読み込めます。内容を確認してから、このiPhoneに反映します。")
+                Text("AIが作った変更や、TimeTree Companionで取得した予定のコピーを読み込めます。内容を確認してから、このiPhoneに反映します。")
             }
             if let preview {
                 Section("反映前の確認") {
@@ -108,7 +108,7 @@ struct ChatGPTFileExchangeView: View {
         .confirmationDialog("この変更依頼を却下しますか？", isPresented: $confirmingReject, titleVisibility: .visible) {
             Button("この依頼を却下", role: .destructive) { if let reviewing { reject(reviewing) } }
         }
-        .alert("ChatGPT・TimeTree連携", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert("AI・TimeTree連携", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: {
             Text(message ?? "")

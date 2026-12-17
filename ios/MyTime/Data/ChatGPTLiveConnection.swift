@@ -270,10 +270,10 @@ final class ChatGPTLiveConnection {
     /// 「ChatGPTが予定を2件変更しました」など（純正アプリの知らせと同じ、短い文）
     static func toastText(_ changes: [ChatGPTTransfer.Change]) -> String {
         let live = changes.filter { !$0.skipped }
-        guard let first = live.first else { return "ChatGPTからの変更はありません" }
+        guard let first = live.first else { return "AIからの変更はありません" }
         let title = first.value("title", afterChange: first.action != .delete)?.stringValue ?? first.kind.label
-        if live.count == 1 { return "ChatGPTが「\(title)」を\(actionLabel(first.action))しました" }
-        return "ChatGPTが\(live.count)件を変更しました"
+        if live.count == 1 { return "AIが「\(title)」を\(actionLabel(first.action))しました" }
+        return "AIが\(live.count)件を変更しました"
     }
 
     static func actionLabel(_ a: ChatGPTTransfer.Action) -> String {

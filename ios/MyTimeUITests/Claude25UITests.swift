@@ -268,4 +268,17 @@ final class Claude25UITests: XCTestCase {
         let m = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "持ち物チェック")).firstMatch
         XCTAssertTrue(m.exists, "カレンダーの朝の札に「→ 持ち物チェック」")
     }
+
+    /// その他：「AI連携」の表記
+    func testAIRename() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+        app.launch(); sleep(4)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "AI連携")).firstMatch
+        for _ in 0..<4 where !row.exists { app.swipeUp(); usleep(500_000) }
+        shot("ai-more")
+        XCTAssertTrue(row.exists)
+        XCTAssertFalse(app.staticTexts["ChatGPT"].exists)
+        row.tap(); sleep(2)
+        shot("ai-connect")
+    }
 }

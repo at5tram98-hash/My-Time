@@ -35,7 +35,7 @@ struct ChatGPTTransferView: View {
                     row("ファイルでやりとり", "doc.badge.arrow.up", .gray, sub: "書き出し・読み込み・TimeTree からのコピー")
                 }
             } footer: {
-                Text("JSON ファイルで ChatGPT とやりとりします。")
+                Text("JSON ファイルで AI とやりとりします。")
             }
             if live.connected {
                 Section {
@@ -44,13 +44,13 @@ struct ChatGPTTransferView: View {
                 }
             }
         }
-        .navigationTitle("ChatGPT")
+        .navigationTitle("AI連携")
         .refreshable { await model.refreshAll() }
         .navigationBarTitleDisplayMode(.inline)
         .animation(reduceMotion ? nil : .snappy, value: live.connected)
         .animation(reduceMotion ? nil : .snappy, value: live.activity)
         .sensoryFeedback(.success, trigger: copied)
-        .confirmationDialog("ChatGPT との連携を解除しますか？", isPresented: $disconnecting, titleVisibility: .visible) {
+        .confirmationDialog("AI との連携を解除しますか？", isPresented: $disconnecting, titleVisibility: .visible) {
             Button("連携を解除", role: .destructive) { run { try await live.disconnect(); pairing = nil } }
             Button("キャンセル", role: .cancel) {}
         } message: {
@@ -72,7 +72,7 @@ struct ChatGPTTransferView: View {
                 }
             }
         }
-        .alert("ChatGPT", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert("AI連携", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: { Text(message ?? "") }
     }
@@ -82,22 +82,22 @@ struct ChatGPTTransferView: View {
     private var hero: some View {
         VStack(spacing: 12) {
             ZStack {
-                Circle().fill(LinearGradient(colors: [Color(hex: "#10A37F"), Color(hex: "#0B7A60")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Circle().fill(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3E7BFA")], startPoint: .topLeading, endPoint: .bottomTrailing))
                 Image(systemName: "bubble.left.and.text.bubble.right.fill")
                     .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(.white)
                     .symbolEffect(.bounce, value: live.activity.count)
             }
             .frame(width: 72, height: 72)
-            .shadow(color: Color(hex: "#10A37F").opacity(0.35), radius: 12, y: 6)
+            .shadow(color: Color(hex: "#6E5BF0").opacity(0.35), radius: 12, y: 6)
             .accessibilityHidden(true)
-            Text(live.connected ? "ChatGPT とつながっています" : "ChatGPT で予定を編集")
+            Text(live.connected ? "AI とつながっています" : "AI で予定を編集")
                 .font(.title3.weight(.bold))
                 .multilineTextAlignment(.center)
             if live.connected {
                 statusLine
             } else {
-                Text("ChatGPT に話しかけるだけで、予定・タスク・チェックポイントを追加したり変えたりできます。")
+                Text("ChatGPT や Claude などの AI に話しかけるだけで、予定・タスク・チェックポイントを追加したり変えたりできます。")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
@@ -148,7 +148,7 @@ struct ChatGPTTransferView: View {
                 live.autoApply = v
                 if v { Task { await live.sync(model) } }
             })) {
-                row("変更をすぐ反映", "bolt.fill", .orange, sub: live.autoApply ? "ChatGPT が変えた内容を、確認せずにそのまま反映" : "届いた変更を、ひとつずつ確かめてから反映")
+                row("変更をすぐ反映", "bolt.fill", .orange, sub: live.autoApply ? "AI が変えた内容を、確認せずにそのまま反映" : "届いた変更を、ひとつずつ確かめてから反映")
             }
             .tint(.green)
         } footer: {
@@ -201,7 +201,7 @@ struct ChatGPTTransferView: View {
                 VStack(spacing: 6) {
                     Image(systemName: "text.bubble").font(.title2).foregroundStyle(.tertiary)
                     Text("まだ変更はありません").font(.subheadline.weight(.medium))
-                    Text("ChatGPT で「@My Time 明日の10時に歯医者を入れて」のように頼んでみてください。")
+                    Text("AI に「明日の10時に歯医者を入れて」のように頼んでみてください。")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
@@ -231,12 +231,12 @@ struct ChatGPTTransferView: View {
         Section {
             howTo
             Button { pair() } label: {
-                row("ChatGPT の接続コードを発行", "key.fill", .blue, sub: "ChatGPT の認証の画面に入れる、10分間だけ使えるコード")
+                row("AI の接続コードを発行", "key.fill", .blue, sub: "AI の認証の画面に入れる、10分間だけ使えるコード")
             }
             .buttonStyle(.plain)
             if let pairing { pairingCard(pairing) }
         } header: {
-            Text("ChatGPT で使う")
+            Text("AI で使う")
         }
     }
 
@@ -268,11 +268,11 @@ struct ChatGPTTransferView: View {
         CardCarousel(count: 3, height: 128) { i in
             switch i {
             case 0:
-                CarouselCard(title: "手順 1", symbol: "1.circle.fill", tint: Color(hex: "#10A37F")) {
-                    Text("ChatGPT の「設定」→「コネクタ」で、カスタムの MCP サーバーを追加").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                CarouselCard(title: "手順 1", symbol: "1.circle.fill", tint: Color(hex: "#6E5BF0")) {
+                    Text("AI アプリの「設定」→「コネクタ」で、カスタムの MCP サーバーを追加（ChatGPT・Claude）").font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 }
             case 1:
-                CarouselCard(title: "手順 2", symbol: "2.circle.fill", tint: Color(hex: "#10A37F")) {
+                CarouselCard(title: "手順 2", symbol: "2.circle.fill", tint: Color(hex: "#6E5BF0")) {
                     Text("名前は「My Time」、認証は「OAuth」。URL は下をコピー").font(.subheadline)
                     Button {
                         UIPasteboard.general.string = Self.serverURL
@@ -280,10 +280,10 @@ struct ChatGPTTransferView: View {
                     } label: {
                         Label("URL をコピー", systemImage: "doc.on.doc").font(.subheadline.weight(.semibold))
                     }
-                    .buttonStyle(.bordered).tint(Color(hex: "#10A37F")).controlSize(.small)
+                    .buttonStyle(.bordered).tint(Color(hex: "#6E5BF0")).controlSize(.small)
                 }
             default:
-                CarouselCard(title: "手順 3", symbol: "3.circle.fill", tint: Color(hex: "#10A37F")) {
+                CarouselCard(title: "手順 3", symbol: "3.circle.fill", tint: Color(hex: "#6E5BF0")) {
                     Text("認証の画面に、下の「接続コード」を入れる。あとはチャットで「@My Time」と頼むだけ").font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -296,7 +296,7 @@ struct ChatGPTTransferView: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text("\(n)").font(.caption.weight(.bold)).foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(Circle().fill(Color(hex: "#10A37F")))
+                .background(Circle().fill(Color(hex: "#6E5BF0")))
             Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -322,7 +322,7 @@ struct ChatGPTTransferView: View {
                             copied.toggle()
                         }
                     }
-                    .buttonStyle(.borderedProminent).tint(Color(hex: "#10A37F")).controlSize(.small)
+                    .buttonStyle(.borderedProminent).tint(Color(hex: "#6E5BF0")).controlSize(.small)
                 }
             }
             .padding(12)
@@ -337,7 +337,7 @@ struct ChatGPTTransferView: View {
     private var setupSections: some View {
         Section {
             feature("text.bubble.fill", .blue, "話しかけるだけで編集", "「金曜の授業のあとにバイトを入れて」で予定ができます")
-            feature("bolt.fill", .orange, "確認なしですぐ反映", "ChatGPT が変えた内容は、そのまま My Time に入ります")
+            feature("bolt.fill", .orange, "確認なしですぐ反映", "AI が変えた内容は、そのまま My Time に入ります")
             feature("arrow.uturn.backward.circle.fill", .green, "いつでも元に戻せる", "反映した変更は「取り消す」で戻せます")
         }
         Section {
@@ -355,7 +355,7 @@ struct ChatGPTTransferView: View {
                 .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color(hex: "#10A37F"))
+            .tint(Color(hex: "#6E5BF0"))
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             .disabled(setupCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || model.storeFailure != nil)
         } header: {
