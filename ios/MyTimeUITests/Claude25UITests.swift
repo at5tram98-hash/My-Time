@@ -212,4 +212,22 @@ final class Claude25UITests: XCTestCase {
         shot("month")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "夜の準備")).firstMatch.exists)
     }
+
+    /// 新しいタスク：時刻ありでは「見積時間」が無く、時刻を外すと「かかる時間」
+    func testNoEstimate() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newTask"]
+        app.launch(); sleep(4)
+        let close = app.buttons["editor.closeKeyboard"]
+        if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+        app.swipeUp(); sleep(1); shot("task-time")
+        XCTAssertFalse(app.staticTexts["見積時間"].exists)
+        for _ in 0..<3 { app.swipeDown(); usleep(400_000) }
+        let t = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "時刻")).firstMatch
+        shot("before-toggle")
+        _ = t
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 537.0 / 760.0)).tap()
+        sleep(1)
+        app.swipeUp(); sleep(1); shot("task-notime")
+        XCTAssertTrue(app.staticTexts["かかる時間"].exists)
+    }
 }

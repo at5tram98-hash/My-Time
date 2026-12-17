@@ -149,6 +149,10 @@ struct EditorView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in withAnimation(.snappy) { keyboardUp = false } }
             .onAppear(perform: load)
             .onChange(of: title) { _, t in autoDetect(t) }
+            // 時刻を決めたら「かかる時間」を開始〜終了の長さにする
+            .onChange(of: hasTime) { _, on in
+                if on && kind == .task && hasEstimate { end = start.addingTimeInterval(TimeInterval(estimate * 60)) }
+            }
             .onChange(of: employerId) { _, _ in
                 guard beta, let original = workplaceRestore else { return }
                 if showsAppliedCommute {
@@ -362,11 +366,30 @@ struct EditorView: View {
                     row("繰り返し", "repeat", .indigo, value: describeRule(rule))
                 }
             }
-            if kind == .task && !isCheck {
-                // 見積時間：指でなぞって決める（0 は「なし」）
+            // 見積時間は廃止（開始〜終了とぶつかるため）。時刻を決めないときだけ「かかる時間」を入れる
+            if kind == .task && !isCheck && !hasTime {
                 GlassSlider(value: Binding(get: { hasEstimate ? estimate : 0 }, set: { v in hasEstimate = v > 0; if v > 0 { estimate = v } }),
                             steps: [0, 5, 10, 15, 20, 25, 30, 40, 45, 50, 60, 75, 90, 105, 120, 150, 180, 210, 240],
-                            label: { $0 == 0 ? "なし" : durationLabel($0) }, tint: .teal, symbol: "hourglass", title: "見積時間")
+                            label: { $0 == 0 ? "なし" : durationLabel($0) }, tint: .teal, symbol: "hourglass", title: "かかる時間")
+            }
+            // 代わりに：同じ名前のタスクに前回かかった時間（実績）。押すとその長さにする
+            if kind == .task && !isCheck && hasTime, let past = pastActualMinutes {
+                let now = Int(end.timeIntervalSince(start) / 60)
+                Button {
+                    withAnimation(.snappy) { end = start.addingTimeInterval(TimeInterval(past.minutes * 60)) }
+                } label: {
+                    HStack(spacing: 12) {
+                        rowLabel("前回の実績", "clock.arrow.circlepath", .teal)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(durationLabel(past.minutes)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                            Text(now == past.minutes ? "この長さです" : past.count > 1 ? "直近\(past.count)回の中ほど・押すとこの長さに" : "押すとこの長さに")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(now == past.minutes)
             }
             if isShiftKind {
                 Picker(selection: $employerId) {
@@ -908,6 +931,22 @@ struct EditorView: View {
     }
 
     /// 同じ時間にある別の予定（終日は除く）
+    /// 同じ名前のタスクに前回かかった時間（済んだもの・直近5回の中央の値）
+    private var pastActualMinutes: (minutes: Int, count: Int)? {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let xs = model.tasks.filter { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == name && $0.isDone && (isNew || $0.id != task.id) }
+            .compactMap { t -> (EpochMs, Int)? in
+                guard let a = t.actualStart, let b = t.actualEnd, b > a else { return nil }
+                let m = Int((b - a) / MINUTE)
+                return m >= 1 && m <= 12 * 60 ? (b, m) : nil
+            }
+            .sorted { $0.0 > $1.0 }.prefix(5).map(\.1).sorted()
+        guard !xs.isEmpty else { return nil }
+        let mid = xs[xs.count / 2]
+        return (max(5, (mid + 4) / 5 * 5), xs.count)
+    }
+
     /// 時刻のバーに線で出す、その前後のほかの予定・タスクの時間
     private var busySpans: [TimeRangeBar.BusySpan] {
         let s = model.time.ms(start)
@@ -1109,7 +1148,8 @@ struct EditorView: View {
                 t.plannedStart = nil; t.plannedEnd = nil; t.checkAt = nil
             }
             let onDay: EpochMs? = !isCheck && !hasTime && hasDate ? model.time.startOfDay(model.time.ms(start)) : nil
-            t.estimateMinutes = hasEstimate && !isCheck ? estimate : nil
+            // 時刻を決めたタスクは開始〜終了がすべて（見積は持たない）
+            t.estimateMinutes = hasEstimate && !isCheck && !hasTime ? estimate : nil
             t.extra = mergeExtra(t.extra, dueAt: hasDeadline && spec != nil ? model.time.ms(deadline) : nil)
             if onDay != nil || t.extra?["onDay"] != nil {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
