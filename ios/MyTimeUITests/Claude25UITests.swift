@@ -80,4 +80,16 @@ final class Claude25UITests: XCTestCase {
         for _ in 0..<4 { target.swipeDown(velocity: .fast); usleep(300_000) }
         sleep(1); shot("scroll-top")
     }
+
+    /// 夜がカレンダーに出て、押すと夜の詳細→始めると夜の準備の画面
+    func testNightOnCalendar() {
+        app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(4)
+        let block = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "夜の準備")).firstMatch
+        for _ in 0..<6 where !block.isHittable { app.swipeUp(); usleep(400_000) }
+        sleep(1); shot("night-cal")
+        if block.exists { block.tap(); sleep(2); shot("night-detail") }
+        let start = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "夜の準備を始める")).firstMatch
+        if start.waitForExistence(timeout: 3) { start.tap(); sleep(3); shot("night-run") }
+    }
 }

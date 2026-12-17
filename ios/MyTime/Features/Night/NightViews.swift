@@ -338,3 +338,60 @@ struct NightRunView: View {
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
+
+
+/// カレンダーの「夜の準備」を押したときの詳細：朝のタスクの詳細と同じく、夜の見出しと大きなボタンだけ
+struct NightTaskDetail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @Environment(\.dismiss) private var dismiss
+    let task: MTTask
+
+    var body: some View {
+        let n = model.night
+        let run = n.active
+        List {
+            Section {
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(Color.indigo.opacity(0.14))
+                        Image(systemName: task.isDone ? "checkmark" : "moon.stars.fill").font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(task.isDone ? Color.green : Color.indigo)
+                    }
+                    .frame(width: 76, height: 76)
+                    Text("夜の準備").font(.title2.weight(.bold))
+                    if let s = task.plannedStart, let e = task.plannedEnd {
+                        Text("\(model.time.dayLabel(s)) \(model.hm(s))〜\(model.hm(e))").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Text("\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+            .listRowBackground(Color.clear)
+            Section {
+                Button {
+                    model.startNight()
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { router.openTasks(.nightRun) }
+                } label: {
+                    Label(run != nil ? "夜の準備を続ける" : task.isDone ? "もう一度始める" : "夜の準備を始める",
+                          systemImage: run != nil ? "arrow.forward.circle.fill" : "play.fill")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                        .foregroundStyle(.white)
+                        .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(n.enabledSteps.isEmpty)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+            Section {
+                Button {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { router.openTasks(.night) }
+                } label: { Label("工程と時刻を編集", systemImage: "slider.horizontal.3") }
+            }
+        }
+    }
+}

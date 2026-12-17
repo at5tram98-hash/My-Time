@@ -22,6 +22,9 @@ struct TaskDetailView: View {
                 // 秒を出すのは作業中だけ（それ以外は画面全体を毎秒書き換えない。ボタンや日付の選択が途切れないように）
                 // 朝・清掃は種類ごとの詳細（進み具合や作業時間は出さない）
                 Group {
+                    if task.isAutoNight {
+                        NightTaskDetail(task: task)
+                    } else {
                     switch task.specType {
                     case .morning: MorningTaskDetail(task: task) { confirmDelete = true }
                     case .cleaning: CleaningTaskDetail(task: task) { confirmDelete = true }
@@ -33,8 +36,9 @@ struct TaskDetailView: View {
                             form(task, now: model.time.ms(ctx.date))
                         }
                     }
+                    }
                 }
-                .navigationTitle(task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.specType == .belongings ? "持ち物センター" : task.kind == .check ? "確認" : "タスク")
+                .navigationTitle(task.isAutoNight ? "夜" : task.specType == .morning ? "朝" : task.specType == .cleaning ? "清掃" : task.specType == .belongings ? "持ち物センター" : task.kind == .check ? "確認" : "タスク")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

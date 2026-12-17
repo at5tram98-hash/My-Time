@@ -58,7 +58,11 @@ extension AppModel {
     @discardableResult
     func saveNight(_ r: NightRoutine, message: String? = nil) -> Bool {
         let ok = setLifeValue(.night, r, message: message)
-        if ok { scheduleNotifications() }
+        if ok {
+            // 曜日・時刻・工程が変わったらカレンダーの夜も置き直す
+            if placeNights() { reload() }
+            scheduleNotifications()
+        }
         return ok
     }
 
@@ -69,6 +73,28 @@ extension AppModel {
         guard !steps.isEmpty else { return }
         r.active = MorningRun(id: UUID().uuidString, startedAt: now, steps: steps)
         saveNight(r)
+        nightTaskAction(.start)
+    }
+
+    /// カレンダーの「夜の準備」（その日の自動のタスク）を、夜の進み具合に合わせる
+    private func nightTaskAction(_ a: TaskAction) {
+        guard let t = tasks.first(where: { $0.isAutoNight && $0.plannedStart.map { time.isSameDay($0, now) } == true }) else { return }
+        if a == .start && t.status != .notStarted { return }
+        if a == .finish && t.isDone { return }
+        if a == .finish && t.status == .notStarted { try? repo.taskAction(t.id, .start) }
+        _ = perform { try repo.taskAction(t.id, a) }
+    }
+
+    /// 7日分の夜を置く（曜日・始める時刻・見込みの長さから）。変えたら true
+    func placeNights() -> Bool {
+        let n = night
+        var changed = false
+        for offset in 0..<7 {
+            let day = time.addDays(time.startOfDay(now), offset)
+            if (try? repo.autoPlaceNight(day: day, startMinute: n.startMinute, weekdays: n.weekdays,
+                                         minutes: n.estimateMinutes(), steps: n.enabledSteps.count, time: time)) == true { changed = true }
+        }
+        return changed
     }
 
     /// 今の工程を終える（skipped で飛ばす）。最後まで行けば記録に移す
@@ -76,7 +102,8 @@ extension AppModel {
         var r = night
         guard var run = r.active else { return }
         run.complete(now: now, skipped: skipped)
-        if run.finishedAt != nil {
+        let finished = run.finishedAt != nil
+        if finished {
             r.history.insert(run, at: 0)
             r.history = Array(r.history.prefix(30))
             r.active = nil
@@ -84,6 +111,7 @@ extension AppModel {
             r.active = run
         }
         saveNight(r)
+        if finished { nightTaskAction(.finish) }
     }
 
     func controlNight(_ action: (inout MorningRun) -> Void) {
