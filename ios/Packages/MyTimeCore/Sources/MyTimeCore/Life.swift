@@ -314,7 +314,8 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
         let now = max(now, startedAt, stepStartedAt, pausedAt ?? startedAt)
         if isPaused { resume(now: now) }
         records.removeAll { $0.stepId == s.id }
-        records.append(MorningStepRecord(stepId: s.id, name: s.name, ms: skipped ? 0 : stepElapsed(now: now), skipped: skipped))
+        // スキップでも経過は残す（平均には入れない）。取り消して戻ったとき、その分から続けられる
+        records.append(MorningStepRecord(stepId: s.id, name: s.name, ms: stepElapsed(now: now), skipped: skipped))
         index += 1
         stepStartedAt = now
         stepPaused = 0
@@ -328,8 +329,10 @@ public struct MorningRun: Codable, Hashable, Sendable, Identifiable {
         if finishedAt != nil { finishedAt = nil }
         index -= 1
         let id = steps[index].id
+        // 戻った工程は、すでに測った分から続けて数える（0 からやり直さない）
+        let measured = records.last { $0.stepId == id }?.ms ?? 0
         records.removeAll { $0.stepId == id }
-        stepStartedAt = now
+        stepStartedAt = now - measured
         stepPaused = 0
     }
 

@@ -941,35 +941,21 @@ struct MorningRunView: View {
                     .font(.footnote).foregroundStyle(.orange)
             }
             Spacer(minLength: 0)
-            Text("左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
+            Text(run.isPaused ? "止めている間は数えません" : "左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text("準備の経過 \(clock(run.elapsed(now: now)))" + (run.isPaused ? "（一時停止中）" : "")).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-            Button { completeCurrent(run) } label: {
-                Label(run.next == nil ? "準備を完了" : "完了", systemImage: "checkmark").font(.title3.weight(.bold))
-                    .symbolEffect(.bounce, value: run.index)
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .foregroundStyle(.white)
-                    .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityIdentifier("morning.completeStep")
-            HStack(spacing: 10) {
-                small("戻る", "chevron.backward", disabled: run.index == 0) {
-                    if model.controlMorning(runID: run.id, index: run.index, action: .back) { feedback += 1 }
-                }
-                small(run.isPaused ? "再開" : "一時停止", run.isPaused ? "play.fill" : "pause.fill") {
-                    _ = model.controlMorning(runID: run.id, index: run.index, action: run.isPaused ? .resume : .pause)
-                }
-                small("スキップ", "forward.end.fill", disabled: run.current == nil) {
-                    if let step = run.current, let result = model.advanceMorning(runID: run.id, stepID: step.id, skipped: true) { didAdvance(result) }
-                }
-            }
+            Text("準備の経過 \(clock(run.elapsed(now: now)))").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            RunControls(run: run, now: now, tint: .orange, finishTitle: "準備を完了", primaryID: "morning.completeStep",
+                        onComplete: { completeCurrent(run) },
+                        onBack: { if model.controlMorning(runID: run.id, index: run.index, action: .back) { feedback += 1 } },
+                        onTogglePause: { _ = model.controlMorning(runID: run.id, index: run.index, action: run.isPaused ? .resume : .pause) },
+                        onSkip: { if let step = run.current, let result = model.advanceMorning(runID: run.id, stepID: step.id, skipped: true) { didAdvance(result) } })
         }
         .padding()
         // 画面のどこでも：左へなぞると完了、右へなぞると前の工程へ
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 40).onEnded { v in
-            guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+            // 止めているときはなぞっても進めない（再開を押してから）
+            guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
             if v.translation.width < 0 { completeCurrent(run) }
             else if run.index > 0, model.controlMorning(runID: run.id, index: run.index, action: .back) { feedback += 1 }
         })

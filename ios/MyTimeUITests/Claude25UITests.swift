@@ -107,4 +107,20 @@ final class Claude25UITests: XCTestCase {
         shot("class-0")
         app.swipeUp(); sleep(1); shot("class-1")
     }
+
+    /// 朝の実行：一時停止→大きな「再開する」、スキップ→「取り消す」
+    func testMorningPauseSkipUI() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "morning"]
+        app.launch(); sleep(4)
+        let start = app.buttons["morning.start"]
+        if start.waitForExistence(timeout: 6) { start.tap(); sleep(2) }
+        shot("run-0")
+        let pause = app.buttons["一時停止"]
+        if pause.waitForExistence(timeout: 5) { pause.tap(); sleep(3); shot("run-paused") }
+        XCTAssertTrue(app.buttons["再開する"].waitForExistence(timeout: 3))
+        app.buttons["再開する"].tap(); sleep(1)
+        app.buttons["スキップ"].tap(); usleep(600_000); shot("run-skipped")
+        XCTAssertTrue(app.buttons["取り消す"].waitForExistence(timeout: 2))
+        app.buttons["取り消す"].tap(); sleep(1); shot("run-undo")
+    }
 }

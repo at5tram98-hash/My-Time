@@ -265,28 +265,18 @@ struct NightRunView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text("左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
-            Text("準備の経過 \(clock(run.elapsed(now: now)))" + (run.isPaused ? "（一時停止中）" : "")).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-            Button { complete() } label: {
-                Label(run.next == nil ? "夜の準備を完了" : "完了", systemImage: "checkmark").font(.title3.weight(.bold))
-                    .symbolEffect(.bounce, value: run.index)
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                    .foregroundStyle(.white)
-                    .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .buttonStyle(PressableStyle())
-            HStack(spacing: 10) {
-                small("戻る", "chevron.backward", disabled: run.index == 0) { model.controlNight { $0.back(now: model.now) } }
-                small(run.isPaused ? "再開" : "一時停止", run.isPaused ? "play.fill" : "pause.fill") {
-                    model.controlNight { r in if r.isPaused { r.resume(now: model.now) } else { r.pause(now: model.now) } }
-                }
-                small("スキップ", "forward.end.fill", disabled: run.current == nil) { withAnimation(.snappy) { model.advanceNight(skipped: true) } }
-            }
+            Text(run.isPaused ? "止めている間は数えません" : "左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
+            Text("準備の経過 \(clock(run.elapsed(now: now)))").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            RunControls(run: run, now: now, tint: .indigo, finishTitle: "夜の準備を完了",
+                        onComplete: { complete() },
+                        onBack: { model.controlNight { $0.back(now: model.now) } },
+                        onTogglePause: { model.controlNight { r in if r.isPaused { r.resume(now: model.now) } else { r.pause(now: model.now) } } },
+                        onSkip: { withAnimation(.snappy) { model.advanceNight(skipped: true) } })
         }
         .padding()
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 40).onEnded { v in
-            guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+            guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
             if v.translation.width < 0 { complete() } else if run.index > 0 { model.controlNight { $0.back(now: model.now) } }
         })
         .background(alignment: .top) {

@@ -1,0 +1,100 @@
+import SwiftUI
+import MyTimeCore
+
+/// 朝・夜の実行画面の下の操作（同じ形）。
+/// - 動いているとき：大きな「完了」＋ 戻る／一時停止／スキップ
+/// - 止めているとき：大きな「再開」（止めている時間も見せる）＋ 戻る／止めたまま完了／スキップ
+/// - スキップしたら数秒だけ「取り消す」を出す（押し間違えても記録が崩れない）
+struct RunControls: View {
+    let run: MorningRun
+    let now: EpochMs
+    let tint: Color
+    let finishTitle: String
+    var primaryID = "run.primary"
+    let onComplete: () -> Void
+    let onBack: () -> Void
+    let onTogglePause: () -> Void
+    let onSkip: () -> Void
+
+    @State private var skipped: (name: String, index: Int)?
+    @State private var skipToken = 0
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let s = skipped {
+                HStack(spacing: 10) {
+                    Image(systemName: "forward.end.fill").foregroundStyle(.secondary)
+                    Text("「\(s.name)」をスキップ（記録しない）").font(.subheadline).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("取り消す") {
+                        if run.index == s.index + 1 { onBack() }
+                        withAnimation(.snappy) { skipped = nil }
+                    }
+                    .font(.subheadline.weight(.bold)).foregroundStyle(tint)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let p = run.pausedAt {
+                Label("一時停止中・\(clock(max(0, now - p)))止めています", systemImage: "pause.circle.fill")
+                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .transition(.opacity)
+            }
+            Button(action: run.isPaused ? onTogglePause : onComplete) {
+                Label(run.isPaused ? "再開する" : (run.next == nil ? finishTitle : "完了"),
+                      systemImage: run.isPaused ? "play.fill" : "checkmark")
+                    .font(.title3.weight(.bold))
+                    .symbolEffect(.bounce, value: run.index)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .foregroundStyle(.white)
+                    .background((run.isPaused ? Color.green : tint).gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityIdentifier(primaryID)
+            HStack(spacing: 10) {
+                small("戻る", "chevron.backward", disabled: run.index == 0, action: onBack)
+                if run.isPaused {
+                    small("止めたまま完了", "checkmark", disabled: run.current == nil, action: onComplete)
+                } else {
+                    small("一時停止", "pause.fill", action: onTogglePause)
+                }
+                small("スキップ", "forward.end.fill", disabled: run.current == nil) {
+                    guard let cur = run.current else { return }
+                    let i = run.index
+                    onSkip()
+                    withAnimation(.snappy) { skipped = (cur.name, i) }
+                    skipToken += 1
+                    let t = skipToken
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                        if skipToken == t { withAnimation(.snappy) { skipped = nil } }
+                    }
+                }
+            }
+        }
+        .animation(.snappy, value: run.isPaused)
+    }
+
+    private func small(_ title: String, _ symbol: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.title3)
+                Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+    }
+
+    private func clock(_ ms: EpochMs) -> String {
+        let s = Int(ms / 1000)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
