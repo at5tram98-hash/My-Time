@@ -957,6 +957,8 @@ struct PeopleMenu: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
 
+    @AppStorage(Prefs.monthShowRoutine) private var monthShowRoutine = false
+
     var body: some View {
         let shown = model.calendars.filter(\.visible)
         Menu {
@@ -982,6 +984,9 @@ struct PeopleMenu: View {
                         Label(c.name, systemImage: c.visible ? "person.crop.circle.fill" : "person.crop.circle")
                     }
                 }
+            }
+            Section("月の表示") {
+                Toggle(isOn: $monthShowRoutine) { Label("朝・夜・持ち物チェックを出す", systemImage: "sunrise") }
             }
             Section {
                 Button("全員を表示", systemImage: "person.2.fill") {

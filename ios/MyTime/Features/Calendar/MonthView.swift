@@ -20,6 +20,7 @@ struct MonthView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 1週の行の高さ（ピンチで連続して変わる）
     @AppStorage("calendar.monthRowHeight2") private var rowHeight: Double = 128
+    @AppStorage(Prefs.monthShowRoutine) private var showRoutine = false
     @State private var pinchBase: Double?
     @State private var level = 0
     @State private var openTick = 0
@@ -159,7 +160,9 @@ struct MonthView: View {
             while d < end { byDay[d, default: []].append(.event(o)); d = model.time.addDays(d, 1) }
         }
         // タスク（純正のリマインダーと同じく、丸の札で）：時刻のあるもの・日付だけのもの・確認
+        // 毎日の朝・夜・持ち物チェック（自動で置く生活のタスク）は既定で月には出さない（日・週で見る）
         for t in model.tasks {
+            if !showRoutine, t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .belongings { continue }
             if let span = taskTimeSpans(t, now: model.now).last {
                 var day = model.time.startOfDay(max(first, span.start))
                 let end = min(last, max(span.end, span.start + MINUTE))

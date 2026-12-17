@@ -451,7 +451,7 @@ struct EditorView: View {
                 DaySwipeRow(date: startKeepingLength, onShift: shiftDay, onTap: { toggle(.date) }, expanded: open == .date)
             }
             if !(kind == .event && allDay) {
-                TimeRangeBar(start: $start, end: $end, tint: tint)
+                TimeRangeBar(start: $start, end: $end, tint: tint, busy: busySpans)
                 Button { toggle(.time) } label: {
                     HStack(alignment: .firstTextBaseline) {
                         Text("\(hm(start))〜\(hm(end))").font(.title2.weight(.semibold)).monospacedDigit()
@@ -908,6 +908,21 @@ struct EditorView: View {
     }
 
     /// 同じ時間にある別の予定（終日は除く）
+    /// 時刻のバーに線で出す、その前後のほかの予定・タスクの時間
+    private var busySpans: [TimeRangeBar.BusySpan] {
+        let s = model.time.ms(start)
+        let from = s - 8 * HOUR, to = s + 12 * HOUR
+        var out: [TimeRangeBar.BusySpan] = model.visibleEvents(from: from, to: to).compactMap { o -> TimeRangeBar.BusySpan? in
+            guard !o.event.allDay, isNew || o.masterId != event.id else { return nil }
+            return .init(start: model.time.date(o.start), end: model.time.date(o.end), color: Color(hex: model.eventColor(o.event)))
+        }
+        for t in model.tasks where !t.isDone && !t.isCancelled && (isNew || t.id != task.id) {
+            guard let ps = t.plannedStart, let pe = t.plannedEnd, pe > from, ps < to else { continue }
+            out.append(.init(start: model.time.date(ps), end: model.time.date(pe), color: .secondary))
+        }
+        return out
+    }
+
     private var conflict: EventOccurrence? {
         guard kind == .event, !allDay else { return nil }
         let s = model.time.ms(start), e = model.time.ms(end)

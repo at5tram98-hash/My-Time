@@ -10,6 +10,10 @@ struct TimeRangeBar: View {
     var tint: Color = .accentColor
     /// 表示する幅（時間）
     var hours: Int = 6
+    /// ほかの予定・タスクがある時間（線で出す。重なっていればオレンジ）
+    var busy: [BusySpan] = []
+
+    struct BusySpan: Hashable { var start: Date; var end: Date; var color: Color }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var windowStart: Date?
@@ -61,6 +65,24 @@ struct TimeRangeBar: View {
                         Rectangle().fill(Color.red.opacity(0.8)).frame(width: 1.5, height: 34).offset(x: xNow - 0.75, y: 18).allowsHitTesting(false)
                     }
                 }
+                // ほかの予定・タスクの時間：枠の下に細い線（選んだ時間と重なる所はオレンジ）
+                ForEach(Array(busy.enumerated()), id: \.offset) { _, b in
+                    let bx0 = max(0, min(w, CGFloat(b.start.timeIntervalSince(win) / perPt)))
+                    let bx1 = max(0, min(w, CGFloat(b.end.timeIntervalSince(win) / perPt)))
+                    if bx1 - bx0 > 0.5 {
+                        let hit = b.start < end && start < b.end
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(b.color.opacity(0.18))
+                            .frame(width: bx1 - bx0, height: 34)
+                            .offset(x: bx0, y: 18)
+                            .allowsHitTesting(false)
+                        Capsule()
+                            .fill(hit ? Color.orange : b.color.opacity(0.9))
+                            .frame(width: max(3, bx1 - bx0), height: 4)
+                            .offset(x: bx0, y: 18 + 34 + 3)
+                            .allowsHitTesting(false)
+                    }
+                }
                 // 選んだ時間
                 let left = max(0, min(w, x0)), right = max(0, min(w, x1))
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -101,7 +123,7 @@ struct TimeRangeBar: View {
             )
             .sensoryFeedback(.selection, trigger: tick)
         }
-        .frame(height: 56)
+        .frame(height: busy.isEmpty ? 56 : 62)
         .accessibilityElement()
         .accessibilityLabel("時間")
         .accessibilityValue("\(Self.hm(start))から\(Self.hm(end))まで")

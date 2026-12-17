@@ -198,4 +198,18 @@ final class Claude25UITests: XCTestCase {
         if special.waitForExistence(timeout: 3) { special.tap(); sleep(2) }
         shot("class-special")
     }
+
+    /// 新しい予定の時刻のバー：ほかの予定の時間が線で出る（重なりはオレンジ）。月の表示に朝・夜が出ない
+    func testSliderBusyAndMonth() {
+        app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newEvent"]
+        app.launch(); sleep(4)
+        let close = app.buttons["editor.closeKeyboard"]
+        if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+        shot("slider-busy")
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-calendarMode", "month"]
+        app.launch(); sleep(5)
+        shot("month")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "夜の準備")).firstMatch.exists)
+    }
 }
