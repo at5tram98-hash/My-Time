@@ -833,7 +833,8 @@ struct EditorView: View {
     private func apply(_ d: SpecDef) {
         spec = d.id
         guard isNew else { return }
-        kind = d.isEvent ? .event : .task
+        // 「大学の授業」はレポート・課題などのタスクにも使う（タスクのまま選んだら変えない）
+        if d.id != .class || kind != .task { kind = d.isEvent ? .event : .task }
         isCheck = d.isCheck
         // 試験系は「試験の日」を専用の項目で入れる（締切と2つにしない）
         if d.id == .assignment || d.id == .payment { hasDeadline = true }

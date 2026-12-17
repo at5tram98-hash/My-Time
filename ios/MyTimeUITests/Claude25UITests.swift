@@ -181,4 +181,21 @@ final class Claude25UITests: XCTestCase {
             app.terminate()
         }
     }
+
+    /// 種類を選ぶ画面：まとめた種類が消え、新しい種類が並ぶ。授業の「内容」
+    func testTypePicker() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newEvent"]
+        app.launch(); sleep(4)
+        let close = app.buttons["editor.closeKeyboard"]
+        if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch.tap(); sleep(2)
+        shot("types-0")
+        for k in 1...3 { app.swipeUp(); usleep(600_000); shot("types-\(k)") }
+        let cls = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "大学の授業")).firstMatch
+        for _ in 0..<6 where !cls.isHittable { app.swipeDown(); usleep(400_000) }
+        cls.tap(); sleep(2)
+        let special = app.buttons["専用"].firstMatch
+        if special.waitForExistence(timeout: 3) { special.tap(); sleep(2) }
+        shot("class-special")
+    }
 }

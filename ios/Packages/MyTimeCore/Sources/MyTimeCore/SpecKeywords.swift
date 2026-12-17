@@ -56,7 +56,7 @@ let SPEC_KEYWORDS: [SpecTypeId: Rx] = [
     .shift: Rx("(アルバイト|バイト|パート|出勤|勤務|シフト(?!希望|提出))"),
     .shiftRequest: Rx("(シフト希望|希望シフト|シフト提出|シフトを提出)"),
     .payday: Rx("(給料日|給与日|締め日|給料|給与)"),
-    .class: Rx("(授業|講義|ゼミ|[1-7１-７]限)"),
+    .class: Rx("(授業|講義|[1-7１-７]限|TOEIC|TOEFL|英検|論文|卒論)", .caseInsensitive),
     .assignment: Rx("(課題|宿題|提出物|レポート(?!.*論文)|プレゼン|発表|スライド|グループ|班|共同|チーム課題)"),
     .exam: Rx("(試験|テスト|中間|期末|小テスト|資格|検定|簿記|基本情報|宅建)"),
     .language: Rx("(TOEIC|TOEFL|英検|英語|英単語|語彙|リスニング|語学)", .caseInsensitive),
@@ -66,8 +66,8 @@ let SPEC_KEYWORDS: [SpecTypeId: Rx] = [
     .groupWork: Rx("(グループ|班|共同|チーム課題)"),
     .reading: Rx("(読書|読む|読み|ページ|章|教材)"),
     .shopping: Rx("(買い物|買う|購入|補充|スーパー|ドラッグストア)"),
-    .appointment: Rx("(病院|歯医者|通院|診察|予約|美容院|クリニック)"),
-    .outing: Rx("(出かけ|お出かけ|外出|デート|待ち合わせ|遊びに|会う|ご飯に行)"),
+    .appointment: Rx("(病院|歯医者|通院|診察|予約|クリニック)"),
+    .outing: Rx("(出かけ|お出かけ|外出|デート|待ち合わせ|遊びに|遊ぶ|会う)"),
     .trip: Rx("(旅行|出張|帰省|泊|旅)"),
     .transit: Rx("(移動|電車|乗り換え|乗換|バスで|車で)"),
     .routine: Rx("(ルーティン|朝の準備|身支度|寝る準備|就寝|帰宅後)"),
@@ -80,7 +80,17 @@ let SPEC_KEYWORDS: [SpecTypeId: Rx] = [
     .project: Rx("(開発|実装|プログラミング|コーディング|制作|アプリ作)"),
     .paperwork: Rx("(申請|手続き|手続|役所|書類|届け出|届出|窓口)"),
     .payment: Rx("(支払い|支払う|払う|振込|振り込み|引き落とし|料金)"),
-    .leisure: Rx("(趣味|自由時間|休憩|休む|ゲーム|映画|のんびり|昼寝|散歩)"),
+    .leisure: Rx("(趣味|自由時間|休む|ゲーム|映画|のんびり|散歩)"),
+    .talk: Rx("(発表会|登壇|学会|本番)"),
+    .seminar: Rx("(ゼミ)"),
+    .club: Rx("(サークル|部活|練習)"),
+    .meeting: Rx("(打ち合わせ|ミーティング|会議|MTG)", .caseInsensitive),
+    .interview: Rx("(面接|説明会|インターン|OB訪問|就活)"),
+    .happening: Rx("(イベント|ライブ|フェス|祭り|展示|コンサート)"),
+    .meal: Rx("(飲み会|食事会|ランチ|ディナー|ご飯に行|夕食会)"),
+    .beauty: Rx("(美容院|美容室|ヘアカット|カット|ネイル|脱毛)"),
+    .focus: Rx("(集中|ポモドーロ|深い作業)"),
+    .nap: Rx("(仮眠|昼寝|休憩)"),
     .planning: Rx("(計画|立案|プラン|予算|家計|財政|資金|貯金)"),
     .work: Rx("(作業|入力|整理|仕分け|梱包|データ)"),
 ]
@@ -95,7 +105,7 @@ let SPEC_PREP: [SpecTypeId: [PrepItem]] = [
 
 /// 種類の判定順（具体的なものを先に。Web 版と同じ）
 /// 廃止した「読書」「朝・帰宅・就寝ルーティン」は判定しない（朝は「朝」、掃除は「清掃」）
-let SPEC_ORDER: [SpecTypeId] = [.shiftRequest, .payday, .shift, .report, .exam, .assignment, .planning, .language, .class, .shopping, .appointment, .trip, .transit, .belongings, .morning, .outing, .cleaning, .chores, .cooking, .workout, .project, .paperwork, .payment, .leisure, .work]
+let SPEC_ORDER: [SpecTypeId] = [.shiftRequest, .payday, .shift, .interview, .meeting, .seminar, .talk, .exam, .assignment, .planning, .class, .club, .meal, .happening, .beauty, .shopping, .appointment, .trip, .transit, .belongings, .morning, .outing, .cleaning, .chores, .cooking, .workout, .project, .paperwork, .payment, .nap, .focus, .leisure, .work]
 
 public func detectSpec(_ s: String) -> SpecTypeId? {
     SPEC_ORDER.first { SPEC_BY_ID[$0]!.keywords.test(s) }

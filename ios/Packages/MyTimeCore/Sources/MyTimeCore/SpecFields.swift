@@ -34,6 +34,7 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
         .init(key: "received", label: "入金を確認した", kind: .toggle, unit: nil, options: [], placeholder: nil, hint: nil)
     ],
     .`class`: [
+        .init(key: "kind", label: "内容", kind: .select, unit: nil, options: CLASS_KINDS, placeholder: nil, hint: "レポート・プレゼン・グループ課題・TOEIC・資格試験もここで"),
         .init(key: "period", label: "時限", kind: .text, unit: nil, options: [], placeholder: "例：2限", hint: nil),
         .init(key: "quizAt", label: "小テストの日", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: "次の小テストの日時"),
         .init(key: "quizScope", label: "小テストの範囲", kind: .text, unit: nil, options: [], placeholder: "例：第5〜6回", hint: nil)
@@ -154,6 +155,26 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
     ],
     .leisure: [
         .init(key: "wish", label: "やりたいこと", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil)
+    ],
+    .talk: [
+        .init(key: "talkMinutes", label: "持ち時間", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: nil),
+        .init(key: "materialDue", label: "資料の期限", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: nil)
+    ],
+    .seminar: [
+        .init(key: "theme", label: "テーマ・担当", kind: .text, unit: nil, options: [], placeholder: "例：第3章の発表", hint: nil)
+    ],
+    .meeting: [
+        .init(key: "agenda", label: "議題", kind: .multiline, unit: nil, options: [], placeholder: nil, hint: nil)
+    ],
+    .interview: [
+        .init(key: "company", label: "会社・団体", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil),
+        .init(key: "dress", label: "服装", kind: .select, unit: nil, options: ["スーツ", "オフィスカジュアル", "私服", "指定なし"], placeholder: nil, hint: nil)
+    ],
+    .happening: [
+        .init(key: "doorsAt", label: "開場", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: "開演は予定の開始時刻")
+    ],
+    .meal: [
+        .init(key: "shop", label: "お店", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil)
     ],
     .belongings: [
         .init(key: "items", label: "持ち物", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: nil),

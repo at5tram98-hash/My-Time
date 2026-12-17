@@ -12,6 +12,8 @@ public enum SpecTypeId: String, CaseIterable, Sendable {
     case belongings
     /// 計画・立案（財政計画など）・作業
     case planning, work
+    /// 2.5 で追加（S31〜S40）
+    case talk, happening, focus, meeting, interview, club, seminar, meal, beauty, nap
 }
 
 public enum SpecGroup: String, CaseIterable, Sendable {
@@ -44,7 +46,7 @@ public let SPEC_DEFS: [SpecDef] = [
     .init(id: .shift, code: "S01", name: "勤務シフト", group: .work, symbol: "briefcase.fill", color: "#FF9F0A", isEvent: true, isCheck: false, blurb: "勤務時間と時給から給与見込みを出します"),
     .init(id: .shiftRequest, code: "S02", name: "シフト希望・提出", group: .work, symbol: "calendar.badge.clock", color: "#FF9F0A", isEvent: false, isCheck: true, blurb: "希望の勤務枠と出られない日をまとめます"),
     .init(id: .payday, code: "S03", name: "給与日・締め日", group: .money, symbol: "yensign.circle.fill", color: "#34C759", isEvent: true, isCheck: false, blurb: "締め日までの勤務から見込み額を出します"),
-    .init(id: .class, code: "S04", name: "大学の授業", group: .school, symbol: "graduationcap.fill", color: "#5E5CE6", isEvent: true, isCheck: false, blurb: "曜日・時限・教室と小テストを登録します"),
+    .init(id: .class, code: "S04", name: "大学の授業", group: .school, symbol: "graduationcap.fill", color: "#5E5CE6", isEvent: true, isCheck: false, blurb: "授業・レポート・プレゼン・グループ課題・TOEIC・資格試験をまとめて扱います"),
     .init(id: .assignment, code: "S05", name: "課題", group: .school, symbol: "doc.text.fill", color: "#FF375F", isEvent: false, isCheck: false, blurb: "宿題・グループ課題・発表の準備を進めます"),
     .init(id: .exam, code: "S06", name: "試験・検定", group: .school, symbol: "target", color: "#FF453A", isEvent: false, isCheck: false, blurb: "試験・資格の日から学習計画を立てます"),
     .init(id: .language, code: "S07", name: "TOEIC・語学試験", group: .school, symbol: "character.bubble.fill", color: "#64D2FF", isEvent: false, isCheck: false, blurb: "目標点と本番の日から、分野を回す学習計画を立てます"),
@@ -55,7 +57,7 @@ public let SPEC_DEFS: [SpecDef] = [
     .init(id: .reading, code: "S12", name: "読書・教材消化", group: .school, symbol: "book.fill", color: "#A2845E", isEvent: false, isCheck: false, blurb: "残りのページを目標日まで割り振ります"),
     .init(id: .shopping, code: "S13", name: "買い物・日用品補充", group: .life, symbol: "cart.fill", color: "#34C759", isEvent: false, isCheck: false, blurb: "買う物の一覧と行く店をまとめます"),
     .init(id: .appointment, code: "S14", name: "通院・予約", group: .life, symbol: "heart.fill", color: "#FF2D55", isEvent: true, isCheck: false, blurb: "移動時間から出発の目安を出します"),
-    .init(id: .outing, code: "S15", name: "デート・同行外出", group: .outing, symbol: "person.fill", color: "#FF375F", isEvent: true, isCheck: false, blurb: "集合時刻から身支度と移動を並べます"),
+    .init(id: .outing, code: "S15", name: "デート・遊び", group: .outing, symbol: "heart.circle.fill", color: "#FF375F", isEvent: true, isCheck: false, blurb: "集合時刻から身支度と移動を並べます"),
     .init(id: .trip, code: "S16", name: "旅行・出張", group: .outing, symbol: "airplane", color: "#0A84FF", isEvent: true, isCheck: false, blurb: "行程は「詳細スケジュール」で5分ごとに組みます"),
     .init(id: .transit, code: "S17", name: "移動・乗換", group: .outing, symbol: "tram.fill", color: "#8E8E93", isEvent: true, isCheck: false, blurb: "予定と予定の間に移動の時間を確保します"),
     .init(id: .routine, code: "S18", name: "朝・帰宅・就寝ルーティン", group: .life, symbol: "sun.max.fill", color: "#FFD60A", isEvent: false, isCheck: false, blurb: "工程から始める時刻と終わる見込みを出します"),
@@ -71,11 +73,25 @@ public let SPEC_DEFS: [SpecDef] = [
     .init(id: .planning, code: "S29", name: "計画・立案", group: .money, symbol: "list.bullet.clipboard.fill", color: "#5E5CE6", isEvent: false, isCheck: false, blurb: "財政計画・旅行の計画など、目的と期限から段取りを考えます"),
     .init(id: .work, code: "S30", name: "作業", group: .work, symbol: "hammer.fill", color: "#FF9500", isEvent: false, isCheck: false, blurb: "入力・整理などを量と期限で進めます"),
     .init(id: .belongings, code: "S28", name: "持ち物チェック", group: .life, symbol: "bag.fill", color: "#A2845E", isEvent: false, isCheck: false, blurb: "出かける前に、持ち物を1つずつ確認します"),
+    .init(id: .talk, code: "S31", name: "発表・登壇", group: .school, symbol: "mic.fill", color: "#FFCC00", isEvent: true, isCheck: false, blurb: "本番の時刻と持ち時間を、準備とあわせて示します"),
+    .init(id: .seminar, code: "S32", name: "ゼミ", group: .school, symbol: "person.3.sequence.fill", color: "#5856D6", isEvent: true, isCheck: false, blurb: "テーマと担当回を残します"),
+    .init(id: .club, code: "S33", name: "サークル・部活", group: .school, symbol: "flag.2.crossed.fill", color: "#30D158", isEvent: true, isCheck: false, blurb: "活動の時間と場所を登録します"),
+    .init(id: .meeting, code: "S34", name: "打ち合わせ・ミーティング", group: .work, symbol: "person.2.fill", color: "#0A84FF", isEvent: true, isCheck: false, blurb: "議題とオンラインのリンクをまとめます"),
+    .init(id: .interview, code: "S35", name: "面接・説明会", group: .work, symbol: "person.text.rectangle.fill", color: "#64D2FF", isEvent: true, isCheck: false, blurb: "会社名と服装、遅れないための出発を示します"),
+    .init(id: .happening, code: "S36", name: "イベント", group: .outing, symbol: "sparkles", color: "#FF9F0A", isEvent: true, isCheck: false, blurb: "ライブ・展示・お祭りなど。開場と開演を分けて残します"),
+    .init(id: .meal, code: "S37", name: "食事・飲み会", group: .outing, symbol: "fork.knife", color: "#FF6B35", isEvent: true, isCheck: false, blurb: "お店と集合の時刻を登録します"),
+    .init(id: .beauty, code: "S38", name: "美容院・身だしなみ", group: .life, symbol: "scissors", color: "#FF2D55", isEvent: true, isCheck: false, blurb: "予約の時刻から出発の目安を出します"),
+    .init(id: .focus, code: "S39", name: "集中作業", group: .self, symbol: "scope", color: "#5E5CE6", isEvent: false, isCheck: false, blurb: "通知を減らして、決めた時間だけ1つのことに向かいます"),
+    .init(id: .nap, code: "S40", name: "仮眠・休憩", group: .self, symbol: "bed.double.fill", color: "#8E8E93", isEvent: false, isCheck: false, blurb: "短く休んで、起きる時刻を守ります"),
 ]
 
 /// 種類を選ぶ画面に出すもの（読書と「朝・帰宅・就寝ルーティン」は廃止。朝は S27「朝」に一本化。
 /// 「グループ課題」「プレゼン・発表」は「課題」に、「資格試験・検定」は「試験・検定」にまとめた。既存のデータは読めるように定義は残す）
-public let SPEC_MERGED: Set<SpecTypeId> = [.reading, .routine, .groupWork, .presentation, .certification]
+/// 2.5：TOEIC・語学／資格試験／レポート・論文も「大学の授業」にまとめた（授業の「内容」で選ぶ）
+public let SPEC_MERGED: Set<SpecTypeId> = [.reading, .routine, .groupWork, .presentation, .certification, .language, .report]
+
+/// 「大学の授業」の内容（授業の専用の項目 details.kind）
+public let CLASS_KINDS = ["授業", "レポート", "プレゼン・発表", "グループ課題", "TOEIC・語学", "資格試験・検定"]
 public let SPEC_PICKABLE: [SpecDef] = SPEC_DEFS.filter { !SPEC_MERGED.contains($0.id) }
 
 /// 試験系（学習計画を立てる）
