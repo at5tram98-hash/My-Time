@@ -3,6 +3,10 @@ import SwiftUI
 import Observation
 import SwiftData
 import MyTimeCore
+import os
+
+/// 保存の速さを測る（Console や `log show` で subsystem "mytime.perf" を見る）
+enum PerfLog { static let save = Logger(subsystem: "mytime.perf", category: "save") }
 
 /// 画面全体で共有する状態。書き込みはすべて Repository を通し、終わったら読み直して画面に反映する。
 @MainActor
@@ -216,11 +220,15 @@ final class AppModel {
         var changed = false
         do {
             changed = try repo.preserveLegacyAutoMornings(time: time)
+            // 7日分の繰り返しを1回だけ展開して日ごとに切り出す（以前は日ごとに全予定を展開していた）
+            let first = time.startOfDay(now)
+            let all = expandAll(events.filter { $0.calendarId == MTCalendar.selfId },
+                                from: time.addDays(first, -1), to: time.addDays(first, 8), time: time)
             for offset in 0..<7 {
-                let day = time.addDays(time.startOfDay(now), offset)
+                let day = time.addDays(first, offset)
                 // 前日から続く予定も衝突判定に含める。
-                let occurrences = expandAll(events, from: time.addDays(day, -1), to: time.addDays(day, 1), time: time)
-                    .filter { $0.event.calendarId == MTCalendar.selfId }
+                let lo = time.addDays(day, -1), hi = time.addDays(day, 1)
+                let occurrences = all.filter { $0.start < hi && $0.end > lo }
                 if try repo.autoPlaceMorning(day: day, events: occurrences, minutes: estimate.minutes,
                                              unknownSteps: estimate.unknown, bufferMinutes: morning.bufferMinutes, time: time) != nil { changed = true }
             }
@@ -265,10 +273,12 @@ final class AppModel {
     /// 書き込みを行い、失敗したら理由を表示する（入力・データはそのまま）
     @discardableResult
     func perform(_ message: String? = nil, undo: (() throws -> Void)? = nil, _ body: () throws -> Void) -> Bool {
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer { PerfLog.save.notice("perform \(Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000, format: .fixed(precision: 1), privacy: .public)ms") }
         do {
             try body()
+            // reload() の中で朝の配置と起床アラームの同期も済む（以前は続けてもう一度配置していた）
             reload()
-            autoPlaceMornings()
             // ロック画面・Dynamic Island もすぐ合わせる（予定の取り消し・削除・移動が1分待たずに反映される。まとめて照合）
             LiveActivityCoordinator.shared.refresh(model: self)
             // 取り消せる操作だけを覚えておく（知らせは表示しない）

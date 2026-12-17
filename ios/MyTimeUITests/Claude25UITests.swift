@@ -43,4 +43,24 @@ final class Claude25UITests: XCTestCase {
         sleep(3)
         XCTAssertEqual(app.state, .runningForeground)
     }
+
+    /// 保存の速さを測るための操作：予定を「中止にする」「中止をやめる」を6回（時間は app の記録 mytime.perf で見る）
+    func testSaveTimingStrikeToggle() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        var ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev.waitForExistence(timeout: 15) { break }
+            app.terminate()
+            ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 ドイツ語基礎")).firstMatch
+        }
+        ev.tap(); sleep(2)
+        for k in 0..<6 {
+            app.buttons["その他の操作"].firstMatch.tap(); sleep(1)
+            let b = app.buttons[k % 2 == 0 ? "中止にする" : "中止をやめる"].firstMatch
+            if b.waitForExistence(timeout: 3) { b.tap() }
+            sleep(2)
+        }
+        shot("strike-done")
+    }
 }
