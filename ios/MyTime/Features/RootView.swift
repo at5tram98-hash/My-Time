@@ -265,6 +265,8 @@ struct RootView: View {
 
     var body: some View {
         tabsCore
+        // My Clock：朝・夜・持ち物確認・アラームの前に、秒の数え下げ（開いているとき）
+        .overlay { MyClockOverlay().environment(router) }
         #if DEBUG
         // 開発用：起動引数 `-route quickAdd|planAssist|settings` `-tab calendar|tasks|review` で画面を直接開く（UI テスト・スクリーンショット用）
         .task {

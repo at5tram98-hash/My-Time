@@ -138,4 +138,16 @@ final class Claude25UITests: XCTestCase {
         shot("notify")
         XCTAssertTrue(t.exists)
     }
+
+    /// My Clock：5分前から小さく、60秒前から大きく数え下げる
+    func testMyClock() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-myClockDemo"]
+        app.launch(); sleep(4)
+        shot("clock-small")
+        XCTAssertTrue(app.buttons["myclock.small"].exists || app.buttons["myclock.action"].exists)
+        sleep(12); shot("clock-big")
+        sleep(50); shot("clock-ten")
+        sleep(10); shot("clock-zero")
+        XCTAssertTrue(app.buttons["myclock.action"].exists)
+    }
 }
