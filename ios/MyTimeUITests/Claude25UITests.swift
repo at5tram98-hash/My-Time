@@ -92,4 +92,19 @@ final class Claude25UITests: XCTestCase {
         let start = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "夜の準備を始める")).firstMatch
         if start.waitForExistence(timeout: 3) { start.tap(); sleep(3); shot("night-run") }
     }
+
+    /// 授業の詳細：場所が空の授業は京都産業大学、出発は授業の移動時間
+    func testClassPlaceDefaultsToKSU() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        var ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 グローバル経済")).firstMatch
+        for _ in 0..<3 {
+            app.launch()
+            if ev.waitForExistence(timeout: 15) { break }
+            app.terminate()
+            ev = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "予定 グローバル経済")).firstMatch
+        }
+        ev.tap(); sleep(2)
+        shot("class-0")
+        app.swipeUp(); sleep(1); shot("class-1")
+    }
 }

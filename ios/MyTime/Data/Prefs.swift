@@ -15,6 +15,9 @@ enum Prefs {
     static let defaultTravel = "pref.defaultTravel"  // 移動時間が空の授業・場所のある予定の移動（分）。0 で付けない
     static let classDepartWeekday = "pref.classDepartWeekday" // 授業の日の出発時刻（曜日 → 分）
     static let classDepartDay = "pref.classDepartDay"         // 授業の日の出発時刻（その日の 0:00 → 分）
+    static let classTravel = "pref.classTravel"               // 授業の移動時間（1つの授業で入れた値を全授業に）
+    static let classPlace = "pref.classPlace"                 // 授業の場所が空のときの学校
+    static let employerTravel = "pref.employerTravel"         // バイト先ごとの移動時間（勤務先 ID → 分）
     static let weekFromToday = "pref.weekFromToday"  // 週表示は今日から（オフ：日曜から）
     static let haptics = "pref.haptics"              // 軽い振動
     static let bringAlarm = "pref.bringAlarm"        // 出発前に、持ち物の確認がまだなら鳴らす
@@ -48,10 +51,27 @@ enum Prefs {
         let travel = int(defaultTravel, 30)
         let wd = (UserDefaults.standard.dictionary(forKey: classDepartWeekday) as? [String: Int]) ?? [:]
         let dd = (UserDefaults.standard.dictionary(forKey: classDepartDay) as? [String: Int]) ?? [:]
+        let ct = UserDefaults.standard.object(forKey: classTravel) as? Int
+        let place = UserDefaults.standard.string(forKey: classPlace).flatMap { $0.isEmpty ? nil : $0 } ?? "京都産業大学"
+        let et = (UserDefaults.standard.dictionary(forKey: employerTravel) as? [String: Int]) ?? [:]
         Departure.settings = DepartureSettings(
             defaultTravelMinutes: travel > 0 ? travel : nil,
             classWeekday: Dictionary(uniqueKeysWithValues: wd.compactMap { k, v in Int(k).map { ($0, v) } }),
-            classDay: Dictionary(uniqueKeysWithValues: dd.compactMap { k, v in EpochMs(k).map { ($0, v) } }))
+            classDay: Dictionary(uniqueKeysWithValues: dd.compactMap { k, v in EpochMs(k).map { ($0, v) } }),
+            classTravelMinutes: ct, classPlace: place, employerTravel: et)
+    }
+
+    /// 授業・バイトの移動時間を覚えて、ほかの授業・同じバイト先のシフトに引き継ぐ
+    static func rememberTravel(minutes: Int?, isClass: Bool, employerId: String?) {
+        // 「移動なし（0）」はその予定だけのこと。引き継がない
+        guard let minutes, minutes > 0 else { return }
+        if isClass { UserDefaults.standard.set(minutes, forKey: classTravel) }
+        if let id = employerId {
+            var d = (UserDefaults.standard.dictionary(forKey: employerTravel) as? [String: Int]) ?? [:]
+            d[id] = minutes
+            UserDefaults.standard.set(d, forKey: employerTravel)
+        }
+        applyDeparture()
     }
 
     /// 授業の日の出発時刻を決める（weekday を渡すと曜日ごと、day を渡すとその日だけ。minute が nil なら消す）

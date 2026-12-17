@@ -8,6 +8,8 @@ import Foundation
 // 3. 授業：同じ日の前の授業から 4 時間未満で続くときは出発しない（もう学校にいる）。
 //    その日の最初の授業は、日ごと・曜日ごとに手で決めた出発時刻を使う（無ければ自動の目安）。
 // 4. 移動時間が空のときは、授業と「場所のある予定」に既定の移動時間を使う（◆ が既定で付く）。
+// 5. 授業は1つの授業で入れた移動時間を全授業に、バイトはバイト先ごとの移動時間を全シフトに引き継ぐ。
+//    授業で場所が空なら学校（既定：京都産業大学）へ行くものとする。
 
 /// 出発の時刻（予定ごと）
 public struct DepartureLeave: Equatable, Sendable {
@@ -33,11 +35,26 @@ public struct DepartureSettings: Equatable, Sendable {
     public var classDay: [EpochMs: Int]
     /// 既定の出発場所
     public var home: String
+    /// 授業の移動時間（どれか1つの授業で入れた値を、すべての授業に引き継ぐ）。nil なら既定の移動時間
+    public var classTravelMinutes: Int?
+    /// 授業の場所が空のときに使う学校（例：京都産業大学）
+    public var classPlace: String
+    /// バイト先ごとの移動時間（勤務先 ID → 分）。そのバイト先のシフトすべてに引き継ぐ
+    public var employerTravel: [String: Int]
 
     public init(defaultTravelMinutes: Int? = nil, classGapHours: Int = 4, classWeekday: [Int: Int] = [:],
-                classDay: [EpochMs: Int] = [:], home: String = "自宅") {
+                classDay: [EpochMs: Int] = [:], home: String = "自宅", classTravelMinutes: Int? = nil,
+                classPlace: String = "京都産業大学", employerTravel: [String: Int] = [:]) {
         self.defaultTravelMinutes = defaultTravelMinutes; self.classGapHours = classGapHours
         self.classWeekday = classWeekday; self.classDay = classDay; self.home = home
+        self.classTravelMinutes = classTravelMinutes; self.classPlace = classPlace; self.employerTravel = employerTravel
+    }
+
+    /// 予定の行き先（授業で場所が空なら学校）
+    public func destination(of e: MTEvent) -> String {
+        let p = (e.placeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.isEmpty && Departure.isClass(e) { return classPlace }
+        return p
     }
 }
 
@@ -95,7 +112,7 @@ public enum Departure {
         guard !o.event.allDay, !o.isStruck, o.end > o.start else { return nil }
         let explicit = o.event.travelMinutes
         if explicit == 0 { return nil }
-        let place = (o.event.placeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let place = settings.destination(of: o.event)
         let from = (o.event.extra?["departFrom"]?["name"]?.stringValue ?? o.event.extra?["departFrom"]?.stringValue ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = from.isEmpty ? settings.home : from
@@ -112,8 +129,14 @@ public enum Departure {
                     return DepartureLeave(at: at, minutes: Int((o.start - at) / MINUTE), manual: true, from: origin)
                 }
             }
-            guard let travel = explicit ?? settings.defaultTravelMinutes, travel > 0 else { return nil }
+            // 授業の移動時間は、1つの授業で入れた値をすべての授業に引き継ぐ
+            guard let travel = explicit ?? settings.classTravelMinutes ?? settings.defaultTravelMinutes, travel > 0 else { return nil }
             return DepartureLeave(at: o.start - EpochMs(travel) * MINUTE, minutes: travel, manual: false, from: origin)
+        }
+        // バイト：そのバイト先で決めた移動時間をすべてのシフトに引き継ぐ
+        if explicit == nil, let id = o.event.employerId, let m = settings.employerTravel[id] {
+            guard m > 0 else { return nil }
+            return DepartureLeave(at: o.start - EpochMs(m) * MINUTE, minutes: m, manual: false, from: origin)
         }
         let travel = explicit ?? (place.isEmpty || place == settings.home ? nil : settings.defaultTravelMinutes)
         guard let travel, travel > 0 else { return nil }

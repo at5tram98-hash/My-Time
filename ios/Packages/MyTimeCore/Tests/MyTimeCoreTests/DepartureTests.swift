@@ -79,4 +79,19 @@ final class DepartureTests: XCTestCase {
         let plan = MorningAuto.planning(day: day, events: [c], tasks: [], prepMinutes: 20, time: time).plan
         XCTAssertEqual(plan?.leaveAt, at(8, 20))
     }
+
+    func testClassTravelIsSharedAndShiftUsesWorkplace() {
+        let s = DepartureSettings(defaultTravelMinutes: 30, classTravelMinutes: 55, employerTravel: ["emp1": 20])
+        // 授業は授業の移動時間（場所が空でも学校へ）
+        let c = occ("線形代数", at(9))
+        XCTAssertEqual(Departure.resolve(c, among: [c], settings: s, time: time)?.minutes, 55)
+        XCTAssertEqual(s.destination(of: c.event), "京都産業大学")
+        // シフトはバイト先の移動時間
+        var w = occ("バイト", at(17), minutes: 300, spec: nil)
+        w.event.employerId = "emp1"
+        XCTAssertEqual(Departure.resolve(w, among: [w], settings: s, time: time)?.minutes, 20)
+        // 予定で移動時間を入れていれば、それが優先
+        var x = w.event.extra?.objectValue ?? [:]; x["travelMinutes"] = .number(40); w.event.extra = .object(x)
+        XCTAssertEqual(Departure.resolve(w, among: [w], settings: s, time: time)?.minutes, 40)
+    }
 }

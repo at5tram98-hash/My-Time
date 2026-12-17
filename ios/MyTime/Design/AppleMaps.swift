@@ -202,13 +202,15 @@ extension AppleMaps {
         return nil
     }
 
-    /// 学校（アカウントの学校名と住所。住所が無ければ nil）
+    /// 学校（アカウントの学校名と住所。未設定なら京都産業大学を既定として覚えておく）
     static var school: PlaceValue? {
         let a = UserDefaults.standard.string(forKey: AccountKeys.schoolAddress) ?? ""
-        guard !a.isEmpty else { return nil }
         let n = UserDefaults.standard.string(forKey: AccountKeys.school) ?? ""
-        return PlaceValue(name: n.isEmpty ? "学校" : n, address: a)
+        if a.isEmpty && n.isEmpty { return defaultSchool }
+        return PlaceValue(name: n.isEmpty ? "学校" : n, address: a.isEmpty ? (n == defaultSchool.name ? defaultSchool.address : "") : a)
     }
+    /// 既定の学校：京都産業大学（京都市北区上賀茂本山）
+    static let defaultSchool = PlaceValue(name: "京都産業大学", address: "京都府京都市北区上賀茂本山", lat: 35.0699, lng: 135.7558)
 }
 
 

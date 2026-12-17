@@ -1014,6 +1014,8 @@ struct EditorView: View {
 
     private func save() {
         error = nil
+        // 授業・バイトで入れた移動時間は、ほかの授業・同じバイト先のシフトにも引き継ぐ
+        if kind == .event { Prefs.rememberTravel(minutes: travel, isClass: spec == .class, employerId: employerId) }
         let now = model.now
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         // 入力が足りないときは、その欄へ移って知らせる（閉じない・入力は消さない）
