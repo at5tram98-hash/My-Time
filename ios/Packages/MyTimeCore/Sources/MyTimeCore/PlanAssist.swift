@@ -414,7 +414,8 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         for j in (i + 1)..<evs.count {
             let a = evs[i], b = evs[j]
             if b.start >= a.end { break }
-            guard a.id != b.id, a.event.calendarId == b.event.calendarId else { continue }
+            // 終わった重なり（昨日・さっきまで）は知らせない
+            guard a.id != b.id, a.event.calendarId == b.event.calendarId, min(a.end, b.end) > now else { continue }
             let k = [a.id, b.id].sorted().joined(separator: "|")
             if dupKeys.contains(k) { continue }
             out.append(PlanIssue(id: "ovl:\(k)", kind: .overlap, severity: .warn, title: "「\(a.title)」と「\(b.title)」が重なっています",
