@@ -190,6 +190,31 @@ public extension Repository {
         return (settings().raw["autoMorningSkip"]?.arrayValue ?? []).contains { $0.intValue == day }
     }
 
+    /// 出発の時刻を変えたとき：その日の、まだ始めていない自動の朝（手で動かしたものも）を、
+    /// 自動で置き直せる状態に戻す（このあと autoPlaceMorning が新しい出発に合わせて置く）。戻したら true
+    @discardableResult
+    public func releaseAutoMorning(day: EpochMs, time: DomainTime = .current) throws -> Bool {
+        let day = time.startOfDay(day)
+        var changed = false
+        try store.transaction {
+            for var t in tasks() where t.isAutoMorning && t.status == .notStarted && t.actualStart == nil && !t.isArchived
+                && (MorningAuto.dayKey(t) == day || t.plannedStart.map { time.isSameDay($0, day) } == true) {
+                guard !MorningAuto.canReposition(t), var meta = t.extra?["autoMorning"]?.objectValue, var extra = t.extra?.objectValue else { continue }
+                meta["placedAt"] = t.plannedStart.json
+                meta["placedEnd"] = t.plannedEnd.json
+                meta["fixed"] = nil
+                extra["autoMorning"] = .object(meta)
+                extra["fixed"] = nil
+                t.extra = .object(extra)
+                t.updatedAt = clock()
+                store.put(.task, id: t.id, json: t.json)
+                record(.task, t.id, op: "put", action: "releaseMorning")
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// 生成分だけを再配置し、同日に重複した未編集の生成分も1件へまとめる。
     /// 手動固定・開始済み・完了済みは保つ。入力が無効になった生成分だけを除く。
     @discardableResult

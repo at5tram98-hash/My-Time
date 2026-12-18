@@ -156,6 +156,22 @@ final class MorningAutoTests: XCTestCase {
         XCTAssertEqual(applied.alarms.first?.id, "user")
         XCTAssertEqual(applied.alarms.first?.enabled, true)
     }
+    /// 出発を変えたら、手で動かした自動の朝も、新しい出発に合わせて置き直す
+    func testReleaseAutoMorningFollowsNewDeparture() throws {
+        var e = try event(travel: 10)
+        let placed = try XCTUnwrap(repo.autoPlaceMorning(day: day, events: events(), minutes: 30, time: time))
+        // 手で15分早める
+        var moved = placed; moved.plannedStart = placed.plannedStart! - 15 * MINUTE; moved.plannedEnd = placed.plannedEnd! - 15 * MINUTE
+        try repo.saveTask(moved, isNew: false)
+        // 出発を早める（移動40分）
+        e.extra = .object(["travelMinutes": .number(40)]); try repo.saveEvent(e, isNew: false)
+        _ = try repo.autoPlaceMorning(day: day, events: events(), minutes: 30, time: time)
+        XCTAssertEqual(repo.task(placed.id)?.plannedStart, moved.plannedStart, "手で動かしたものは、そのまま")
+        XCTAssertTrue(try repo.releaseAutoMorning(day: day, time: time))
+        let again = try XCTUnwrap(repo.autoPlaceMorning(day: day, events: events(), minutes: 30, time: time))
+        // 10:00 − 移動40 − 持ち物 − 準備30
+        XCTAssertEqual(again.plannedEnd, at(10) - EpochMs(40 + MorningAuto.belongingsMinutes) * MINUTE)
+    }
 }
 
 final class MorningForecastTests: XCTestCase {
