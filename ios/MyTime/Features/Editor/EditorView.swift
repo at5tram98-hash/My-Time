@@ -247,10 +247,11 @@ struct EditorView: View {
                     .onSubmit { if canSave { save() } else { titleFocused = false } }
                 if isNew && title.isEmpty {
                     Button { router.replace(.quickAdd) } label: {
-                        Image(systemName: "text.bubble").font(.body).foregroundStyle(.tertiary)
+                        Image(systemName: "sparkles").font(.body.weight(.semibold))
+                            .foregroundStyle(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3D8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("文章で追加")
+                    .accessibilityLabel("アシスタント")
                 }
             }
             if isNew && !title.isEmpty && !suggestions.isEmpty { suggestionRow }

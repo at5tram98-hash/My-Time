@@ -311,7 +311,7 @@ struct GestureGuideView: View {
             Item(symbol: "slider.horizontal.3", title: "時間のバーをなぞる", detail: "中ほどで時間ごと移動、端で開始・終了を変更（5分刻み）"),
             Item(symbol: "calendar.day.timeline.left", title: "日付を左右になぞる", detail: "前の日・次の日にします（時刻はそのまま）"),
             Item(symbol: "return", title: "名前を入れて改行", detail: "そのまま追加します"),
-            Item(symbol: "text.bubble", title: "文章で追加", detail: "「明日10時から1時間 歯医者」のように書くだけ"),
+            Item(symbol: "sparkles", title: "アシスタント", detail: "「明日10時から1時間 歯医者」のように書くだけ（カレンダーとタスクの ✦ から）"),
         ]),
         ("取り消し", [
             Item(symbol: "arrow.uturn.backward", title: "下に出るお知らせの「取り消す」", detail: "移動・削除・完了などを元に戻せます（5秒間）"),

@@ -511,7 +511,7 @@ struct MainToolbar: ToolbarContent {
                     Button("新しいチェックポイント", systemImage: "flag.checkered") { router.open(.checkpoint(nil)) }
                 }
                 Section {
-                    Button("文章で追加", systemImage: "text.bubble") { router.open(.quickAdd) }
+                    Button("アシスタントで追加", systemImage: "sparkles") { router.open(.quickAdd) }
                     Button("計画の支援", systemImage: "wand.and.stars") { router.open(.planAssist) }
                 }
             } label: {

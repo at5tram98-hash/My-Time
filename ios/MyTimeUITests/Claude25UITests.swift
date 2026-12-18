@@ -498,4 +498,25 @@ final class Claude25UITests: XCTestCase {
         row.tap(); sleep(3)
         shot("school-1")
     }
+
+    /// アシスタント：カレンダーの ✦ から開き、書いて送る→カードの「追加する」→続けて話せる
+    func testAssistant() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(4)
+        app.buttons["calendar.assistant"].firstMatch.tap(); sleep(2)
+        shot("assistant-0")
+        let input = app.textFields["assistant.input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        input.tap(); input.typeText("明日は課題2つと買い物\n"); sleep(2)
+        shot("assistant-1")
+        let add = app.buttons["assistant.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap(); sleep(2)
+        XCTAssertTrue(app.staticTexts["入れておきました。"].waitForExistence(timeout: 3))
+        shot("assistant-2")
+        input.tap(); input.typeText("課題を探して\n"); sleep(2)
+        shot("assistant-3")
+        input.tap(); input.typeText("今日の課題を明日に移して\n"); sleep(2)
+        shot("assistant-4")
+    }
 }

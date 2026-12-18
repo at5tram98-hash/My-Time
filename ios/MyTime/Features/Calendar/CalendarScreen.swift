@@ -473,6 +473,14 @@ struct CalendarScreen: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
+                // アシスタント：「明日10時からゼミ」と書くだけで入る
+                Button { router.open(.quickAdd) } label: {
+                    Image(systemName: "sparkles").font(.title3.weight(.semibold))
+                        .foregroundStyle(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3D8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 50, height: 46)
+                }
+                .accessibilityLabel("アシスタント")
+                .accessibilityIdentifier("calendar.assistant")
                 Button { showCalendars = true } label: {
                     Image(systemName: "calendar").font(.title3).frame(width: 50, height: 46)
                 }
