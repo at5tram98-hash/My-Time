@@ -36,6 +36,20 @@ enum V4PreviewData {
         model.reload()
     }
 
+    /// 今朝の朝の準備：予定（6:00台の朝のタスク）と、実際にした記録（予定より少し遅れて開始）
+    @MainActor
+    static func installMorningDone(in model: AppModel) throws {
+        let now = (model.now / MINUTE) * MINUTE
+        let repo = model.repo
+        var task = MTTask.make(title: "朝の準備", now: now, id: "preview-morning-task")
+        task.extra = .object(["spec": .object(["type": .string("morning"), "details": .object([:])])])
+        task.plannedStart = now - 4 * HOUR; task.plannedEnd = now - 3 * HOUR
+        try repo.saveTask(task, isNew: true)
+        let run = try repo.beginMorning(taskID: task.id, at: now - 3 * HOUR - 30 * MINUTE, time: model.time)
+        _ = try repo.completeMorning(runID: run.id, at: now - 2 * HOUR - 45 * MINUTE)
+        model.reload()
+    }
+
     @MainActor
     static func installDayPlan(in model: AppModel, stale: Bool) throws {
         let tomorrow = model.time.addDays(model.time.startOfDay(model.now), 1)

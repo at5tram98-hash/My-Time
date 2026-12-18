@@ -34,6 +34,9 @@ struct MyTimeApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-betaFixture") {
                     try V4PreviewData.installBeta(in: model)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-morningDoneFixture") {
+                    try V4PreviewData.installMorningDone(in: model)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-dayPlanFixture") {
                     try V4PreviewData.installDayPlan(in: model, stale: ProcessInfo.processInfo.arguments.contains("-staleDayPlan"))
                 }

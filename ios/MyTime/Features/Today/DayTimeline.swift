@@ -509,8 +509,19 @@ struct DayTimeline: View {
             })
         }
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // 実際に朝の準備をした（している）日：予定の朝の札は出さず、実際の札1枚にまとめる（二重にしない）
+        let morningRuns = model.morning.history.filter { $0.finishedAt != nil } + (model.morning.active.map { [$0] } ?? [])
+        let morningRunTasks = Set(morningRuns.compactMap(\.taskID))
+        let morningRunDays = Set(morningRuns.map { model.time.startOfDay($0.startedAt) })
+        func replacedByRun(_ t: MTTask) -> Bool {
+            guard !beta, t.specType == .morning || t.isAutoMorning else { return false }
+            if morningRunTasks.contains(t.id) { return true }
+            guard let s = t.plannedStart ?? t.actualStart else { return false }
+            return morningRunDays.contains(model.time.startOfDay(s))
+        }
         for t in tasks {
             if beta && t.specType == .morning && t.isArchived { continue }
+            if replacedByRun(t) { continue }
             // 朝のあとに持ち物チェック（その日の出発の持ち物の数と、確認した数）
             let bag: (total: Int, left: Int)? = {
                 guard t.specType == .morning || t.isAutoMorning else { return nil }
@@ -567,13 +578,19 @@ struct DayTimeline: View {
             let running = r.finishedAt == nil && (!beta || r.pausedAt == nil)
             // 朝のタスクを実行中なら、そのタスクの札で見せる（同じものを2つ並べない）
             if beta, let taskID = r.taskID, model.tasks.contains(where: { $0.id == taskID && $0.actualStart != nil }) { continue }
-            // 朝のタスクを実行中なら、そのタスクの札で見せる（同じものを2つ並べない）
-            if !beta && running && model.tasks.contains(where: { $0.specType == .morning && $0.status == .running }) { continue }
+            // 予定の朝の札はこの実際の札にまとめている（上の replacedByRun）。持ち物チェックの数もこちらに
+            let bagRun: [Meta] = {
+                guard !beta else { return [] }
+                let items = model.belongingsItems(for: model.belongingsContext(for: en))
+                guard !items.isEmpty else { return [] }
+                let left = items.filter { !$0.done }.count
+                return [Meta(symbol: left == 0 ? "checkmark.circle.fill" : "bag.fill", text: left == 0 ? "持ち物OK" : "持ち物 \(items.count - left)/\(items.count)")]
+            }()
             let shown = beta ? en : max(en, st + 15 * MINUTE)
             add(taskLane, Draft(item: TimedItem(id: id, start: st, end: shown)) { p in
                 Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 " + formatSeconds(r.elapsed(now: en)),
                       start: st, end: shown, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
-                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] : [], actual: beta)
+                      faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] + bagRun : bagRun, actual: beta)
             })
         }
         // 計画：前の日に立てたこの日の計画（承認済みなら承認した時点のまま）を灰色で並べる
