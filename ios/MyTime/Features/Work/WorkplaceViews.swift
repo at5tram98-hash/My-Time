@@ -233,9 +233,19 @@ struct EmployerEditor: View {
                 GlassSlider(value: $p.noticeMinutes, steps: [5, 10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .orange, symbol: "bell.fill", title: "勤務の")
             } header: { Text("案内") } footer: { Text("ロック画面とダイナミックアイランドに、この時刻から勤務の終わりまで出します（iOS の状態によっては出ないこともあります。そのときは通知で知らせます）。") }
             Section {
-                BelongingsEditor(selection: $belongings, spec: .shift)
-            } header: { Text("勤務時の持ち物") } footer: {
-                Text("この勤務先のシフトで共通して使います。特定のシフトだけに必要な物は、その予定の編集で追加できます。")
+                // 持ち物は「持ち物の管理」と同じ画面で決める（その場で保存）
+                NavigationLink {
+                    SourceBelongingsEditor(source: "workplace:\(employerId)", title: name.isEmpty ? "勤務先" : name, icon: "briefcase.fill", tint: .orange)
+                } label: {
+                    HStack {
+                        Label("勤務時の持ち物", systemImage: "bag")
+                        Spacer()
+                        let n = model.belongingsSelection(source: "workplace:\(employerId)").count
+                        Text(n == 0 ? "なし" : "\(n)点").foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("この勤務先のシフトで共通して使います。持ち物センターの「持ち物の管理」からも同じ一覧を開けます。")
             }
             Section("場所とメモ") {
                 if !beta { TextField("住所・場所", text: $p.address) }
@@ -258,7 +268,7 @@ struct EmployerEditor: View {
         guard let before = model.employer(employerId) else { return }
         let prevName = before.name, prevPay = before.pay, prevBelongings = model.belongingsSelection(source: "workplace:\(employerId)")
         if model.perform("勤務先を保存しました", undo: { try model.repo.updateEmployer(employerId, name: prevName, pay: prevPay, belongings: prevBelongings) }, {
-            try model.repo.updateEmployer(employerId, name: name, pay: p, belongings: belongings)
+            try model.repo.updateEmployer(employerId, name: name, pay: p, belongings: model.belongingsSelection(source: "workplace:\(employerId)"))
         }) {
             saved += 1
             dismiss()

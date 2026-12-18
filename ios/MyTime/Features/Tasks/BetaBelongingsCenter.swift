@@ -219,17 +219,17 @@ private extension View {
 struct BetaBelongingsSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    @State private var everyday = false
+    @State private var history = false
 
     var body: some View {
         List {
             // いつもの：毎日・勤務先ごと・授業ごと（純正の設定のように、行を押してその一覧を開く）
             Section {
-                Button { everyday = true } label: {
+                NavigationLink { SourceBelongingsEditor.everyday } label: {
                     DailyRow(title: "毎日", icon: "house.fill",
                               detail: model.everydayBring.enabled ? "どの出発にも入れる" : "オフ",
-                              value: "\(model.belongingsSelection(source: "everyday").count)点", tint: .brown, arrow: true)
-                }.buttonStyle(.plain)
+                              value: "\(model.belongingsSelection(source: "everyday").count)点", tint: .brown)
+                }
             } header: { Text("いつもの持ち物") } footer: {
                 Text("いつもの持ち物は、出発の確認に毎回入ります。今回だけの物は、持ち物チェックの「今回だけの持ち物を追加」で足せます。")
             }
@@ -266,15 +266,19 @@ struct BetaBelongingsSettings: View {
                 NavigationLink { BelongingsCatalogView() } label: {
                     DailyRow(title: "持ち物の一覧", icon: "tray.full", detail: "名前・分類を編集", tint: .gray)
                 }
+                if !model.belongingsBook.checks.isEmpty {
+                    NavigationLink { BelongingsHistoryView() } label: {
+                        DailyRow(title: "確認の履歴", icon: "clock.arrow.circlepath", detail: "いつ・何を確認したか", tint: .gray)
+                    }
+                }
                 Button { router.open(.editor(EditorSeed(kind: .task, spec: .belongings))) } label: {
-                    DailyRow(title: "確認タスクを作る", icon: "checklist", detail: "特定の日や出発用の確認", tint: .brown, arrow: true)
+                    DailyRow(title: "持ち物リストを作る", icon: "checklist", detail: "旅行や特定の日の確認", tint: .blue, arrow: true)
                 }.buttonStyle(.plain)
-            }
+            } header: { Text("一覧と記録") }
         }
-        .navigationTitle("持ち物を管理")
+        .navigationTitle("持ち物の管理")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("belongings.settings")
-        .sheet(isPresented: $everyday) { EverydayBringEditor() }
         .betaAnimation(value: model.everydayBring.enabled)
     }
 
@@ -292,7 +296,11 @@ struct SourceBelongingsEditor: View {
     let tint: Color
     @Environment(AppModel.self) private var model
     @State private var selection: [BelongingItem] = []
+    @State private var enabled = true
     @State private var loaded = false
+
+    /// 毎日の持ち物（ほかの「いつもの持ち物」と同じ画面）
+    static var everyday: SourceBelongingsEditor { .init(source: "everyday", title: "毎日の持ち物", icon: "house.fill", tint: .brown) }
 
     var body: some View {
         Form {
@@ -307,18 +315,24 @@ struct SourceBelongingsEditor: View {
                     }
                 }
                 .padding(.vertical, 4)
+                if source == "everyday" {
+                    Toggle("出発の確認に毎回入れる", isOn: $enabled)
+                }
             }
             Section("持ち物") { BelongingsEditor(selection: $selection, spec: source.hasPrefix("class:") ? .class : source.hasPrefix("workplace:") ? .shift : nil) }
                 .betaAnimation(value: selection.map(\.id))
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-        .onAppear { if !loaded { selection = model.belongingsSelection(source: source); loaded = true } }
+        .onAppear { if !loaded { selection = model.belongingsSelection(source: source); enabled = model.everydayBring.enabled; loaded = true } }
         .onChange(of: selection.map(\.id)) { _, _ in save() }
+        .onChange(of: enabled) { _, _ in save() }
     }
 
     private func save() {
         guard loaded else { return }
-        if source.hasPrefix("workplace:"), let e = model.employer(String(source.dropFirst("workplace:".count))) {
+        if source == "everyday" {
+            _ = model.perform { try model.repo.saveEverydayBelongings(selection, enabled: enabled) }
+        } else if source.hasPrefix("workplace:"), let e = model.employer(String(source.dropFirst("workplace:".count))) {
             _ = model.perform { try model.repo.updateEmployer(e.id, name: e.name, pay: e.pay, belongings: selection) }
         } else {
             _ = model.perform { try model.repo.saveBelongingsSelection(selection, source: source) }

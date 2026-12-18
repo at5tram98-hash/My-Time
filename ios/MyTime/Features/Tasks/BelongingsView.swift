@@ -241,16 +241,8 @@ struct BelongingsView: View {
 
             // 管理（いつもの物・一覧・履歴）
             Section {
-                manageRow("いつもの持ち物", detail: "毎日・勤務先・授業", symbol: "arrow.triangle.2.circlepath", tint: .orange) { managing = true }
-                manageRow("持ち物の一覧", detail: "名前・分類を直す", symbol: "bag.fill", tint: .brown) { catalog = true }
-                if !model.belongingsBook.checks.isEmpty {
-                    manageRow("確認の履歴", detail: nil, symbol: "clock.arrow.circlepath", tint: .gray) { historyShown = true }
-                }
-                manageRow("持ち物リストを作る", detail: "旅行など", symbol: "plus", tint: .blue) {
-                    router.open(.editor(EditorSeed(kind: .task, spec: .belongings)))
-                }
-            } header: {
-                Text("持ち物の管理")
+                manageRow("持ち物の管理", detail: "いつもの持ち物・一覧・履歴", symbol: "slider.horizontal.3", tint: .brown) { managing = true }
+                    .accessibilityIdentifier("belongings.manage")
             } footer: {
                 Text("押すと確認・もう一度押すと戻ります。右へなぞっても確認できます。")
             }
@@ -270,7 +262,7 @@ struct BelongingsView: View {
             }
         }
         .sheet(isPresented: $catalog) { NavigationStack { BelongingsCatalogView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { catalog = false } } } }.environment(model) }
-        .sheet(isPresented: $everyday) { EverydayBringEditor().environment(model) }
+        .navigationDestination(isPresented: $everyday) { SourceBelongingsEditor.everyday }
         .navigationDestination(isPresented: $managing) { BetaBelongingsSettings() }
         .sheet(isPresented: $pickingDate) {
             NavigationStack {
@@ -463,7 +455,7 @@ struct BelongingsView: View {
                 Button("このタスクの持ち物を変える", systemImage: "pencil") { router.open(.editor(EditorSeed(kind: .task, taskId: taskID))) }
             } else if group.id == "everyday" {
                 Button("毎日の持ち物を変える", systemImage: "pencil") { everyday = true }
-                Button("いつもの持ち物（勤務先・授業）", systemImage: "arrow.triangle.2.circlepath") { managing = true }
+                Button("持ち物の管理", systemImage: "slider.horizontal.3") { managing = true }
             }
         } preview: {
             groupPreview(group)
@@ -741,7 +733,7 @@ struct BelongingsCatalogView: View {
             } footer: { Text("名前の変更は同じ持ち物を使う予定・タスク・勤務先に反映されます。確認済みの履歴は残ります。") }
         }
         .betaAnimation(value: visible.map(\.id))
-        .navigationTitle("持ち物の管理").searchable(text: $query, prompt: "持ち物を検索")
+        .navigationTitle("持ち物の一覧").searchable(text: $query, prompt: "持ち物を検索")
         .sheet(item: $editing) { BelongingNameEditor(item: $0).environment(model) }
         .sheet(isPresented: $adding) { BelongingNameEditor(item: nil).environment(model) }
     }
@@ -772,46 +764,6 @@ private struct BelongingNameEditor: View {
                         }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }.onAppear { name = item?.name ?? ""; category = item?.category ?? "" }
-        }
-    }
-}
-
-struct EverydayBringEditor: View {
-    @Environment(\.myTimeBeta) private var beta
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection: [BelongingItem] = []
-    @State private var enabled = true
-    @State private var loaded = false
-    var body: some View {
-        NavigationStack {
-            Form {
-                if beta {
-                    Section {
-                        Toggle(isOn: $enabled) {
-                            DailyRow(title: "毎日の確認に含める", icon: "bag.fill", tint: .indigo)
-                        }
-                        DailyRow(title: "登録した持ち物", icon: "list.bullet", value: "\(selection.count)点", tint: .indigo)
-                    }
-                    .betaAnimation(value: enabled)
-                    Section("選ぶ・追加する") { BelongingsEditor(selection: $selection) }
-                        .betaAnimation(value: selection.map(\.id))
-                } else {
-                    Toggle("いつもの持ち物を確かめる", isOn: $enabled)
-                    Section("持ち物") { BelongingsEditor(selection: $selection) }
-                }
-            }
-            .navigationTitle("いつもの持ち物").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let ok = model.perform { try model.repo.saveEverydayBelongings(selection, enabled: enabled) }
-                        if ok { dismiss() }
-                    }
-                }
-            }
-            .onAppear { if !loaded { selection = model.belongingsSelection(source: "everyday"); enabled = model.everydayBring.enabled; loaded = true } }
         }
     }
 }
