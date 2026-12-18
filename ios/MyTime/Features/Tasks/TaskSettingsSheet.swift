@@ -26,7 +26,7 @@ struct TaskSettingsSheet: View {
                 }
                 Section {
                     Toggle(isOn: $showNext) { Label("次にやること", systemImage: "play.circle") }
-                    Toggle(isOn: $showLife.animation(.snappy)) { Label("生活", systemImage: "house") }
+                    Toggle(isOn: $showLife.animation(.snappy)) { Label("マイワーク（朝・夜・清掃・持ち物）", systemImage: "square.grid.2x2") }
                     if showLife {
                         Toggle(isOn: $showMorning) { lifeLabel("朝", "sunrise.fill", .orange) }
                             .transition(.move(edge: .top).combined(with: .opacity))

@@ -223,7 +223,7 @@ struct BelongingsView: View {
             ForEach(groups) { group in
                 if !group.items.isEmpty || !all.isEmpty || group.isOnce {
                     Section {
-                        groupHeader(group)
+                        groupHeaderButton(group, context: context)
                             .listRowSeparator(.hidden)
                         let ordered = group.items.filter { !$0.done } + group.items.filter(\.done)
                         ForEach(ordered) { item in
@@ -428,8 +428,65 @@ struct BelongingsView: View {
 
     // MARK: まとまり
 
+    /// 見出しを押すとその予定・タスクを開く。長押しでメニュー（まとめて確認・持ち物を変える）
+    private func groupHeaderButton(_ group: BelongingSourceGroup, context: BelongingsCheckContext) -> some View {
+        let parts = group.id.split(separator: ":").map(String.init)
+        let eventID = (parts.first == "event" || parts.first == "occurrence") && parts.count > 1 ? parts[1] : nil
+        let taskID = parts.first == "task" && parts.count > 1 ? parts[1] : nil
+        let left = group.items.filter { !$0.done }.map(\.id)
+        return Button {
+            if let eventID { router.open(.event(eventID)) }
+            else if let taskID { router.open(.task(taskID)) }
+            else if group.id == "everyday" { everyday = true }
+        } label: {
+            groupHeader(group, opens: eventID != nil || taskID != nil || group.id == "everyday")
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if !left.isEmpty {
+                Button("このまとまりをすべて確認（\(left.count)個）", systemImage: "checkmark.circle") {
+                    if model.checkBelongings(left, on: true, context: context, autoComplete: true) { lastChange = nil; feedback += 1 }
+                }
+            }
+            if group.done > 0 {
+                Button("このまとまりを未確認に戻す", systemImage: "arrow.uturn.backward") {
+                    if model.checkBelongings(group.items.filter(\.done).map(\.id), on: false, context: context) { lastChange = nil; feedback += 1 }
+                }
+            }
+            Divider()
+            if let eventID {
+                Button("予定を開く", systemImage: "calendar") { router.open(.event(eventID)) }
+                Button("この予定の持ち物を変える", systemImage: "pencil") { router.open(.editor(EditorSeed(kind: .event, eventId: eventID))) }
+                if let at = group.at { Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: at, model: model) } }
+            } else if let taskID {
+                Button("タスクを開く", systemImage: "checklist") { router.open(.task(taskID)) }
+                Button("このタスクの持ち物を変える", systemImage: "pencil") { router.open(.editor(EditorSeed(kind: .task, taskId: taskID))) }
+            } else if group.id == "everyday" {
+                Button("毎日の持ち物を変える", systemImage: "pencil") { everyday = true }
+                Button("いつもの持ち物（勤務先・授業）", systemImage: "arrow.triangle.2.circlepath") { managing = true }
+            }
+        } preview: {
+            groupPreview(group)
+        }
+    }
+
+    /// 長押ししたときに大きく見せる中身（まとまりの物すべて）
+    private func groupPreview(_ group: BelongingSourceGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            groupHeader(group, opens: false)
+            Divider()
+            ForEach(group.items.prefix(10)) { item in
+                Label(item.name, systemImage: item.done ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(item.done ? Color.secondary : Color.primary)
+            }
+            if group.items.count > 10 { Text("ほか\(group.items.count - 10)個").font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(18)
+        .frame(width: 300, alignment: .leading)
+    }
+
     /// まとまりの見出し：しるし・名前・時刻と種類・確認した数
-    private func groupHeader(_ group: BelongingSourceGroup) -> some View {
+    private func groupHeader(_ group: BelongingSourceGroup, opens: Bool = false) -> some View {
         let allDone = !group.items.isEmpty && group.done == group.items.count
         return HStack(spacing: 10) {
             Image(systemName: group.symbol)
@@ -450,8 +507,12 @@ struct BelongingsView: View {
                     .font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
                     .contentTransition(.numericText())
             }
+            if opens {
+                Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
         }
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 
     /// 1行：押すと確認。ほかの予定でも使う物は小さく添える

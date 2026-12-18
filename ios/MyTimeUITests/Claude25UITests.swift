@@ -309,6 +309,42 @@ final class Claude25UITests: XCTestCase {
         XCTAssertEqual(lines.count, 1, "朝の札は1枚：\(lines)")
     }
 
+    /// 階層：カレンダーの札を長押し → 小さなカード → 持ち物を確認（さらに詳しく）。持ち物センターの見出しを長押し → メニュー
+    func testQuickLookHierarchy() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(5)
+        let block = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "ドイツ語基礎")).firstMatch
+        XCTAssertTrue(block.waitForExistence(timeout: 5))
+        block.press(forDuration: 0.9); sleep(2)
+        shot("ql-card")
+        XCTAssertTrue(app.buttons["詳しく見る"].waitForExistence(timeout: 3), "長押しのカード")
+        let bag = app.buttons["持ち物を確認"].firstMatch
+        XCTAssertTrue(bag.exists)
+        bag.tap(); sleep(2); shot("ql-bag")
+        XCTAssertTrue(app.staticTexts["ノート"].exists, "カードからさらに詳しく：この授業の持ち物")
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "belongings"]
+        app.launch(); sleep(4)
+        let head = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "ドイツ語基礎")).firstMatch
+        for _ in 0..<3 where !head.isHittable { scrollUp() }
+        head.press(forDuration: 1.0); sleep(2)
+        shot("ql-group-menu")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "予定を開く")).firstMatch.exists, "見出しの長押しメニュー")
+    }
+
+    /// タスク：マイワーク（朝・夜・清掃・持ち物のタイル）。長押しで始める・設定のメニュー
+    func testMyWorkTiles() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
+        app.launch(); sleep(4)
+        shot("mywork-0")
+        XCTAssertTrue(app.staticTexts["マイワーク"].exists)
+        let morning = app.buttons["tasks.life.sunrise.fill"]
+        XCTAssertTrue(morning.waitForExistence(timeout: 3))
+        morning.press(forDuration: 1.0); sleep(2)
+        shot("mywork-menu")
+        XCTAssertTrue(app.buttons["朝の準備を始める"].exists, "長押しのメニュー")
+    }
+
     /// その他：「AI連携」の表記
     func testAIRename() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]

@@ -52,7 +52,16 @@ struct TasksScreen: View {
                 // 上：次にやること（1行）と、生活（朝・清掃・持ち物）。検索中は出さない
                 if query.isEmpty {
                     if showNext { Section { nextRow } }
-                    if showLife { Section { LifeTaskRows() } header: { Text("生活") } }
+                    if showLife {
+                        Section {
+                            LifeTaskRows()
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        } header: {
+                            Label("マイワーク", systemImage: "square.grid.2x2.fill")
+                                .font(.subheadline.weight(.bold)).foregroundStyle(.primary).textCase(nil)
+                        }
+                    }
                 }
                 Section {
                 } header: {
@@ -691,9 +700,8 @@ struct TasksScreen: View {
     }
 
     private func matches(_ t: MTTask, _ f: Filter) -> Bool {
-        // 自動で置いた朝・夜は、今日の分（と始めたもの）だけ一覧に出す（毎日の分が並ばないように）
-        if t.isAutoMorning || t.isAutoNight, t.status == .notStarted,
-           !(t.plannedStart.map { model.time.isSameDay($0, model.now) } ?? false) { return false }
+        // 朝・夜・清掃・持ち物の確認はマイワーク（上のタイル）で扱う。ふつうのタスクの一覧には並べない（済みの一覧には残す）
+        if f != .done && (t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .cleaning) { return false }
         switch f {
         case .open: return !t.isDone
         case .today: return tasksForDay([t], day: model.time.startOfDay(model.now), time: model.time).isEmpty == false || (!t.isDone && t.onDay.map { model.time.isSameDay($0, model.now) } == true)

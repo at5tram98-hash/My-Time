@@ -11,36 +11,114 @@ struct LifeTaskRows: View {
     @AppStorage("life.showBelongings") private var showBelongings = true
     @AppStorage("life.showNight") private var showNight = true
 
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+    /// マイワーク：朝・夜・清掃・持ち物を2列のタイルで。押すと開く、長押しで始める・設定などのメニュー
     var body: some View {
         let m = model.morning
         let b = model.cleaning
-        let bring = BelongingsList.leftCount(model: model)
-        if showMorning {
-        row(title: "朝", symbol: "sunrise.fill", tint: .orange, line: morningLine(m), running: m.active != nil,
-            progress: m.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
-            router.tasksPath = [m.active != nil ? .morningRun : .morning]
-        }
-        }
-        if showNight {
         let n = model.night
-        row(title: "夜", symbol: "moon.stars.fill", tint: .indigo, line: nightLine(n), running: n.active != nil,
-            progress: n.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
-            router.tasksPath = [n.active != nil ? .nightRun : .night]
+        let bring = BelongingsList.leftCount(model: model)
+        LazyVGrid(columns: columns, spacing: 10) {
+            if showMorning {
+                tile(title: "朝", symbol: "sunrise.fill", tint: .orange, line: morningLine(m), running: m.active != nil,
+                     progress: m.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
+                    router.tasksPath = [m.active != nil ? .morningRun : .morning]
+                } menu: {
+                    if m.active == nil {
+                        Button("朝の準備を始める", systemImage: "play.fill") {
+                            if model.startMorning() { router.tasksPath = [.morningRun] }
+                        }
+                    } else {
+                        Button("進行中の朝を開く", systemImage: "sunrise.fill") { router.tasksPath = [.morningRun] }
+                    }
+                    Button("工程とアラーム", systemImage: "list.bullet") { router.tasksPath = [.morning] }
+                    Button("朝の持ち物チェック", systemImage: "bag") { router.tasksPath = [.belongings] }
+                }
+            }
+            if showNight {
+                tile(title: "夜", symbol: "moon.stars.fill", tint: .indigo, line: nightLine(n), running: n.active != nil,
+                     progress: n.active.map { Double($0.doneCount) / Double(max(1, $0.steps.count)) }) {
+                    router.tasksPath = [n.active != nil ? .nightRun : .night]
+                } menu: {
+                    if n.active == nil {
+                        Button("夜の準備を始める", systemImage: "play.fill") { model.startNight(); router.tasksPath = [.nightRun] }
+                    } else {
+                        Button("進行中の夜を開く", systemImage: "moon.stars.fill") { router.tasksPath = [.nightRun] }
+                    }
+                    Button("工程と時刻", systemImage: "list.bullet") { router.tasksPath = [.night] }
+                }
+            }
+            if showCleaning {
+                tile(title: "清掃", symbol: "bubbles.and.sparkles.fill", tint: .teal, line: cleaningLine(b), running: b.active != nil,
+                     progress: b.active.map { CleaningSession.completion($0.statuses(in: b.areas).map(\.status)).ratio ?? 0 }) {
+                    router.tasksPath = [b.active != nil ? .cleaningRun : .cleaning]
+                } menu: {
+                    if b.active != nil {
+                        Button("進行中の清掃を開く", systemImage: "bubbles.and.sparkles") { router.tasksPath = [.cleaningRun] }
+                    }
+                    Button("清掃する箇所・記録", systemImage: "map") { router.tasksPath = [.cleaning] }
+                }
+            }
+            if showBelongings {
+                tile(title: "持ち物", symbol: "bag.fill", tint: .brown,
+                     line: bring.groups == 0 ? "いつもの・予定の持ち物" : bring.left == 0 ? "すべてそろいました" : "まだ \(bring.left)個",
+                     running: false, progress: nil) {
+                    router.tasksPath = [.belongings]
+                } menu: {
+                    Button("今日の持ち物を確認", systemImage: "checkmark.circle") { router.tasksPath = [.belongings] }
+                }
+            }
         }
+        .padding(.vertical, 2)
+    }
+
+    private func tile<M: View>(title: String, symbol: String, tint: Color, line: String, running: Bool, progress: Double?,
+                               action: @escaping () -> Void, @ViewBuilder menu: () -> M) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.gradient)
+                        Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                            .symbolEffect(.pulse, options: .repeating, isActive: running)
+                    }
+                    .frame(width: 34, height: 34)
+                    Spacer(minLength: 0)
+                    if let p = progress {
+                        ZStack {
+                            Circle().stroke(tint.opacity(0.2), lineWidth: 3)
+                            Circle().trim(from: 0, to: p).stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 22, height: 22)
+                        .animation(Motion.value, value: p)
+                    } else {
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(title).font(.headline).foregroundStyle(.primary)
+                    if running {
+                        Text("進行中").font(.caption2.weight(.bold)).foregroundStyle(tint)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(tint.opacity(0.14)))
+                    }
+                }
+                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
-        if showCleaning {
-        row(title: "清掃", symbol: "bubbles.and.sparkles.fill", tint: .teal, line: cleaningLine(b), running: b.active != nil,
-            progress: b.active.map { CleaningSession.completion($0.statuses(in: b.areas).map(\.status)).ratio ?? 0 }) {
-            router.tasksPath = [b.active != nil ? .cleaningRun : .cleaning]
+        .buttonStyle(PressableStyle())
+        .contextMenu {
+            Button("開く", systemImage: "arrow.up.forward.app", action: action)
+            menu()
         }
-        }
-        if showBelongings {
-        row(title: "持ち物センター", symbol: "bag.fill", tint: .brown,
-            line: bring.groups == 0 ? "いつもの持ち物・今日と明日の予定の持ち物" : bring.left == 0 ? "すべてそろいました" : "まだ \(bring.left)個（\(bring.groups)件）",
-            running: false, progress: nil) {
-            router.tasksPath = [.belongings]
-        }
-        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tasks.life.\(symbol)")
     }
 
     private func morningLine(_ m: MorningRoutine) -> String {
@@ -77,44 +155,4 @@ struct LifeTaskRows: View {
         return n > 0 ? "そろそろ清掃する箇所 \(n)" : "すべて目標どおり"
     }
 
-    private func row(title: String, symbol: String, tint: Color, line: String, running: Bool, progress: Double?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.gradient)
-                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                        // 進行中は、記号がゆっくり脈打つ
-                        .symbolEffect(.pulse, options: .repeating, isActive: running)
-                }
-                .frame(width: 32, height: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(title).foregroundStyle(.primary)
-                        if running {
-                            Text("進行中").font(.caption2.weight(.bold)).foregroundStyle(tint)
-                                .padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(Capsule().fill(tint.opacity(0.14)))
-                        }
-                    }
-                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if let p = progress {
-                    ZStack {
-                        Circle().stroke(tint.opacity(0.2), lineWidth: 3)
-                        Circle().trim(from: 0, to: p).stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 20, height: 20)
-                    .animation(Motion.value, value: p)
-                    .accessibilityLabel("進み具合 \(Int(p * 100))%")
-                }
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("開きます")
-        .accessibilityIdentifier("tasks.life.\(symbol)")
-    }
 }

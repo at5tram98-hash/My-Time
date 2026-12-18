@@ -49,6 +49,24 @@ struct SmartHDR: View {
         }
         .padding(14)
         .background { cardBackground(glow: current?.kind == .bring) }
+        // 長押し：ほかのお知らせへ移る・よく使う画面へ（タップはそのお知らせの操作）
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .contextMenu {
+            if slots.count > 1 {
+                Section("お知らせ（\(slots.count)件）") {
+                    ForEach(slots) { s in
+                        Button(s.title, systemImage: s.id == current?.id ? "checkmark" : symbol(for: s.kind)) {
+                            withAnimation { shownID = s.id }
+                        }
+                    }
+                }
+            }
+            Section {
+                Button(showFlow ? "今日の流れを閉じる" : "今日の流れを開く", systemImage: "chart.bar.xaxis") { showFlow.toggle() }
+                Button("持ち物センター", systemImage: "bag.fill") { router.openTasks(.belongings) }
+                Button("朝の準備", systemImage: "sunrise.fill") { router.openTasks(model.morning.active != nil ? .morningRun : .morning) }
+            }
+        }
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86), value: folded)
         .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.86), value: showFlow)
         .accessibilityElement(children: .contain)
@@ -61,6 +79,16 @@ struct SmartHDR: View {
                 guard !Task.isCancelled, !UIAccessibility.isVoiceOverRunning else { continue }
                 advance(ids)
             }
+        }
+    }
+
+    private func symbol(for kind: Slot.Kind) -> String {
+        switch kind {
+        case .now: return "play.circle"
+        case .bring: return "bag"
+        case .checkpoint: return "flag.checkered"
+        case .tasks: return "checklist"
+        case .morning: return "sunrise"
         }
     }
 

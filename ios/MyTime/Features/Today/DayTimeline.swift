@@ -157,8 +157,8 @@ struct DayTimeline: View {
                                     onMove: { move(b, to: $0) },
                                     onResize: { s, e in resize(b, start: s, end: e) },
                                     onTap: { open(b) },
-                                    // 動かさずに長押し：カードを開く（編集・複製・ずらす・削除はカードから）
-                                    onMenu: { open(b) },
+                                    // 動かさずに長押し：小さなカード（中身・ずらす・開始・複製・削除。そこからさらに詳しく）
+                                    onMenu: { if b.tomorrow { open(b) } else { menuFor = b } },
                                     onDragging: { dragging = $0 }
                                 )
                                 .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
@@ -216,6 +216,14 @@ struct DayTimeline: View {
             // 下に引っぱって最新に（予定・朝・ChatGPT・ロック画面）
             .refreshable { await model.refreshAll() }
             .scrollIndicators(.hidden)
+            .sheet(item: $menuFor) { b in
+                quickLook(b)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .confirmationDialog("削除しますか？", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), presenting: confirmDelete) { b in
+                deleteButtons(b)
+            }
             // 長押しで作る・動かす間だけスクロールを止める（ふだんは上下になぞってスクロールできる）
             .scrollDisabled(creating != nil || dragging)
             .onAppear {
@@ -702,6 +710,140 @@ struct DayTimeline: View {
         model.perform("この回のみ\(model.hm(p.start))〜\(model.hm(p.end))にしました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }) {
             try model.repo.editOccurrence(masterId: o.masterId, originalStart: o.originalStart, start: p.start, end: p.end)
         }
+    }
+
+    // MARK: 長押しのカード（タップ＝詳細、長押し＝このカード → さらに詳しく）
+
+    private func quickLook(_ b: Block) -> some View {
+        let master = parseOccurrenceId(b.refId)?.masterId ?? b.refId
+        let event = b.kind == .event ? model.events.first { $0.id == master } : nil
+        let task = b.kind != .event ? model.tasks.first { $0.id == b.refId } : nil
+        let minutes = Int((b.end - b.start) / MINUTE)
+        let kindText: String = {
+            switch b.kind {
+            case .event: return event?.specType.flatMap { SPEC_BY_ID[$0]?.name } ?? "予定"
+            case .task: return task?.specType.flatMap { SPEC_BY_ID[$0]?.name } ?? "タスク"
+            case .check: return "確認"
+            case .session: return b.refId == "morning:" ? "朝の準備の記録" : "作業枠"
+            }
+        }()
+        let bagContext: BelongingsCheckContext? = event.flatMap { e in
+            let key = parseOccurrenceId(b.refId).map { String($0.originalStart) } ?? "one"
+            return model.eventBelongings(e, key: key).isEmpty ? nil
+                : .event(masterID: e.id, key: key, at: b.start, title: b.title)
+        }
+        let place = event?.placeName ?? task?.location
+        return NavigationStack {
+            List {
+                // 中身（見出し）
+                Section {
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: b.symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(b.color.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(b.title).font(.title3.weight(.bold)).lineLimit(2)
+                            Text("\(model.time.dayLabel(b.start)) \(model.hm(b.start))〜\(model.hm(b.end))・\(durationText(minutes))")
+                                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                            Text(kindText).font(.caption.weight(.semibold)).foregroundStyle(b.color)
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(b.color.opacity(0.14), in: Capsule())
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 4)
+                    ForEach(b.meta, id: \.self) { m in
+                        Label(m.text, systemImage: m.symbol).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                // さらに詳しく（押すと次の画面へ）
+                Section {
+                    Button { menuFor = nil; open(b) } label: {
+                        quickRow("詳しく見る", symbol: "doc.text.magnifyingglass", tint: .blue, chevron: true)
+                    }
+                    if let bagContext {
+                        NavigationLink { BelongingsView(checkContext: bagContext) } label: {
+                            quickRow("持ち物を確認", symbol: "bag.fill", tint: .brown, chevron: false)
+                        }
+                    }
+                    if let place, !place.isEmpty,
+                       let url = URL(string: "maps://?daddr=" + (place.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")) {
+                        Link(destination: url) { quickRow("\(place)への経路", symbol: "map.fill", tint: .green, chevron: true) }
+                    }
+                    if b.kind == .event || b.kind == .task || b.kind == .check {
+                        Button {
+                            menuFor = nil
+                            router.open(.editor(EditorSeed(kind: b.kind == .event ? .event : .task, taskId: b.kind == .event ? nil : b.refId, eventId: b.kind == .event ? master : nil)))
+                        } label: { quickRow("編集", symbol: "pencil", tint: .orange, chevron: true) }
+                    }
+                }
+                // すぐできること
+                if let task, task.kind == .do, task.status != .done {
+                    Section {
+                        if task.status == .notStarted || task.status == .paused {
+                            Button { menuFor = nil; model.startTask(task, router: router) } label: {
+                                quickRow(task.status == .paused ? "再開" : "開始", symbol: "play.fill", tint: .blue, chevron: false)
+                            }
+                        }
+                        Button {
+                            menuFor = nil
+                            model.perform("完了しました", undo: { try model.repo.taskAction(task.id, .undoFinish) }) {
+                                if task.status == .notStarted { try model.repo.taskAction(task.id, .start) }
+                                try model.repo.taskAction(task.id, .finish)
+                            }
+                        } label: { quickRow("完了にする", symbol: "checkmark.circle.fill", tint: .green, chevron: false) }
+                    }
+                }
+                if b.movable {
+                    Section("時間をずらす") {
+                        HStack(spacing: 8) {
+                            ForEach([(-15, "−15分"), (15, "+15分"), (60, "+1時間"), (24 * 60, "明日へ")], id: \.0) { m, t in
+                                Button(t) { menuFor = nil; move(b, to: b.start + EpochMs(m) * MINUTE) }
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 38)
+                                    .background(Color(.tertiarySystemFill), in: Capsule())
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+                }
+                if b.kind == .event || b.kind == .task {
+                    Section {
+                        if b.kind == .event {
+                            Button { menuFor = nil; duplicateEvent(b) } label: { quickRow("すぐ後ろに複製", symbol: "plus.square.on.square", tint: .indigo, chevron: false) }
+                        }
+                        Button(role: .destructive) {
+                            menuFor = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { confirmDelete = b }
+                        } label: { quickRow("削除", symbol: "trash.fill", tint: .red, chevron: false, destructive: true) }
+                    }
+                }
+            }
+            .listSectionSpacing(.compact)
+            .navigationTitle(kindText)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("閉じる") { menuFor = nil } } }
+        }
+        .accessibilityIdentifier("timeline.quickLook")
+    }
+
+    private func quickRow(_ title: String, symbol: String, tint: Color, chevron: Bool, destructive: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Text(title).foregroundStyle(destructive ? Color.red : Color.primary)
+            Spacer()
+            if chevron { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
+        }
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+    }
+
+    private func durationText(_ m: Int) -> String {
+        m < 60 ? "\(m)分" : m % 60 == 0 ? "\(m / 60)時間" : m % 60 == 30 ? "\(m / 60)時間半" : "\(m / 60)時間\(m % 60)分"
     }
 
     @ViewBuilder
