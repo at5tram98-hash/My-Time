@@ -34,7 +34,10 @@ struct MoreScreen: View {
                     NavigationLink(value: MoreRoute.review) {
                         Label("くわしい振り返り", systemImage: "chart.bar.xaxis")
                     }
+                    // 履歴は「振り返り」の中に集める（操作・清掃・持ち物の確認）
                     NavigationLink { HistoryView() } label: { Label("操作履歴", systemImage: "clock.arrow.circlepath") }
+                    NavigationLink { CleaningHistoryView() } label: { Label("清掃の履歴", systemImage: "bubbles.and.sparkles") }
+                    NavigationLink { BelongingsHistoryView() } label: { Label("持ち物の確認の履歴", systemImage: "bag") }
                 } header: { Text("振り返り") }
 
                 Section("計画") {
@@ -45,7 +48,7 @@ struct MoreScreen: View {
 
                 Section("場所") {
                     NavigationLink { SchoolCommuteView() } label: {
-                        row("学校と通学", "graduationcap.fill", .indigo, schoolSummary)
+                        row("移動と通学", "tram.fill", .teal, schoolSummary)
                     }
                     NavigationLink { FavoritePlacesView() } label: {
                         row("お気に入りの場所", "star.fill", .yellow, FavoritePlaces.all.isEmpty ? "よく行く場所を登録" : "\(FavoritePlaces.all.count)か所")
@@ -73,9 +76,6 @@ struct MoreScreen: View {
                     NavigationLink(value: MoreRoute.specSettings) {
                         row("種類ごとの設定", "square.stack.3d.up.fill", .blue, "授業・バイト・試験など種類ごとの見た目と既定")
                     }
-                    NavigationLink(value: MoreRoute.live) {
-                        row("ロック画面の表示", "platter.filled.top.iphone", .indigo, "Live Activity・ダイナミックアイランドに出すもの")
-                    }
                     NavigationLink { StudioListView() } label: {
                         row("Create Studio", "sparkles", .purple, model.studioTypes.isEmpty ? "自分専用の種類を作る" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
                     }
@@ -99,16 +99,20 @@ struct MoreScreen: View {
                     }
                 }
 
-                Section("通知・アラーム・表示") {
+                Section("通知・音・表示") {
                     // 音声案内（イヤホンで次の予定・タスクを知らせる）：1行にまとめる
                     NavigationLink { AudioControlCenterView(audio: audio) } label: {
                         row("音声案内", "headphones", .green, audio.statusText)
                     }
-                    NavigationLink { DisplayPrefsView() } label: {
-                        row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ・朝のゆとり")
+                    NavigationLink { NotificationPolicyView() } label: {
+                        row("通知", "bell.badge.fill", .red, model.notificationsEnabled ? "予定の\(model.notifyMinutesBefore == 0 ? "開始時刻" : "\(model.notifyMinutesBefore)分前")に知らせる・音・時間帯" : "オフ")
                     }
-                    Toggle(isOn: Binding(get: { model.notificationsEnabled }, set: setNotify)) {
-                        row("通知", "bell.badge.fill", .red, model.notificationsEnabled ? "予定の\(model.notifyMinutesBefore == 0 ? "開始時刻" : "\(model.notifyMinutesBefore)分前")に知らせる" : "オフ")
+                    .accessibilityIdentifier("more.notify")
+                    NavigationLink(value: MoreRoute.live) {
+                        row("ロック画面の表示", "platter.filled.top.iphone", .indigo, "Live Activity・ダイナミックアイランドに出すもの")
+                    }
+                    NavigationLink { DisplayPrefsView() } label: {
+                        row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ")
                     }
                     Toggle(isOn: $showSeconds.animation(Motion.pop)) {
                         row("秒を表示", "clock.badge", .gray, "画面の上（時計の下）に小さく。iOS の時計そのものは変えられません")

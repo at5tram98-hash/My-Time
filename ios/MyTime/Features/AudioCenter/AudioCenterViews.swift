@@ -65,7 +65,6 @@ struct AudioControlCenterView: View {
 struct AudioCenterSettingsView: View {
     @Bindable var audio: AudioCenter
     @AppStorage(Prefs.audioLockScreen) private var lockScreen = true
-    @AppStorage(Prefs.notifyChime) private var notifyChime = true
 
     var body: some View {
         Form {
@@ -100,13 +99,10 @@ struct AudioCenterSettingsView: View {
                 Toggle(isOn: $lockScreen) {
                     Label("画面を閉じても案内する", systemImage: "lock.iphone")
                 }
-                Toggle(isOn: $notifyChime) {
-                    Label("通知をチャイムの音で", systemImage: "bell.badge.waveform")
-                }
             } header: {
                 Text("ロック中の音")
             } footer: {
-                Text("画面を閉じても、ロック中・ほかのアプリを使っている間も、確認済みのイヤホンで案内を続けます（次の案内がある間だけ）。アプリを終了しているときは、予定・朝・チェックポイントの通知がチャイムの音で鳴ります。")
+                Text("画面を閉じても、ロック中・ほかのアプリを使っている間も、確認済みのイヤホンで案内を続けます（次の案内がある間だけ）。通知の音は「その他 › 通知」で決めます。")
             }
         }
         .navigationTitle("Audio Center")

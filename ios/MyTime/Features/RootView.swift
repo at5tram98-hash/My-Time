@@ -162,6 +162,12 @@ final class Router {
     }
     /// 今の画面の上に重ねて開く（何も開いていなければ最初のシート）
     func open(_ s: SheetRoute) {
+        // 未割当はタスクの「未割当」の一覧1つにまとめる（別の画面を開かない）
+        if s == .inbox {
+            UserDefaults.standard.set("未割当", forKey: "tasks.filter")
+            stack = []; tasksPath = []; tab = .tasks
+            return
+        }
         guard stack.last != s else { return }
         // 同じものが下にあれば、そこまで戻る（詳細→編集→同じ詳細 のような重なりを作らない）
         if let i = stack.firstIndex(of: s) { stack = Array(stack.prefix(i + 1)); return }

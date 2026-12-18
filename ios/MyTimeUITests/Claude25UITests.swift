@@ -332,6 +332,44 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "予定を開く")).firstMatch.exists, "見出しの長押しメニュー")
     }
 
+    /// 同じ機能を1か所に：持ち物の管理・通知・移動と通学
+    func testOneHomePerFeature() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "belongings"]
+        app.launch(); sleep(4)
+        let center = app.descendants(matching: .any)["belongings.center"]
+        XCTAssertTrue(center.waitForExistence(timeout: 5))
+        let manage = app.descendants(matching: .any)["belongings.manage"]
+        for _ in 0..<6 where !manage.isHittable { center.swipeUp(); sleep(1) }
+        shot("one-center")
+        manage.tap(); sleep(2)
+        XCTAssertTrue(app.navigationBars["持ち物の管理"].waitForExistence(timeout: 3))
+        shot("one-manage")
+        app.staticTexts["毎日"].firstMatch.tap(); sleep(2)
+        XCTAssertTrue(app.switches["出発の確認に毎回入れる"].waitForExistence(timeout: 3), "毎日の持ち物も同じ画面")
+        shot("one-everyday")
+
+        app.terminate()
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+        app.launch(); sleep(4)
+        let notify = app.buttons["more.notify"]
+        for _ in 0..<8 where !notify.isHittable { app.swipeUp(); sleep(1) }
+        notify.tap(); sleep(2)
+        XCTAssertTrue(app.navigationBars["通知"].waitForExistence(timeout: 3))
+        shot("one-notify")
+        let chime = app.switches["チャイムの音で鳴らす"]
+        for _ in 0..<8 where !chime.exists { app.swipeUp(); sleep(1) }
+        XCTAssertTrue(chime.exists, "通知の音も通知の画面に")
+        shot("one-notify-2")
+        app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(2)
+        let travel = app.staticTexts["移動と通学"].firstMatch
+        for _ in 0..<8 where !travel.isHittable { app.swipeDown(); sleep(1) }
+        travel.tap(); sleep(2)
+        let usual = app.staticTexts["いつもの移動時間"]
+        for _ in 0..<8 where !usual.exists { app.swipeUp(); sleep(1) }
+        XCTAssertTrue(usual.exists, "移動時間は移動と通学に")
+        shot("one-travel")
+    }
+
     /// タスク：マイワーク（朝・夜・清掃・持ち物のタイル）。長押しで始める・設定のメニュー
     func testMyWorkTiles() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
@@ -396,11 +434,11 @@ final class Claude25UITests: XCTestCase {
         }
     }
 
-    /// その他 › 学校と通学
+    /// その他 › 移動と通学
     func testSchoolCommute() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
         app.launch(); sleep(4)
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "学校と通学")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "移動と通学")).firstMatch
         for _ in 0..<4 where !row.isHittable { app.swipeUp(); usleep(500_000) }
         shot("school-more")
         XCTAssertTrue(row.exists)

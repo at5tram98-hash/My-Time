@@ -71,19 +71,10 @@ struct SettingsView: View {
                     Text("Web 版の「設定 › 端末間の移行」と同じ形式です。読み込みは追加だけで、この端末のデータを消したり上書きしたりしません。同じファイルを2回読み込んでも重複しません。")
                 }
                 Section {
-                    Toggle("通知", isOn: Binding(get: { model.notificationsEnabled }, set: setNotify))
-                    if model.notificationsEnabled {
-                        GlassSlider(value: Binding(get: { model.notifyMinutesBefore }, set: { model.setNotifications(minutes: $0) }),
-                                    steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻だけ" : "\($0)分前と開始時刻" },
-                                    tint: .pink, symbol: "bell.fill", title: "予定の通知")
-                    }
+                    // 通知の設定は「通知」の画面1つにまとめる
                     NavigationLink { NotificationPolicyView() } label: {
-                        Label("通知の種類と時間帯", systemImage: "bell.badge")
+                        Label("通知", systemImage: "bell.badge")
                     }
-                } header: {
-                    Text("通知")
-                } footer: {
-                    Text("通知は、このiPhoneに7日先まで予約します。アラームとチェックポイントは、それぞれの画面で設定できます。")
                 }
                 Section {
                     Stepper("活動の始まり \(model.settings.suggestFromHour)時", value: Binding(get: { model.settings.suggestFromHour }, set: { v in model.updateSettings { $0.suggestFromHour = v } }), in: 0...12)
@@ -94,7 +85,6 @@ struct SettingsView: View {
                     Text("空き時間を探す・余白を数えるときの時間帯です（Web 版と共通の設定）。")
                 }
                 Section {
-                    NavigationLink { HistoryView() } label: { Label("操作履歴", systemImage: "clock.arrow.circlepath") }
                     NavigationLink { CalendarExportView() } label: {
                         Label("カレンダー（.ics）に書き出す", systemImage: "calendar.badge.plus")
                     }
@@ -230,7 +220,9 @@ struct ImportConfirmView: View {
     }
 }
 
-private struct NotificationPolicyView: View {
+/// 通知：オンオフ・予定の通知・種類・時間帯・音を1か所に
+struct NotificationPolicyView: View {
+    @AppStorage(Prefs.notifyChime) private var notifyChime = true
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -241,8 +233,32 @@ private struct NotificationPolicyView: View {
     @State private var loaded = false
     @State private var saving = false
 
+    private func setNotify(_ on: Bool) {
+        guard on else { model.setNotifications(enabled: false); return }
+        Task { @MainActor in
+            if await NotificationScheduler.requestAuthorization() { model.setNotifications(enabled: true) }
+            else { model.errorMessage = "通知が許可されていません。iPhone の「設定 › 通知 › My Time」で許可してください。" }
+        }
+    }
+
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn: Binding(get: { model.notificationsEnabled }, set: setNotify)) {
+                    Label("通知", systemImage: "bell.badge.fill")
+                }
+                .accessibilityIdentifier("notify.enabled")
+                if model.notificationsEnabled {
+                    GlassSlider(value: Binding(get: { model.notifyMinutesBefore }, set: { model.setNotifications(minutes: $0) }),
+                                steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻だけ" : "\($0)分前と開始時刻" },
+                                tint: .pink, symbol: "bell.fill", title: "予定の通知")
+                }
+                NavigationLink { SpecSettingsListView() } label: {
+                    Label("新しく作るときの既定（種類ごと）", systemImage: "square.stack.3d.up")
+                }
+            } footer: {
+                Text("予定・タスクごとに決めた通知がいちばん優先です。決めていないときに、ここの時間を使います。新しく作るときの既定は種類ごとに決められます。")
+            }
             Section("通知の予約状況") {
                 LabeledContent("このiPhoneの許可", value: permissionLabel)
                 if authorization == .denied {
@@ -308,8 +324,16 @@ private struct NotificationPolicyView: View {
             } footer: {
                 Text("ここでの変更は通常通知に適用されます。個別に設定したアラームとチェックポイントは、それぞれの設定に従います。")
             }
+            Section {
+                Toggle(isOn: $notifyChime) { Label("チャイムの音で鳴らす", systemImage: "bell.badge.waveform") }
+                NavigationLink { LiveActivitySettingsView() } label: {
+                    Label("ロック画面・ダイナミックアイランド", systemImage: "platter.filled.top.iphone")
+                }
+            } header: { Text("音とロック画面") } footer: {
+                Text("アプリを閉じていても、予定・朝・チェックポイント・持ち物の通知がチャイムの音で鳴ります。")
+            }
         }
-        .navigationTitle("通知の種類と時間帯")
+        .navigationTitle("通知")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

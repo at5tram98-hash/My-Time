@@ -6,6 +6,7 @@ import MyTimeCore
 /// 明日の計画を、今日の画面と同じ時刻軸で下書きし、「承認」で本当の予定・タスクにする
 struct DayPlanView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @State private var day: EpochMs = 0
     @State private var editing: PlanItem?
     @State private var approvedFeedback = 0
@@ -67,6 +68,8 @@ struct DayPlanView: View {
                         Button("前の日の計画から写す", systemImage: "doc.on.doc") { copy(from: model.time.addDays(day, -1), into: plan) }
                         Button("未割当を空き時間に入れる", systemImage: "wand.and.stars") { autofill(plan) }
                         Button("空き時間を選んで追加", systemImage: "calendar.badge.plus") { pickingFreeSlot = true }
+                        Divider()
+                        Button("計画の支援（重なり・提案）", systemImage: "sparkles") { router.open(.planAssist) }
                         Divider()
                         Button("計画をすべて消す", systemImage: "trash", role: .destructive) { update(plan) { $0.items = [] } }
                             .disabled(plan.items.isEmpty)
