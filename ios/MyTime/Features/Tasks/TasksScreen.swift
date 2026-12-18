@@ -64,6 +64,8 @@ struct TasksScreen: View {
                     }
                 }
                 Section {
+                    // 空のとき：絞り込みのすぐ下に1行でまとめる（下の検索欄とタブバーの裏に隠れないように）
+                    if list.isEmpty { emptyRow }
                 } header: {
                     filterBar
                         .textCase(nil)
@@ -72,17 +74,7 @@ struct TasksScreen: View {
                 }
 
                 if list.isEmpty {
-                    ContentUnavailableView {
-                        Label(query.isEmpty ? emptyTitle : "見つかりません", systemImage: query.isEmpty ? filter.symbol : "magnifyingglass")
-                    } description: {
-                        if query.isEmpty { Text(emptyHint) } else { Text("「\(query)」を含むタスクはありません") }
-                    } actions: {
-                        if !query.isEmpty { Button("検索をやめる") { query = "" } }
-                        else if filter == .open || filter == .today || filter == .inbox {
-                            Button("タスクを追加") { router.open(.editor(EditorSeed(kind: .task))) }.buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .listRowBackground(Color.clear)
+                    // 空のときの説明は、絞り込みのすぐ下（上の Section の中）に出す
                 } else if filter == .open && query.isEmpty && grouping != "none" {
                     ForEach(grouping == "category" ? categoryGroups(list) : groups(list), id: \.0) { title, items, tint in
                         Section {
@@ -130,6 +122,8 @@ struct TasksScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // 下の検索欄とタブバーの分だけ、最後の行の下を空ける（最後の行・空のときの説明が裏に隠れないように）
+            .contentMargins(.bottom, 90, for: .scrollContent)
             .dockTabBarOnScroll()
             // 下に浮かぶガラスの検索欄（右の＋で新しいタスク。書いた言葉をそのまま名前にして入力画面へ）
             .safeAreaInset(edge: .bottom) {
@@ -674,6 +668,29 @@ struct TasksScreen: View {
         }
         return [("期限切れ", late, Color.red), ("今日", today, Color.accentColor), ("明日", tomorrow, Color.secondary), ("今後", later, Color.secondary), ("時間未定", none, Color.secondary)]
             .filter { !$0.1.isEmpty }
+    }
+
+    /// 空のときの1行（記号・見出し・ひとこと。追加は下の＋）
+    private var emptyRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: query.isEmpty ? filter.symbol : "magnifyingglass")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color(.tertiarySystemFill)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(query.isEmpty ? emptyTitle : "見つかりません").font(.subheadline.weight(.semibold))
+                Group {
+                    if query.isEmpty { Text(emptyHint) } else { Text("「\(query)」を含むタスクはありません") }
+                }
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !query.isEmpty {
+                    Button("検索をやめる") { query = "" }.font(.footnote.weight(.semibold)).buttonStyle(.borderless).padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
     }
 
     private var emptyTitle: String {

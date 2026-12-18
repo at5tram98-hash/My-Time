@@ -137,10 +137,11 @@ final class Claude25UITests: XCTestCase {
         app.launch(); sleep(4)
         shot("tasks-list")
         app.buttons["その他"].firstMatch.tap(); sleep(2)
-        let s = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "設定")).firstMatch
+        // 通知は「その他 › 通知」の1か所（f59f706 から）
+        let s = app.buttons["more.notify"]
         for _ in 0..<4 where !s.isHittable { app.swipeUp(); usleep(400_000) }
         shot("more"); s.tap(); sleep(2)
-        let t = app.staticTexts["5分前と開始時刻"]
+        let t = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "5分前")).firstMatch
         for _ in 0..<5 where !t.exists { app.swipeUp(); usleep(500_000) }
         shot("notify")
         XCTAssertTrue(t.exists)
@@ -235,7 +236,7 @@ final class Claude25UITests: XCTestCase {
     func testMonthPinch() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-calendarMode", "month"]
         app.launch(); sleep(5)
-        let today = app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", "、今日")).firstMatch
+        let today = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "、今日")).firstMatch
         XCTAssertTrue(today.waitForExistence(timeout: 5))
         let h0 = today.frame.height
         let scroll = app.scrollViews.firstMatch

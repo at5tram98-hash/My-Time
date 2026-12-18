@@ -933,6 +933,8 @@ struct TimelineBlock: View {
     @State private var snapped = 0
     /// 長押しが始まった時刻（長押しのあとに離したときは、タップとして詳細を開かない）
     @State private var lastPress = Date.distantPast
+    /// 札の幅（重なって細くなったときは、名前を「…」だけにせず記号と時刻だけにする）
+    @State private var cardWidth: CGFloat = 0
 
     private var stepMinutes: Int { Int((drag.dy / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded()) * Int(DayTimeline.snap) }
 
@@ -1034,6 +1036,8 @@ struct TimelineBlock: View {
         let metaRows = block.struck || block.placed.columns > 1 ? 0 : max(0, Int((h - 36) / 15))
         // 短い札（30分未満などで高さが足りない）は、名前と時刻を1行にまとめて、文字を小さく詰める
         let compact = h < 32 && !drag.active
+        // 横に並んで細い札（約50pt未満）：名前は入らないので、記号と開始の時刻だけを縦に
+        let narrow = cardWidth > 0 && cardWidth < 50 && !drag.active
         let content = HStack(alignment: compact ? .center : .top, spacing: 0) {
             if !filled && block.kind != .check {
                 Rectangle().fill(block.tomorrow || block.struck ? Color.gray.opacity(0.5) : block.late ? Color.red : block.color).frame(width: 4)
@@ -1042,10 +1046,12 @@ struct TimelineBlock: View {
                 HStack(spacing: 4) {
                     Image(systemName: statusSymbol).imageScale(.small)
                         .foregroundStyle(block.tomorrow ? Color.secondary : filled ? filledInk : block.running ? Color.green : block.late ? Color.red : block.color)
-                    Text(block.title).lineLimit(h > 60 ? 2 : 1)
-                        .strikethrough((block.faded && block.kind != .event && !block.actual) || block.struck)
-                        .layoutPriority(1)
-                    if compact {
+                    if !narrow {
+                        Text(block.title).lineLimit(h > 60 ? 2 : 1)
+                            .strikethrough((block.faded && block.kind != .event && !block.actual) || block.struck)
+                            .layoutPriority(1)
+                    }
+                    if compact && !narrow {
                         Text(model.hm(block.start)).font(.caption2).monospacedDigit().foregroundStyle(sub).lineLimit(1)
                     }
                     // 小テストの回：補足が入らない短い札でも分かるよう、題名の横に橙の印
@@ -1058,7 +1064,10 @@ struct TimelineBlock: View {
                     if block.pending { PendingBadge(compact: h < 40) }
                 }
                 .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
-                if !compact {
+                if narrow && !compact {
+                    Text(model.hm(block.start)).font(.system(size: 9, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(block.late ? Color.red : sub).lineLimit(1).minimumScaleFactor(0.7)
+                } else if !compact {
                     Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : "") + runningLeft)
                         .font(.caption2).monospacedDigit().lineLimit(beta && h < 50 ? 1 : nil).minimumScaleFactor(beta ? 0.82 : 1).foregroundStyle(block.late ? Color.red : sub)
                 }
@@ -1081,9 +1090,10 @@ struct TimelineBlock: View {
                     Label("重なり", systemImage: "exclamationmark.triangle.fill").font(.caption2.weight(.bold)).foregroundStyle(filled ? .white : .red)
                 }
             }
-            .padding(.horizontal, 6).padding(.vertical, compact ? 0 : 3)
+            .padding(.horizontal, narrow ? 3 : 6).padding(.vertical, compact ? 0 : 3)
             Spacer(minLength: 0)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardWidth = $0 }
         // 札は時間の長さいっぱいに広げる（中身の高さに縮まないように）
         let decorated = content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(fg)
