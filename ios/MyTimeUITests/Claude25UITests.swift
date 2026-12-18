@@ -231,6 +231,24 @@ final class Claude25UITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "夜の準備")).firstMatch.exists)
     }
 
+    /// 月の表示のピンチ：広げると今日の週が高くなり、指の下（画面の中）に残る。縮めると低くなる
+    func testMonthPinch() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-calendarMode", "month"]
+        app.launch(); sleep(5)
+        let today = app.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", "、今日")).firstMatch
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        let h0 = today.frame.height
+        let scroll = app.scrollViews.firstMatch
+        scroll.pinch(withScale: 2.2, velocity: 1.5); sleep(2)
+        shot("month-pinch-out")
+        let h1 = today.frame.height
+        XCTAssertGreaterThan(h1, h0 + 20, "広げると行が高くなる")
+        XCTAssertTrue(app.windows.firstMatch.frame.intersects(today.frame), "今日の週は画面に残る")
+        scroll.pinch(withScale: 0.3, velocity: -1.5); sleep(2)
+        shot("month-pinch-in")
+        XCTAssertLessThan(today.frame.height, h1 - 20, "縮めると行が低くなる")
+    }
+
     /// 新しいタスク：時刻ありでは「見積時間」が無く、時刻を外すと「かかる時間」
     func testNoEstimate() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newTask"]

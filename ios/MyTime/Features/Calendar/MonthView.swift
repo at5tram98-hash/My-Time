@@ -22,6 +22,10 @@ struct MonthView: View {
     @AppStorage("calendar.monthRowHeight2") private var rowHeight: Double = 128
     @AppStorage(Prefs.monthShowRoutine) private var showRoutine = false
     @State private var pinchBase: Double?
+    /// ピンチ中の行の高さ（指を離すまで保存しない。保存すると毎フレーム画面全体が描き直されて重くなる）
+    @State private var liveRow: Double?
+    /// 月ごとの札の並び・週の位置（描き直しのたびに計算し直さない）
+    @State private var cache = MonthCache()
     @State private var level = 0
     @State private var openTick = 0
     static let minRow: Double = 48, maxRow: Double = 280
@@ -38,6 +42,9 @@ struct MonthView: View {
         return cal.date(byAdding: .month, value: offset, to: base)!
     }
 
+    /// いまの行の高さ（ピンチ中は指に合わせた値）
+    private var row: Double { liveRow ?? rowHeight }
+
     var body: some View {
         VStack(spacing: 0) {
             weekdayHeader
@@ -46,6 +53,8 @@ struct MonthView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(range, id: \.self) { m in
                             monthBlock(m).id(m)
+                                // 行の高さを変えている間に、出入りする月が薄く重なって見えないように
+                                .transition(.identity)
                                 .background {
                                     GeometryReader { g in
                                         Color.clear.preference(key: MonthTopKey.self, value: [m: g.frame(in: .named("monthScroll")).minY])
@@ -55,7 +64,16 @@ struct MonthView: View {
                     }
                     .padding(.bottom, 120)
                 }
+                // ピンチの間はスクロールしない（2本の指の中心が動いて、週が指の下から逃げないように）
+                .scrollDisabled(pinchBase != nil)
                 .coordinateSpace(name: "monthScroll")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cache.viewHeight = $0 }
+                // ピンチ：指の動きに合わせて行が縦に伸び縮みする（指の下の週は指の下のまま。離すと段階にそろえる）
+                .simultaneousGesture(
+                    MagnifyGesture(minimumScaleDelta: 0.01)
+                        .onChanged { v in pinchChanged(v, proxy: proxy) }
+                        .onEnded { _ in pinchEnded(proxy: proxy) }
+                )
                 .dockTabBarOnScroll()
                 .scrollIndicators(.hidden)
                 .guardsTaps()
@@ -82,24 +100,6 @@ struct MonthView: View {
                     proxy.scrollTo(off, anchor: .top)
                 }
             }
-            // ピンチ：指の動きに合わせて行が縦に伸び縮みする（離すと段階にそろえる）
-            .simultaneousGesture(
-                MagnifyGesture()
-                    .onChanged { v in
-                        let base = pinchBase ?? rowHeight
-                        pinchBase = base
-                        rowHeight = min(Self.maxRow, max(Self.minRow, base * v.magnification))
-                        let l = detailLevel(rowHeight)
-                        if l != level { level = l }
-                    }
-                    .onEnded { _ in
-                        pinchBase = nil
-                        let stops: [Double] = [56, 96, 128, 200, 280]
-                        let target = stops.min { abs($0 - rowHeight) < abs($1 - rowHeight) } ?? 128
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85)) { rowHeight = target }
-                        level = detailLevel(target)
-                    }
-            )
         }
         .sensoryFeedback(.selection, trigger: level)
         .sensoryFeedback(.impact(weight: .medium), trigger: openTick)
@@ -110,6 +110,57 @@ struct MonthView: View {
     }
 
     struct CopySource: Identifiable { var day: EpochMs; var id: EpochMs { day } }
+
+    // MARK: ピンチ
+
+    private func pinchChanged(_ v: MagnifyGesture.Value, proxy: ScrollViewProxy) {
+        if pinchBase == nil {
+            // 始めた所の週と、その週の中の指の位置（割合）を覚える
+            pinchBase = row
+            let y = v.startLocation.y
+            let hit = cache.weekTops.first { y >= $0.value && y < $0.value + row }
+            cache.pinchWeek = hit?.key
+            cache.pinchY = y
+            cache.pinchFraction = hit.map { (y - $0.value) / row } ?? 0.5
+        }
+        let base = pinchBase ?? row
+        let next = min(Self.maxRow, max(Self.minRow, base * v.magnification))
+        guard abs(next - row) >= 0.5 else { return }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) {
+            liveRow = next
+            keepPinchedWeek(proxy: proxy, row: next)
+        }
+        let l = detailLevel(next)
+        if l != level { level = l }
+    }
+
+    private func pinchEnded(proxy: ScrollViewProxy) {
+        guard pinchBase != nil else { return }
+        pinchBase = nil
+        let stops: [Double] = [56, 96, 128, 200, 280]
+        let current = row
+        let target = stops.min { abs($0 - current) < abs($1 - current) } ?? 128
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+            liveRow = target
+            keepPinchedWeek(proxy: proxy, row: target)
+        }
+        level = detailLevel(target)
+        // 保存は最後に1回だけ
+        rowHeight = target
+        liveRow = nil
+        cache.pinchWeek = nil
+    }
+
+    /// 指の下の週が、指の下にとどまるようにスクロールする
+    private func keepPinchedWeek(proxy: ScrollViewProxy, row: Double) {
+        guard let w = cache.pinchWeek, cache.viewHeight > row + 1 else { return }
+        // 週の上端をここに置きたい
+        let top = cache.pinchY - cache.pinchFraction * row
+        // scrollTo の anchor は「週の a の位置」と「画面の a の位置」をそろえる：top + a*row = a*H
+        let a = top / (cache.viewHeight - row)
+        proxy.scrollTo(w, anchor: UnitPoint(x: 0.5, y: a))
+    }
 
     private func monthOffset(_ day: EpochMs) -> Int {
         max(range.lowerBound, min(range.upperBound, cal.dateComponents([.month], from: monthStart(0), to: model.time.date(day)).month ?? 0))
@@ -136,9 +187,12 @@ struct MonthView: View {
         // 遅延表示なので、まず月へ。描かれてから週へ寄せる
         if animated { withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(m, anchor: .top) } } else { proxy.scrollTo(m, anchor: .top) }
         // 今日の週を画面の上から3割ほどの所へ（前の週も少し見えて、先の週が多く見える、ちょうどいい位置）
+        // 行が高いと、最初の1回では週がまだ描かれていないことがある：少し待ってもう1回
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(animated ? 350 : 60))
             withAnimation(reduceMotion || !animated ? nil : .snappy) { proxy.scrollTo("w\(m)-\(w)", anchor: UnitPoint(x: 0.5, y: 0.3)) }
+            try? await Task.sleep(for: .milliseconds(180))
+            proxy.scrollTo("w\(m)-\(w)", anchor: UnitPoint(x: 0.5, y: 0.3))
         }
     }
 
@@ -152,6 +206,49 @@ struct MonthView: View {
         let weeks = Int(ceil(Double(lead + days) / 7))
         let isCurrent = offset == 0
         let last = model.time.addDays(first, days)
+        let byDay = items(offset, first: first, last: last)
+        return VStack(alignment: .leading, spacing: 0) {
+            // 月の名前（今の月は赤）。いちばん上の月は上の大きな見出しと重なるので出さない
+            if offset != shownOffset || offset == range.lowerBound {
+                Text(cal.component(.month, from: start) == 1 ? start.formatted(.dateTime.year().month(.wide)) : start.formatted(.dateTime.month(.wide)))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(isCurrent ? Color.red : Color.primary)
+                    .padding(.leading, 16)
+                    .padding(.top, 18).padding(.bottom, 6)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Color.clear.frame(height: 6)
+            }
+            ForEach(0..<weeks, id: \.self) { w in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { i in
+                        let idx = w * 7 + i - lead
+                        if idx >= 0 && idx < days {
+                            let d = model.time.addDays(first, idx)
+                            dayCell(d, items: byDay[d] ?? [])
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                .frame(height: row)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("monthScroll")).minY } action: { cache.weekTops["w\(offset)-\(w)"] = $0 }
+                // 見えなくなった週は外す（古い位置で、ピンチした週を取り違えないように）
+                .onDisappear { cache.weekTops["w\(offset)-\(w)"] = nil }
+                // 純正と同じく、週の上に細い線だけ（升目の線は引かない）
+                .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5) }
+                .id("w\(offset)-\(w)")
+            }
+        }
+    }
+
+
+    /// その月の日ごとの札（予定とタスク）。データが変わらない間は覚えておいて使い回す（ピンチ・スクロールを軽く）
+    private func items(_ offset: Int, first: EpochMs, last: EpochMs) -> [EpochMs: [CellItem]] {
+        // 読み直すたびに増える番号・表示の設定・いまの分（実行中のタスクの長さが変わる）が同じなら、前の結果を使う
+        let key = "\(model.departureRevision)|\(showRoutine)|\(Prefs.hideOthers)|\(Prefs.minimizeOthers)|\(model.now / MINUTE)"
+        if cache.key != key { cache.key = key; cache.months = [:] }
+        if let hit = cache.months[offset] { return hit }
         let events = model.visibleEvents(from: first, to: last, includeStruck: true)
         var byDay: [EpochMs: [CellItem]] = [:]
         for o in events {
@@ -176,36 +273,9 @@ struct MonthView: View {
             guard let a = at, a >= first, a < last else { continue }
             byDay[model.time.startOfDay(a), default: []].append(.task(t, a))
         }
-        return VStack(alignment: .leading, spacing: 0) {
-            // 月の名前（今の月は赤）。いちばん上の月は上の大きな見出しと重なるので出さない
-            if offset != shownOffset || offset == range.lowerBound {
-                Text(cal.component(.month, from: start) == 1 ? start.formatted(.dateTime.year().month(.wide)) : start.formatted(.dateTime.month(.wide)))
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(isCurrent ? Color.red : Color.primary)
-                    .padding(.leading, 16)
-                    .padding(.top, 18).padding(.bottom, 6)
-                    .accessibilityAddTraits(.isHeader)
-            } else {
-                Color.clear.frame(height: 6)
-            }
-            ForEach(0..<weeks, id: \.self) { w in
-                HStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { i in
-                        let idx = w * 7 + i - lead
-                        if idx >= 0 && idx < days {
-                            let d = model.time.addDays(first, idx)
-                            dayCell(d, items: (byDay[d] ?? []).sorted(by: CellItem.order))
-                        } else {
-                            Color.clear.frame(maxWidth: .infinity)
-                        }
-                    }
-                }
-                .frame(height: rowHeight)
-                // 純正と同じく、週の上に細い線だけ（升目の線は引かない）
-                .overlay(alignment: .top) { Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5) }
-                .id("w\(offset)-\(w)")
-            }
-        }
+        for k in byDay.keys { byDay[k]?.sort(by: CellItem.order) }
+        cache.months[offset] = byDay
+        return byDay
     }
 
     /// 日の中に並べるもの（予定とタスク）
@@ -238,10 +308,10 @@ struct MonthView: View {
         let today = model.time.isSameDay(d, model.now)
         let wd = model.time.weekday(d)
         let n = cal.component(.day, from: model.time.date(d))
-        let lv = detailLevel(rowHeight)
+        let lv = detailLevel(row)
         let past = d < model.time.startOfDay(model.now)
         // 札の高さ：時刻つきの予定は2〜3行、終日・タスク・ほかの人の予定は1行
-        let room = CGFloat(rowHeight) - 38
+        let room = CGFloat(row) - 38
         var used: CGFloat = 0
         var shown: [CellItem] = []
         for it in items {
@@ -455,6 +525,19 @@ struct MonthView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("タスク、\(t.title)\(t.isDone ? "、済み" : "")")
     }
+}
+
+/// 月の表示の覚え書き（変えても画面を描き直さない入れ物）
+final class MonthCache {
+    var key = ""
+    var months: [Int: [EpochMs: [MonthView.CellItem]]] = [:]
+    /// 週の上端の位置（スクロールの中の座標）
+    var weekTops: [String: CGFloat] = [:]
+    var viewHeight: CGFloat = 0
+    /// ピンチを始めた週・指の位置・週の中の指の割合
+    var pinchWeek: String?
+    var pinchY: CGFloat = 0
+    var pinchFraction: CGFloat = 0.5
 }
 
 /// 月ごとの見出しの位置（一番上に見えている月を求める）
