@@ -125,9 +125,11 @@ struct MoreScreen: View {
                 }
 
                 Section {
-                    // 1行にまとめる（バージョンと、保存している件数）
-                    LabeledContent("My Time \(version)", value: "予定 \(model.events.count)・タスク \(model.tasks.count)")
-                        .font(.subheadline)
+                    // バージョン・データの扱い・使う許可（App Store の審査でも見られる所）
+                    NavigationLink { AboutView() } label: {
+                        row("このアプリについて", "info.circle.fill", .gray, "My Time \(version)・データの扱い・許可")
+                    }
+                    .accessibilityIdentifier("more.about")
                 } footer: {
                     Text("データはこの iPhone の中に保存されます。")
                 }

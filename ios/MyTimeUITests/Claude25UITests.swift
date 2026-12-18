@@ -249,6 +249,24 @@ final class Claude25UITests: XCTestCase {
         XCTAssertLessThan(today.frame.height, h1 - 20, "縮めると行が低くなる")
     }
 
+    /// 公開の準備：「このアプリについて」にデータの扱いと許可。アカウントに準備中のログインが無い
+    func testAboutAndAccount() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+        app.launch(); sleep(4)
+        let about = app.buttons["more.about"]
+        for _ in 0..<8 where !about.isHittable { app.swipeUp(); sleep(1) }
+        about.tap(); sleep(2)
+        shot("about-top")
+        XCTAssertTrue(app.staticTexts["データの扱い"].exists || app.staticTexts["データはこの iPhone の中に"].exists)
+        app.swipeUp(); sleep(1)
+        shot("about-bottom")
+        app.navigationBars.buttons.firstMatch.tap(); sleep(1)
+        for _ in 0..<10 { app.swipeDown() }
+        app.buttons["アカウント"].firstMatch.tap(); sleep(2)
+        shot("account")
+        XCTAssertFalse(app.buttons["Google でログイン"].exists, "準備中のログインは出さない")
+    }
+
     /// 新しいタスク：時刻ありでは「見積時間」が無く、時刻を外すと「かかる時間」
     func testNoEstimate() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newTask"]
