@@ -101,4 +101,27 @@ final class TaskExperienceTests: XCTestCase {
         XCTAssertEqual(first.kind, .start)
         XCTAssertNil(a.actualStart)
     }
+
+    /// 自動開始：開始の時刻を過ぎたら開始の時刻で始まる。印のないもの・終わりを過ぎたものは始めない。「開始がまだ」は知らせない
+    func testAutoStartTasks() throws {
+        var now = base
+        let repo = Repository(store: InMemoryStore(), clock: { now })
+        var a = MTTask.make(title: "自動", now: base, id: "a")
+        a.plannedStart = base + 10 * MINUTE; a.plannedEnd = base + 40 * MINUTE; a.extra = .object(["autoStart": .bool(true)])
+        var b = MTTask.make(title: "手動", now: base, id: "b")
+        b.plannedStart = base + 10 * MINUTE; b.plannedEnd = base + 40 * MINUTE
+        var c = MTTask.make(title: "過ぎた", now: base, id: "c")
+        c.plannedStart = base - 2 * HOUR; c.plannedEnd = base - HOUR; c.extra = .object(["autoStart": .bool(true)])
+        for t in [a, b, c] { try repo.saveTask(t, isNew: true) }
+        XCTAssertEqual(try repo.autoStartTasks(now: now), [])
+        now = base + 15 * MINUTE
+        XCTAssertEqual(try repo.autoStartTasks(now: now), ["a"])
+        XCTAssertEqual(repo.task("a")?.status, .running)
+        XCTAssertEqual(repo.task("a")?.actualStart, base + 10 * MINUTE)
+        XCTAssertEqual(repo.task("b")?.status, .notStarted)
+        XCTAssertEqual(repo.task("c")?.status, .notStarted)
+        XCTAssertEqual(try repo.autoStartTasks(now: now), [])
+        let kinds = taskStartReminders([a], now: base, leadMinutes: 5).map(\.kind)
+        XCTAssertEqual(kinds, [.upcoming, .atStart])
+    }
 }

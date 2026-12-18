@@ -53,6 +53,11 @@ public struct TaskStartReminder: Equatable, Sendable, Identifiable {
 
 /// At most one advance/start notice and one missing-start notice per planned occurrence.
 /// Stable IDs and absolute dates prevent foreground refreshes from creating a repeating nag.
+extension MTTask {
+    /// 時刻になったら自動で開始するタスク（extra.autoStart）
+    public var isAutoStart: Bool { extra?["autoStart"]?.boolValue == true }
+}
+
 public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int) -> [TaskStartReminder] {
     tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled && $0.extra?["alarm"]?.boolValue != true }
         .flatMap { task -> [TaskStartReminder] in
@@ -62,7 +67,8 @@ public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int
             return [
                 lead > 0 ? TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE, kind: .upcoming) : nil,
                 TaskStartReminder(taskID: task.id, scheduledStart: start, at: start, kind: .atStart),
-                TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart)
+                // 自動で開始するタスクは「開始がまだ」を知らせない
+                task.isAutoStart ? nil : TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart)
             ].compactMap { $0 }.filter { $0.at > now }
         }
         .sorted { ($0.at, $0.id) < ($1.at, $1.id) }

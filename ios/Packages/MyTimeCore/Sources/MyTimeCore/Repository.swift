@@ -217,6 +217,25 @@ public final class Repository {
         }
     }
 
+    /// 自動で開始する（extra.autoStart）タスクを、開始の時刻になっていれば開始する。
+    /// 開始の記録は「開始の時刻」にする（アプリを開くのが遅れても、実際の時間を予定どおりに数える）。
+    /// 終わりの時刻を過ぎたもの・朝と清掃（専用の画面で始める）は開始しない。開始した ID を返す
+    @discardableResult
+    public func autoStartTasks(now: EpochMs) throws -> [String] {
+        var started: [String] = []
+        try store.transaction {
+            for t in tasks() where t.isAutoStart && t.kind == .do && t.status == .notStarted && !t.isArchived && !t.isCancelled {
+                guard t.specType != .morning && t.specType != .cleaning,
+                      let s = t.plannedStart, s <= now, (t.plannedEnd ?? s + HOUR) > now else { continue }
+                var tr = try applyTaskAction(t, .start, at: s)
+                tr.action = "autoStart"
+                write(tr)
+                started.append(t.id)
+            }
+        }
+        return started
+    }
+
     private func apply(_ tr: TaskTransition) throws {
         try store.transaction { write(tr) }
     }
