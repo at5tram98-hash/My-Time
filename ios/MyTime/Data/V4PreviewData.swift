@@ -72,6 +72,17 @@ enum V4PreviewData {
         }
     }
 
+    /// ふつうの予定だけ（授業・バイトなし）：10分後から1時間の「友だちとランチ」
+    @MainActor
+    static func installLiveEvent(in model: AppModel) throws {
+        let now = (model.now / MINUTE) * MINUTE
+        var event = MTEvent.make(title: "友だちとランチ", calendarId: MTCalendar.selfId,
+                                 start: now + 10 * MINUTE, end: now + 70 * MINUTE, now: now, id: "preview-live-event")
+        event.extra = .object(["place": .object(["name": .string("四条河原町")])])
+        try model.repo.saveEvent(event, isNew: true)
+        model.reload()
+    }
+
     @MainActor
     static func installBeta(in model: AppModel) throws {
         let tomorrow = model.time.addDays(model.time.startOfDay(model.now), 1)

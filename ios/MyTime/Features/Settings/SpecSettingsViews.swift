@@ -238,7 +238,7 @@ struct LiveActivitySettingsView: View {
                         p.disabled = Set(kinds).subtracting([.morning, .cleaning, .study, .task])
                     }
                     Button("時刻のある予定") {
-                        p.disabled = Set(kinds).subtracting([.shift, .classNext, .transit, .checkpoint])
+                        p.disabled = Set(kinds).subtracting([.shift, .classNext, .transit, .checkpoint, .event])
                     }
                     Button("すべて非表示") { p.disabled = Set(kinds) }
                 }
@@ -259,12 +259,13 @@ struct LiveActivitySettingsView: View {
             Section {
                 Picker("同時に出す数", selection: $p.maxConcurrent) { Text("1つ").tag(1); Text("2つ").tag(2) }
                 GlassSlider(value: $p.classLeadMinutes, steps: timingChoices([0, 10, 15, 20, 30, 45, 60, 90, 120], including: initialTimings.classLeadMinutes), label: leadLabel, tint: .indigo, symbol: "graduationcap.fill", title: "授業：開始の")
+                GlassSlider(value: $p.eventLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: initialTimings.eventLeadMinutes), label: leadLabel, tint: .blue, symbol: "calendar", title: "予定：開始の")
                 GlassSlider(value: $p.transitLeadMinutes, steps: timingChoices([0, 5, 10, 15, 20, 30, 45, 60], including: initialTimings.transitLeadMinutes), label: leadLabel, tint: .gray, symbol: "figure.walk", title: "移動：出発の")
                 GlassSlider(value: $p.checkpointLeadMinutes, steps: timingChoices([5, 10, 15, 20, 30, 45, 60], including: initialTimings.checkpointLeadMinutes),
                             label: { $0 == 0 ? "事前表示なし" : leadLabel($0) }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
                 NavigationLink { EmployersView() } label: { Text("バイト：勤務先ごとに設定") }
             } header: { Text("タイミング") } footer: {
-                Text("授業・バイトは始まる前から出します。iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。")
+                Text("予定・授業・バイトは始まる前から出します。iOS 26 以降は、これからの予定を近い順に予約しておき、アプリを開いていなくても時刻になると出ます。")
             }
             Section {
                 Toggle(isOn: $liveDuring) { Label("すべての授業・バイト", systemImage: "timer") }

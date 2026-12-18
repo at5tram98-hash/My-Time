@@ -42,6 +42,7 @@ func kindLabel(_ k: String) -> String {
     case "study": return "勉強"
     case "transit": return "出発"
     case "checkpoint": return "チェックポイント"
+    case "event": return "予定"
     default: return "タスク"
     }
 }
@@ -49,8 +50,8 @@ func kindLabel(_ k: String) -> String {
 /// 段階の言葉（色だけに頼らない）
 func phaseLabel(_ k: String, _ p: Phase) -> String {
     switch p {
-    case .before: return k == "shift" ? "出勤まで" : k == "transit" ? "出発まで" : k == "classNext" ? "開始まで" : "あと"
-    case .active: return k == "shift" ? "勤務中" : k == "classNext" ? "授業中" : k == "transit" ? "移動中" : "進行中"
+    case .before: return k == "shift" ? "出勤まで" : k == "transit" ? "出発まで" : k == "classNext" || k == "event" ? "開始まで" : "あと"
+    case .active: return k == "shift" ? "勤務中" : k == "classNext" ? "授業中" : k == "transit" ? "移動中" : k == "event" ? "終わるまで" : "進行中"
     // 授業・バイトは始まったら役目を終える（「終了」ではなく「始まりました」）
     case .ended: return k == "classNext" ? "始まりました" : k == "shift" ? "出勤の時刻" : "終了"
     case .run: return k == "study" ? "集中" : "経過"

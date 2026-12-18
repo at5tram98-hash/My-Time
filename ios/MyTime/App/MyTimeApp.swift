@@ -28,11 +28,16 @@ struct MyTimeApp: App {
         }
         let model = AppModel.live(container: container)
         #if DEBUG
-        if inMemory && (ProcessInfo.processInfo.arguments.contains("-v4Fixture") || ProcessInfo.processInfo.arguments.contains("-betaFixture")) {
+        let args = ProcessInfo.processInfo.arguments
+        if inMemory && (args.contains("-v4Fixture") || args.contains("-betaFixture") || args.contains("-liveEventFixture")) {
             do {
-                try V4PreviewData.install(in: model)
+                // -liveEventFixture だけのときは、ふつうの予定1件だけ（授業などは入れない）
+                if args.contains("-v4Fixture") || args.contains("-betaFixture") { try V4PreviewData.install(in: model) }
                 if ProcessInfo.processInfo.arguments.contains("-betaFixture") {
                     try V4PreviewData.installBeta(in: model)
+                }
+                if ProcessInfo.processInfo.arguments.contains("-liveEventFixture") {
+                    try V4PreviewData.installLiveEvent(in: model)
                 }
                 if ProcessInfo.processInfo.arguments.contains("-morningDoneFixture") {
                     try V4PreviewData.installMorningDone(in: model)

@@ -119,7 +119,7 @@ final class LiveActivityCoordinator {
         if #available(iOS 26.0, *) {
             let up = LivePlanner.upcoming(items.map(\.candidate), now: now, disabled: prefs.disabled, within: 24 * HOUR)
                 // 朝の10分前の数え下げも予約する（アプリを開いていない朝でも、島に出す）
-                .filter { ([.classNext, .shift, .transit, .checkpoint].contains($0.kind) || $0.id.hasPrefix("morning-pre:")) && !keep.contains($0.id) }
+                .filter { ([.classNext, .shift, .transit, .checkpoint, .event].contains($0.kind) || $0.id.hasPrefix("morning-pre:")) && !keep.contains($0.id) }
             schedule = up.prefix(4).compactMap(item(for:))
             keep.formUnion(schedule.map(\.candidate.id))
             if up.count > 4 { Diagnostics.record("live", ok: true, "予約は近い4件まで（残り\(up.count - 4)件は近づいてから）") }
@@ -245,6 +245,7 @@ final class LiveActivityCoordinator {
         case .classNext: content.title = "授業"
         case .transit: content.title = "移動"
         case .task: content.title = "タスク"
+        case .event: content.title = "予定"
         default: content.title = kind.label
         }
         content.headline = nil
@@ -376,6 +377,24 @@ final class LiveActivityCoordinator {
                                countdownTo: date(o.start), endsAt: date(keep ? o.end : o.start),
                                tint: emp.map { $0.pay.color } ?? model.eventColor(o.event), symbol: p.symbol, url: "mytime://event/\(o.id)", canComplete: false,
                                compactLeading: privacy ? nil : Self.short(name, 4), phase: t.phase,
+                               subNow: sub(o).now, subNext: sub(o).next, routeURL: route(o)),
+                staleAt: t.stale))
+        }
+
+        // ふつうの予定（授業・バイト以外の自分の予定）：開始の何分前から終わるまで。
+        // 「次の予定まで あと何分」→ 始まったら「終わるまで あと何分」。ほかの人の予定・終日・中止は出さない
+        for o in occ where !o.event.allDay && o.end > now && o.start < time.addDays(now, 1) {
+            guard !isClass(o.event), o.event.specType != .shift, o.event.employerId == nil,
+                  model.calendar(o.event.calendarId)?.kind != .job, !model.isOtherPerson(o.event.calendarId) else { continue }
+            let from = o.start - EpochMs(prefs.eventLeadMinutes) * MINUTE
+            let t = timed(start: o.start, end: o.end)
+            let place = privacy ? nil : o.event.placeName.flatMap { $0.isEmpty ? nil : $0 }
+            out.append(Item(
+                candidate: LiveCandidate(id: "event:\(o.id)@\(from)", kind: .event, showFrom: from, showUntil: o.end, start: o.start),
+                content: .init(title: privacy ? "予定" : o.title, headline: place, detail: range(o.start, o.end),
+                               countdownTo: date(o.start), endsAt: date(o.end),
+                               tint: model.eventColor(o.event), symbol: "calendar", url: "mytime://event/\(o.id)", canComplete: false,
+                               compactLeading: privacy ? nil : Self.short(o.title, 4), phase: t.phase,
                                subNow: sub(o).now, subNext: sub(o).next, routeURL: route(o)),
                 staleAt: t.stale))
         }

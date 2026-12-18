@@ -332,6 +332,22 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "予定を開く")).firstMatch.exists, "見出しの長押しメニュー")
     }
 
+    /// ふつうの予定もダイナミックアイランドに：10分後のランチが「表示」に入る
+    func testLiveEventShows() {
+        app.launchArguments = ["-inMemory", "-liveEventFixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+        app.launch(); sleep(4)
+        let live = app.staticTexts["ロック画面の表示"].firstMatch
+        for _ in 0..<8 where !live.isHittable { app.swipeUp(); sleep(1) }
+        live.tap(); sleep(2)
+        let reconcile = app.buttons["live.reconcile"]
+        for _ in 0..<10 where !reconcile.isHittable { app.swipeUp(); sleep(1) }
+        reconcile.tap(); sleep(3)
+        shot("live-state")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "表示 1件")).firstMatch.exists, "ふつうの予定が表示に入る")
+        XCUIDevice.shared.press(.home); sleep(3)
+        shot("live-home")
+    }
+
     /// 同じ機能を1か所に：持ち物の管理・通知・移動と通学
     func testOneHomePerFeature() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "belongings"]

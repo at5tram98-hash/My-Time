@@ -478,6 +478,8 @@ public struct DeparturePlan: Equatable, Sendable {
 
 public enum LiveKind: String, Codable, CaseIterable, Sendable {
     case morning, cleaning, study, shift, classNext, transit, task, checkpoint
+    /// ふつうの予定（授業・バイト以外）：始まる前から終わるまで
+    case event
     public var label: String {
         switch self {
         case .morning: return "朝の準備"
@@ -488,6 +490,7 @@ public enum LiveKind: String, Codable, CaseIterable, Sendable {
         case .transit: return "移動・出発"
         case .task: return "実行中のタスク"
         case .checkpoint: return "チェックポイント"
+        case .event: return "予定"
         }
     }
     /// 既定の重要度（大きいほど先）。自分で進めているもの＞時刻の決まった用事＞その他
@@ -501,6 +504,7 @@ public enum LiveKind: String, Codable, CaseIterable, Sendable {
         case .study: return 60
         case .task: return 50
         case .checkpoint: return 40
+        case .event: return 65
         }
     }
 }

@@ -317,6 +317,8 @@ struct LivePrefs: Codable, Equatable {
     var transitLeadMinutes = 30
     /// チェックポイント：何分前から
     var checkpointLeadMinutes = 30
+    /// ふつうの予定：開始の何分前から
+    var eventLeadMinutes = 15
     /// 同時に出す数（1〜2）
     var maxConcurrent = 1
     /// 人前モード：ロック画面に名前・教室・場所を出さない
@@ -325,7 +327,7 @@ struct LivePrefs: Codable, Equatable {
     var pausedUntil: EpochMs?
 
     init() {}
-    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, maxConcurrent, privacy, priorityOrder, pausedUntil, keepDuring }
+    enum CodingKeys: String, CodingKey { case disabled, classLeadMinutes, classEndAfterStart, transitLeadMinutes, checkpointLeadMinutes, eventLeadMinutes, maxConcurrent, privacy, priorityOrder, pausedUntil, keepDuring }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         disabled = (try? c.decode(Set<LiveKind>.self, forKey: .disabled)) ?? []
@@ -333,6 +335,7 @@ struct LivePrefs: Codable, Equatable {
         classEndAfterStart = min(120, max(0, (try? c.decode(Int.self, forKey: .classEndAfterStart)) ?? 10))
         transitLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .transitLeadMinutes)) ?? 30))
         checkpointLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .checkpointLeadMinutes)) ?? 30))
+        eventLeadMinutes = min(120, max(0, (try? c.decode(Int.self, forKey: .eventLeadMinutes)) ?? 15))
         maxConcurrent = min(2, max(1, (try? c.decode(Int.self, forKey: .maxConcurrent)) ?? 1))
         privacy = (try? c.decode(Bool.self, forKey: .privacy)) ?? false
         let savedOrder = (try? c.decode([String].self, forKey: .priorityOrder)) ?? []
