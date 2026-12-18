@@ -72,7 +72,7 @@ enum V4PreviewData {
         }
     }
 
-    /// ふつうの予定だけ（授業・バイトなし）：10分後から1時間の「友だちとランチ」
+    /// ふつうの予定だけ（授業・バイトなし）：10分後から1時間の「友だちとランチ」と、そのあとのオンラインの打ち合わせ
     @MainActor
     static func installLiveEvent(in model: AppModel) throws {
         let now = (model.now / MINUTE) * MINUTE
@@ -80,6 +80,11 @@ enum V4PreviewData {
                                  start: now + 10 * MINUTE, end: now + 70 * MINUTE, now: now, id: "preview-live-event")
         event.extra = .object(["place": .object(["name": .string("四条河原町")])])
         try model.repo.saveEvent(event, isNew: true)
+        // ランチのあとのオンラインの打ち合わせ（島の「次：」と「参加」）
+        var meeting = MTEvent.make(title: "ゼミの打ち合わせ", calendarId: MTCalendar.selfId,
+                                   start: now + 90 * MINUTE, end: now + 120 * MINUTE, now: now, id: "preview-live-meeting")
+        meeting.extra = .object(["meetingUrl": .string("https://example.com/meet")])
+        try model.repo.saveEvent(meeting, isNew: true)
         model.reload()
     }
 

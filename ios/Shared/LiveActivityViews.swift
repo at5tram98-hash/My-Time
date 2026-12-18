@@ -63,6 +63,7 @@ func phaseLabel(_ k: String, _ p: Phase) -> String {
 func statusTint(_ text: String) -> Color {
     if text.contains("小テスト") || text.contains("延長") || text.contains("超過") { return .orange }
     if text.contains("一時停止") { return .yellow }
+    if text.contains("まもなく") { return .red }
     return .secondary
 }
 
@@ -84,6 +85,9 @@ func endedText(_ s: MyTimeActivityAttributes.ContentState) -> String? {
     guard let e = s.endsAt else { return nil }
     return e.formatted(date: .omitted, time: .shortened) + "に終わりました"
 }
+
+/// オンライン会議のリンク（地図の経路ではない）
+func isMeeting(_ url: String) -> Bool { url.hasPrefix("https://") }
 
 /// 次に続くもの（授業中の「次の授業」など）
 struct AfterLine: View {
@@ -330,9 +334,9 @@ struct ExpandedBottom: View {
         } else if (kind == "task" || kind == "study"), let tid = state.token, p == .run {
             Button(intent: FinishTaskIntent(taskId: tid)) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
                 .tint(accent(state)).buttonStyle(.borderedProminent).font(.caption.weight(.semibold))
-        } else if let r = state.routeURL, let u = URL(string: r), p == .before {
+        } else if let r = state.routeURL, let u = URL(string: r), p == .before || (isMeeting(r) && p == .active) {
             Link(destination: u) {
-                Label("経路", systemImage: "arrow.triangle.turn.up.right.diamond.fill").font(.caption.weight(.semibold))
+                Label(isMeeting(r) ? "参加" : "経路", systemImage: isMeeting(r) ? "video.fill" : "arrow.triangle.turn.up.right.diamond.fill").font(.caption.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Capsule().fill(accent(state).opacity(0.25)))
             }
@@ -411,9 +415,9 @@ struct LockScreenView: View {
             } else {
                 SubScheduleLine(state: state)
             }
-            if !hasButtons, let r = state.routeURL, let u = URL(string: r), p == .before {
+            if !hasButtons, let r = state.routeURL, let u = URL(string: r), p == .before || (isMeeting(r) && p == .active) {
                 Link(destination: u) {
-                    Label("経路を開く", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                    Label(isMeeting(r) ? "会議に参加" : "経路を開く", systemImage: isMeeting(r) ? "video.fill" : "arrow.triangle.turn.up.right.diamond.fill")
                         .font(.footnote.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 6)
                         .background(Capsule().fill(accent(state).opacity(0.2)))
                 }

@@ -383,19 +383,29 @@ final class LiveActivityCoordinator {
 
         // ふつうの予定（授業・バイト以外の自分の予定）：開始の何分前から終わるまで。
         // 「次の予定まで あと何分」→ 始まったら「終わるまで あと何分」。ほかの人の予定・終日・中止は出さない
-        for o in occ where !o.event.allDay && o.end > now && o.start < time.addDays(now, 1) {
+        let ownTimed = occ.filter { !$0.event.allDay && !model.isOtherPerson($0.event.calendarId) }.sorted { $0.start < $1.start }
+        for o in ownTimed where o.end > now && o.start < time.addDays(now, 1) {
             guard !isClass(o.event), o.event.specType != .shift, o.event.employerId == nil,
-                  model.calendar(o.event.calendarId)?.kind != .job, !model.isOtherPerson(o.event.calendarId) else { continue }
+                  model.calendar(o.event.calendarId)?.kind != .job else { continue }
             let from = o.start - EpochMs(prefs.eventLeadMinutes) * MINUTE
             let t = timed(start: o.start, end: o.end)
             let place = privacy ? nil : o.event.placeName.flatMap { $0.isEmpty ? nil : $0 }
+            // オンラインの会議：島とロック画面のボタンは「参加」（経路より先）
+            let meeting = privacy ? nil : o.event.extra?["meetingUrl"]?.stringValue.flatMap { $0.hasPrefix("https://") ? $0 : nil }
+            // 同じ日のこの後の予定（終わったあとに何があるか分かるように）
+            let after: String? = privacy ? nil : ownTimed.first { $0.id != o.id && $0.start >= o.end && time.isSameDay($0.start, o.start) }
+                .map { "\($0.title) \(time.hm($0.start))" }
+            // 種類ごとの記号（試験・面談など）。無ければカレンダー
+            let symbol = o.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar"
+            // 始まる5分前からは「まもなく」（アプリを開いているとき・照合したときに付く）
+            let soon = now < o.start && o.start - now <= 5 * MINUTE
             out.append(Item(
                 candidate: LiveCandidate(id: "event:\(o.id)@\(from)", kind: .event, showFrom: from, showUntil: o.end, start: o.start),
-                content: .init(title: privacy ? "予定" : o.title, headline: place, detail: range(o.start, o.end),
-                               countdownTo: date(o.start), endsAt: date(o.end),
-                               tint: model.eventColor(o.event), symbol: "calendar", url: "mytime://event/\(o.id)", canComplete: false,
+                content: .init(title: privacy ? "予定" : o.title, headline: place ?? (meeting != nil ? "オンライン" : nil), detail: range(o.start, o.end),
+                               countdownTo: date(o.start), status: soon ? "まもなく" : nil, endsAt: date(o.end),
+                               tint: model.eventColor(o.event), symbol: symbol, url: "mytime://event/\(o.id)", canComplete: false,
                                compactLeading: privacy ? nil : Self.short(o.title, 4), phase: t.phase,
-                               subNow: sub(o).now, subNext: sub(o).next, routeURL: route(o)),
+                               subNow: sub(o).now, subNext: sub(o).next, routeURL: meeting ?? route(o), after: after),
                 staleAt: t.stale))
         }
 
