@@ -50,7 +50,7 @@ struct StudioListView: View {
                 } header: { Text("隠した種類") } footer: { Text("隠しても、その種類で入れた値は残ります。") }
             }
         }
-        .navigationTitle("Create Studio")
+        .navigationTitle("種類をつくる")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { t in
             // 新しいかどうかは、保存済みかで決める（状態の受け渡しの遅れで「編集」と出ないように）

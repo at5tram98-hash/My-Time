@@ -46,9 +46,7 @@ struct EventDayPreview: View {
                     // この予定の札
                     let top = y(start), h = max(28, y(end) - top)
                     let blockW = width
-                    eventBlock(items: items, total: total, current: current, width: blockW, height: h)
-                        .offset(x: gutter, y: top)
-                    // 今の時刻の赤い線
+                    // 今の時刻の赤い線（札の下に引く。札の中は、過ぎた分を少し暗くして白い線で示す＝名前に線が重ならない）
                     if now >= w.start && now < winEnd {
                         HStack(spacing: 0) {
                             Circle().fill(.red).frame(width: 7, height: 7)
@@ -56,6 +54,11 @@ struct EventDayPreview: View {
                         }
                         .offset(x: gutter - 3, y: y(now) - 3.5)
                         .allowsHitTesting(false)
+                    }
+                    eventBlock(items: items, total: total, current: current, width: blockW, height: h,
+                               nowY: now > start && now < end && !struck ? y(now) - top : nil)
+                        .offset(x: gutter, y: top)
+                    if now >= w.start && now < winEnd {
                         // 時刻の欄に、いまの時刻を赤い札で（日の表示とそろえる）
                         Text(model.hm(now)).font(.system(size: 10, weight: .bold)).monospacedDigit().foregroundStyle(.white)
                             .padding(.horizontal, 4).padding(.vertical, 1.5)
@@ -103,12 +106,15 @@ struct EventDayPreview: View {
 
     /// 予定の札。詳細スケジュールがあれば、その中に名前と時刻を並べる（左＝予定、右＝タスク）
     @ViewBuilder
-    private func eventBlock(items: [SubItem], total: Int, current: SubItem?, width: CGFloat, height: CGFloat) -> some View {
+    private func eventBlock(items: [SubItem], total: Int, current: SubItem?, width: CGFloat, height: CGFloat, nowY: CGFloat? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let fill: AnyShapeStyle = struck ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(tint.gradient)
         let fg: Color = struck ? .secondary : .white
         ZStack(alignment: .topLeading) {
             shape.fill(fill)
+            if let nowY {
+                Rectangle().fill(Color.black.opacity(0.18)).frame(width: width, height: max(0, nowY))
+            }
             if items.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(event.title).font(.subheadline.weight(.bold)).lineLimit(2).strikethrough(struck)

@@ -77,7 +77,7 @@ struct MoreScreen: View {
                         row("種類ごとの設定", "square.stack.3d.up.fill", .blue, "授業・バイト・試験など種類ごとの見た目と既定")
                     }
                     NavigationLink { StudioListView() } label: {
-                        row("Create Studio", "sparkles", .purple, model.studioTypes.isEmpty ? "自分専用の種類を作る" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
+                        row("種類をつくる", "square.stack.3d.up.fill", .purple, model.studioTypes.isEmpty ? "項目と進み具合の計り方を自分で決める" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
                     }
                 }
 

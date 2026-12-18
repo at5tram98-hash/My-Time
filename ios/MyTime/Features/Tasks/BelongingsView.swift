@@ -248,6 +248,7 @@ struct BelongingsView: View {
             }
         }
         .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 38)
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("belongings.center")
         .navigationTitle(checkContext?.title ?? "持ち物センター")
@@ -529,10 +530,12 @@ struct BelongingsView: View {
                     Text(model.hm(at)).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
                 }
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: 38)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // 行を詰める（持ち物は数が多いので、ひと目で多く見えるように）
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         .listRowBackground(CheckFlash(on: item.done))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button(item.done ? "まだ" : "確認", systemImage: item.done ? "arrow.uturn.backward" : "checkmark") {
