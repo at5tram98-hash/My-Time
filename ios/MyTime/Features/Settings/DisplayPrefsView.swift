@@ -6,10 +6,6 @@ struct DisplayPrefsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Prefs.tapSpeed) private var tapSpeed = 1
     @AppStorage(Prefs.tabMinimize) private var tabMinimize = true
-    @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
-    @AppStorage(Prefs.defaultTravel) private var defaultTravel = 30
-    @AppStorage(PhoneLock.morningKey) private var lockMorning = true
-    @AppStorage(Prefs.wakeLead) private var wakeLead = 15
     @AppStorage(Prefs.tickerOn) private var tickerOn = true
     @AppStorage("calendar.showTodayFocus") private var showTodayCard = true
     @AppStorage("today.showTomorrow") private var showPlanLane = false
@@ -58,37 +54,12 @@ struct DisplayPrefsView: View {
             } header: { Text("カレンダーの今日") } footer: { Text("今日の行動カードに、出発・遅れ・このあとの予定などを順に出します。") }
 
             Section {
-                LabeledContent("朝の配置", value: "最初の予定・タスクから逆算")
-                Stepper("準備後のゆとり \(model.morning.bufferMinutes)分", value: Binding(
-                    get: { model.morning.bufferMinutes },
-                    set: { value in var routine = model.morning; routine.bufferMinutes = value; model.saveMorning(routine) }
-                ), in: 0...60, step: 1)
-                Picker(selection: $wakeLead) {
-                    Text("10分前").tag(10); Text("15分前").tag(15); Text("20分前").tag(20); Text("30分前").tag(30)
-                } label: { row("1つ目の起床アラーム", "alarm.fill", .orange) }
-                Picker(selection: $travelBuffer) {
-                    Text("なし").tag(0); Text("10分").tag(10); Text("20分").tag(20); Text("30分").tag(30)
-                } label: { row("移動時間の余裕", "tram.fill", .green) }
-                Picker(selection: $defaultTravel) {
-                    Text("付けない").tag(0); Text("15分").tag(15); Text("20分").tag(20); Text("30分").tag(30)
-                    Text("45分").tag(45); Text("60分").tag(60); Text("90分").tag(90)
-                } label: { row("いつもの移動時間", "figure.walk.departure", .orange) }
-                Toggle(isOn: $lockMorning) { row("朝はスマホをロックする", "lock.iphone", .red) }
-                    .tint(.red)
-            } header: { Text("朝とアラーム") } footer: {
-                Text("準備の開始＝最初の予定・タスク − 移動時間 − 持ち物チェック2分 − 準備後のゆとり − 準備の見込み。移動時間を入れていない授業・場所のある予定は「いつもの移動時間」で出発（◆）を出し、朝もそれに合わせて置きます。授業が4時間未満で続くときは出発しません。工程の目安は「タスク」の朝で設定できます。")
+                Text("朝の準備・起床アラーム・スマホのロックは「朝」の画面、移動時間は「その他 › 移動と通学」で決めます。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("表示と動き")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: defaultTravel) { _, _ in model.reload() }
-        .onChange(of: lockMorning) { _, _ in model.scheduleNotifications() }
-        .onChange(of: wakeLead) { _, _ in
-            Prefs.apply()
-            model.autoPlaceMornings()
-            model.scheduleNotifications()
-            changed += 1
-        }
         .onChange(of: otherPeople) { _, _ in model.reload(); changed += 1 }
         .sensoryFeedback(.selection, trigger: changed)
     }

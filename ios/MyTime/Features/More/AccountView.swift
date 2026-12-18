@@ -23,12 +23,17 @@ struct AccountView: View {
             } header: { Text("プロフィール") } footer: { Text("この iPhone の中だけに保存します。") }
 
             Section {
-                labeled("自宅", "house.fill", .orange) { TextField("住所", text: $home).multilineTextAlignment(.trailing).textContentType(.fullStreetAddress) }
-                labeled(school.isEmpty ? "学校" : school, "building.columns.fill", .indigo) { TextField("住所", text: $schoolAddress).multilineTextAlignment(.trailing).textContentType(.fullStreetAddress) }
                 NavigationLink { SchoolCommuteView() } label: {
-                    HStack(spacing: 12) { RowIcon(symbol: "tram.fill", tint: .teal); Text("通学の移動時間") }
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: "tram.fill", tint: .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("移動と通学")
+                            Text(home.isEmpty && schoolAddress.isEmpty ? "自宅・学校の住所と移動時間" : [home.isEmpty ? nil : "自宅", schoolAddress.isEmpty ? nil : (school.isEmpty ? "学校" : school)].compactMap { $0 }.joined(separator: "・") + "の住所を登録済み")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-            } header: { Text("よく行く場所") } footer: { Text("予定の「場所と移動」で、最初に候補として出ます。") }
+            } header: { Text("よく行く場所") } footer: { Text("自宅と学校の住所は「移動と通学」で決めます。予定の「場所と移動」で、最初に候補として出ます。") }
 
             Section {
                 HStack(spacing: 12) {

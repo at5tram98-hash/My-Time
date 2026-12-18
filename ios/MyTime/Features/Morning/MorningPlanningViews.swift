@@ -184,6 +184,8 @@ struct MorningWakeOptionsView: View {
     @AppStorage(SmartWakeSettings.regularDaysKey) private var storedDays = 127
     @AppStorage(SmartWakeSettings.regularLeadKey) private var storedLead = -1
     @AppStorage(SmartWakeSettings.regularQuietDayKey) private var storedQuietDay: Double = 0
+    /// 「既定」の予告（何分前にも鳴らすか）。以前は表示の設定にあった値
+    @AppStorage(Prefs.wakeLead) private var defaultLead = 15
     @State private var days = 127
     @State private var lead = -1
     @State private var skipTomorrow = false
@@ -211,9 +213,15 @@ struct MorningWakeOptionsView: View {
             }
             Section {
                 Picker("最初のアラーム", selection: $lead) {
-                    Text("既定").tag(-1)
+                    Text("既定（\(defaultLead)分前にも鳴らす）").tag(-1)
                     Text("1回だけ鳴らす").tag(0)
                     ForEach([5, 10, 15, 20, 30], id: \.self) { Text("\($0)分前にも鳴らす").tag($0) }
+                }
+                if lead == -1 {
+                    Picker("既定の予告", selection: $defaultLead) {
+                        ForEach([10, 15, 20, 30], id: \.self) { Text("\($0)分前").tag($0) }
+                    }
+                    .onChange(of: defaultLead) { _, _ in Prefs.apply(); model.autoPlaceMornings(); model.scheduleNotifications() }
                 }
             } footer: {
                 Text("手動で設定したアラームの曜日や時刻は、起床アラームの一覧で設定できます。")

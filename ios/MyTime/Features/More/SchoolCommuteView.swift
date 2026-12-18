@@ -11,6 +11,9 @@ struct SchoolCommuteView: View {
     @AppStorage(Prefs.classTravel) private var classTravel = 0
     /// 最後に自動で入れたときの住所と行き方（同じなら、自分で直した時間を上書きしない）
     @AppStorage("pref.classTravelFor") private var travelFor = ""
+    @AppStorage(Prefs.defaultTravel) private var defaultTravel = 30
+    @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
+    @Environment(AppModel.self) private var appModel
     @State private var completer = PlaceCompleter()
     @State private var searching = false
     @State private var query = ""
@@ -125,10 +128,42 @@ struct SchoolCommuteView: View {
             } header: { Text("通学") } footer: {
                 Text("授業の予定は、場所が空なら学校、移動時間が空ならこの時間を使います。出発の時刻と朝の準備もこの時間から決まります。")
             }
+
+            if !appModel.employers.isEmpty {
+                Section {
+                    ForEach(appModel.employers, id: \.id) { e in
+                        NavigationLink { EmployerEditor(employerId: e.id) } label: {
+                            HStack(spacing: 12) {
+                                RowIcon(symbol: "briefcase.fill", tint: .orange)
+                                Text(e.name)
+                                Spacer()
+                                if let c = e.pay.commute {
+                                    Text(EditorView.span(c.totalMinutes)).foregroundStyle(.secondary).monospacedDigit()
+                                } else {
+                                    Text("未設定").foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } header: { Text("通勤") } footer: { Text("勤務先ごとの場所と移動は、勤務先の画面の「勤務先への移動」で決めます。") }
+            }
+
+            Section {
+                Picker(selection: $defaultTravel) {
+                    Text("付けない").tag(0); Text("15分").tag(15); Text("20分").tag(20); Text("30分").tag(30)
+                    Text("45分").tag(45); Text("60分").tag(60); Text("90分").tag(90)
+                } label: { HStack(spacing: 12) { RowIcon(symbol: "figure.walk.departure", tint: .orange); Text("いつもの移動時間") } }
+                Picker(selection: $travelBuffer) {
+                    Text("なし").tag(0); Text("10分").tag(10); Text("20分").tag(20); Text("30分").tag(30)
+                } label: { HStack(spacing: 12) { RowIcon(symbol: "hourglass", tint: .green); Text("移動時間の余裕") } }
+            } header: { Text("ほかの予定") } footer: {
+                Text("場所のある予定で移動時間が空のときは「いつもの移動時間」を使います。マップで調べた時間には「余裕」を足します。予定ごとの移動は、その予定の「移動の段取り」で変えられます。")
+            }
         }
+        .onChange(of: defaultTravel) { _, _ in Prefs.apply(); appModel.reload() }
         .listSectionSpacing(.compact)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("学校と通学")
+        .navigationTitle("移動と通学")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(schoolAddress)|\(homeAddress)|\(mode.rawValue)") { await calculate() }
         .animation(.snappy, value: status)
