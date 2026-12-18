@@ -269,13 +269,21 @@ final class Claude25UITests: XCTestCase {
         app.launch(); sleep(4)
         shot("bag-0")
         let add = app.textFields["belongings.addOnce"]
+        XCTAssertTrue(app.descendants(matching: .any)["belongings.center"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["ドイツ語基礎"].exists, "今日の授業のまとまり")
+        XCTAssertTrue(app.staticTexts["ノート"].exists || { app.swipeUp(); return app.staticTexts["ノート"].exists }(), "授業の持ち物")
+        for _ in 0..<4 where !add.isHittable { app.swipeUp(); sleep(1) }
+        shot("bag-scrolled")
         XCTAssertTrue(add.waitForExistence(timeout: 4))
         add.tap(); add.typeText("折りたたみ傘\n"); sleep(1)
         shot("bag-once")
         XCTAssertTrue(app.staticTexts["折りたたみ傘"].exists)
         add.typeText("\n"); sleep(1)
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "belongings.item.")).firstMatch
+        first.tap(); sleep(1); shot("bag-checked")
         app.swipeUp(); app.swipeUp(); sleep(1)
-        let manage = app.buttons["いつもの"].firstMatch
+        shot("bag-bottom")
+        let manage = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "いつもの持ち物")).firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 3))
         manage.tap(); sleep(2); shot("bag-settings")
         XCTAssertTrue(app.staticTexts["授業すべて"].exists)
@@ -285,6 +293,20 @@ final class Claude25UITests: XCTestCase {
         shot("bag-calendar")
         let m = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "持ち物チェック")).firstMatch
         XCTAssertTrue(m.exists, "カレンダーの朝の札に「→ 持ち物チェック」")
+    }
+
+    /// カレンダー：朝の準備をしたら、予定の朝と実際の朝が二重にならない（実際の1枚だけ）
+    func testMorningNotDoubled() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-morningDoneFixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
+        app.launch(); sleep(5)
+        // 朝を終えると持ち物チェックが開く。閉じてからカレンダーを見る
+        let close = app.buttons["閉じる"].firstMatch
+        if close.waitForExistence(timeout: 3) { close.tap(); sleep(1) }
+        for _ in 0..<3 { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))); sleep(1) }
+        shot("morning-once")
+        let lines = app.debugDescription.split(separator: "\n").filter { $0.contains("朝の準備") && $0.contains("Button,") }
+        print("MORNING BLOCKS:", lines)
+        XCTAssertEqual(lines.count, 1, "朝の札は1枚：\(lines)")
     }
 
     /// その他：「AI連携」の表記
