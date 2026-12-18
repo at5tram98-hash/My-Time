@@ -40,12 +40,11 @@ enum PhoneLock {
         let t = model.time, now = model.now
         var out: [LockTarget] = []
         // 朝：準備を始める時刻から出発まで（今日まだ始めていない日）
-        if Prefs.bool(morningKey, false) {
+        if Prefs.bool(morningKey, true) {
             for offset in 0...1 {
                 let day = t.addDays(t.startOfDay(from), offset)
-                guard let plan = model.morningPlanning(on: day).plan, plan.start < to, plan.leaveAt > from else { continue }
-                let started = model.morning.active.map { t.isSameDay($0.startedAt, day) } ?? false
-                    || model.morning.history.contains { t.isSameDay($0.startedAt, day) }
+                guard let plan = model.scheduledMorningPlan(on: day), plan.start < to, plan.leaveAt > from else { continue }
+                let started = model.morningStarted(on: day)
                 if started && plan.start <= now { continue }
                 out.append(LockTarget(id: "morning:\(day)", kind: .morning, title: "朝の準備を始めましょう",
                                       subtitle: "\(model.hm(plan.leaveAt))に出発です", symbol: "sunrise.fill", tint: .orange,

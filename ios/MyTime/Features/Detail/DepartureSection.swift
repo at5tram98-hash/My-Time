@@ -156,6 +156,8 @@ struct ClassDepartureSheet: View {
                     Button("自動に戻す") {
                         Prefs.setClassDeparture(day: day, minute: nil)
                         Prefs.setClassDeparture(weekday: weekday, minute: nil)
+                        // 出発を変えたら、その日の朝の準備も新しい出発に合わせて置き直す
+                        _ = try? model.repo.releaseAutoMorning(day: day, time: model.time)
                         model.reload(); dismiss()
                     }
                 }
@@ -168,6 +170,8 @@ struct ClassDepartureSheet: View {
                         } else {
                             Prefs.setClassDeparture(day: day, minute: m)
                         }
+                        // 出発を変えたら、その日の朝の準備も新しい出発に合わせて置き直す
+                        _ = try? model.repo.releaseAutoMorning(day: day, time: model.time)
                         model.reload(); dismiss()
                     }
                     .disabled(model.time.ms(at) >= occurrence.start)

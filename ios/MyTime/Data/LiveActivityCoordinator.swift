@@ -185,7 +185,11 @@ final class LiveActivityCoordinator {
                 }
                 guard displayIsCurrent() else { break }
                 guard allowStarting else { r.deferred += 1; continue }
-                let alert = AlertConfiguration(title: LocalizedStringResource(stringLiteral: item.content.title), body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""), sound: .default)
+                // 朝の数え下げは、始まるときにチャイムを鳴らす（短い文で、すぐ小さな島に戻る）
+                let morningPre = item.candidate.id.hasPrefix("morning-pre:") || item.candidate.id.hasPrefix("clock:")
+                let alert = AlertConfiguration(title: LocalizedStringResource(stringLiteral: item.candidate.id.hasPrefix("morning-pre:") ? "朝の準備まであと10分" : item.content.title),
+                                               body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""),
+                                               sound: morningPre ? .named("mt_chime.caf") : .default)
                 do {
                     _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
                                              content: content, pushType: nil, style: .standard, alertConfiguration: alert,
@@ -442,6 +446,42 @@ final class LiveActivityCoordinator {
                                token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run",
                                progressSkipped: r.skippedCount),
                 staleAt: now + 4 * HOUR))
+        }
+
+        // 朝の準備の10分前から：小さな島で「あと何分」を数え下げる（まだ始めていない日だけ。画面は大きく出さない）
+        if m.active == nil, Prefs.bool(Prefs.morningCountdown, true) {
+            for offset in 0...1 {
+                let day = time.addDays(time.startOfDay(now), offset)
+                guard let plan = model.scheduledMorningPlan(on: day), plan.start > now else { continue }
+                guard !model.morningStarted(on: day) else { continue }
+                let from = plan.start - 10 * MINUTE
+                out.append(Item(
+                    candidate: LiveCandidate(id: "morning-pre:\(day)", kind: .morning, showFrom: from, showUntil: plan.start + MINUTE, start: plan.start),
+                    content: .init(title: "朝の準備", headline: "\(time.hm(plan.start))から", detail: "\(time.hm(plan.leaveAt))に出発",
+                                   countdownTo: date(plan.start), endsAt: date(plan.start),
+                                   tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: false,
+                                   compactLeading: "朝まで", phase: "before"),
+                    staleAt: plan.start + MINUTE))
+                break
+            }
+        }
+
+        // My Clock：始める時刻の5分前から、ダイナミックアイランドで数え下げ（朝は上の10分前の分で出す）
+        for t in model.myClockTargets(now: now) where t.kind != .morning && t.at > now {
+            let url: String
+            switch t.kind {
+            case .night: url = "mytime://night"
+            case .belongings: url = "mytime://belongings"
+            default: url = t.id.split(separator: ":", maxSplits: 1).last?.split(separator: "@").first.map { "mytime://task/\($0)" } ?? "mytime://today"
+            }
+            out.append(Item(
+                candidate: LiveCandidate(id: "clock:\(t.id)", kind: .checkpoint, showFrom: t.at - 5 * MINUTE, showUntil: t.at + MINUTE, start: t.at, priority: 74),
+                content: .init(title: privacy && t.kind == .task ? "My Clock" : t.title, headline: "\(time.hm(t.at))", detail: privacy ? nil : t.subtitle,
+                               countdownTo: date(t.at), endsAt: date(t.at),
+                               tint: t.kind == .night ? "#5E5CE6" : t.kind == .belongings ? "#A2845E" : "#FF375F",
+                               symbol: t.symbol, url: url, canComplete: false,
+                               compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "before"),
+                staleAt: t.at + MINUTE))
         }
 
         // 清掃：実行中の清掃（いま清掃する箇所を大きく）

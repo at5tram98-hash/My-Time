@@ -4,11 +4,10 @@ import MyTimeCore
 
 // MARK: - My Clock（アプリ独自の時計）
 //
-// 朝・夜・持ち物確認・アラームを付けたタスクの「始める時刻」の前に、画面の下へ秒の数え下げを出す。
-// - 5分前から：小さな時計（下の帯）。押すと大きくなる
-// - 60秒前から：大きな時計に切り替わる
-// - 10秒前から：1秒ごとにカチッと鳴らす。0秒でチャイムを3回、「始める」ボタン
-// アプリを開いているときだけ（閉じているときは通知・本物のアラームが知らせる）
+// 朝・夜・持ち物確認・アラームを付けたタスクの「始める時刻」の前に、秒の数え下げを出す。
+// - 5分前から：画面の一番上のダイナミックアイランド（小さな表示）に数え下げ。画面の下には何も出さない
+// - 10秒前から：アプリを開いていれば1秒ごとにカチッと鳴らし、0秒でチャイムを3回
+// 島を押すと、その画面（朝・夜・持ち物・タスク）を開く
 
 struct MyClockTarget: Identifiable, Equatable {
     enum Kind: String { case morning, night, belongings, task }
@@ -29,9 +28,7 @@ extension AppModel {
         var out: [MyClockTarget] = []
         let today = time.startOfDay(now)
         // 朝：今日の朝のタスク（自動の配置か、手で置いた朝）を始める時刻
-        let startedMorning = morning.active != nil || morning.history.contains { time.isSameDay($0.startedAt, now) }
-        if !startedMorning, let t = tasks.first(where: { $0.specType == .morning && $0.status == .notStarted && $0.plannedStart.map { time.isSameDay($0, now) } == true }),
-           let s = t.plannedStart {
+        if !morningStarted(on: today), let s = scheduledMorningPlan(on: today)?.start {
             out.append(MyClockTarget(kind: .morning, id: "morning@\(s)", title: "朝の準備", subtitle: "\(hm(s))に始める", at: s,
                                      symbol: "sunrise.fill", tint: .orange, action: "朝を始める"))
         }
@@ -42,7 +39,7 @@ extension AppModel {
                                      symbol: "moon.stars.fill", tint: .indigo, action: "夜を始める"))
         }
         // 持ち物確認：出発の N 分前（確認がまだの物があるとき）
-        if Prefs.bool(Prefs.bringAlarm, true), let plan = morningPlanning(on: today).plan {
+        if Prefs.bool(Prefs.bringAlarm, true), let plan = scheduledMorningPlan(on: today) {
             let ctx = belongingsContext(for: plan.leaveAt)
             let left = belongingsItems(for: ctx).filter { !$0.done }
             if !left.isEmpty {
@@ -136,26 +133,21 @@ struct MyClockOverlay: View {
     static let bigFrom = 60
 
     var body: some View {
+        // 画面には何も出さない（数え下げは画面の一番上のダイナミックアイランドに出す）。
+        // アプリを開いている間は、10秒前からのカチッと0秒のチャイムだけここで鳴らす
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let now = model.time.ms(ctx.date)
             let target = model.myClockTargets(now: now).first { t in
-                !dismissed.contains(t.id) && t.at - now <= EpochMs(Self.showFrom) * 1000 && now - t.at < 60 * 1000
+                t.at - now <= 15 * 1000 && now - t.at < 5 * 1000
             }
-            ZStack(alignment: .bottom) {
-                if let t = target {
-                    let left = Int((t.at - now + 999) / 1000)
-                    let big = expanded || left <= Self.bigFrom
-                    Group {
-                        if big { bigClock(t, left: left) } else { smallClock(t, left: left) }
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onChange(of: left) { _, l in sound(t, left: l) }
+            Color.clear
+                .allowsHitTesting(false)
+                .onChange(of: target.map { Int(($0.at - now + 999) / 1000) }) { _, l in
+                    if let t = target, let l { sound(t, left: l) }
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: target?.id)
-            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: target.map { expanded || Int(($0.at - now) / 1000) <= Self.bigFrom })
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func sound(_ t: MyClockTarget, left: Int) {

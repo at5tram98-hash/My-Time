@@ -26,10 +26,11 @@ struct MorningHomeView: View {
     @AppStorage(Prefs.morningNudge) private var morningNudge = true
     @AppStorage(Prefs.morningShake) private var morningShake = true
     @AppStorage(Prefs.morningAssistant) private var morningAssistant = true
+    @AppStorage(Prefs.morningCountdown) private var morningCountdown = true
     @AppStorage(Prefs.myClock) private var myClock = true
     @AppStorage(Prefs.morningFlip) private var morningFlip = true
     @AppStorage(Prefs.morningSpeak) private var morningSpeak = false
-    @AppStorage(PhoneLock.morningKey) private var lockMorning = false
+    @AppStorage(PhoneLock.morningKey) private var lockMorning = true
     /// 自動の起床アラームを編集している日
     @State private var editingWakeDay: EpochMs?
     /// 起床アラームだけを出す（朝の画面の「起床アラーム」の行から開く詳細）
@@ -323,6 +324,7 @@ struct MorningHomeView: View {
                         Text("Morning Assistant：準備中、出発の30・20・15・10・5・3・1分前と出発の時刻にチャイムと声で知らせ、工程が目安を過ぎたら教えます（スピーカーでも鳴ります）。My Clock：朝・夜・持ち物確認の5分前から画面の下で秒を数え、10秒前からカチッと鳴らします。")
                     }
                     Section {
+                        Toggle(isOn: $morningCountdown) { Label("10分前からアイランドで数え下げ・チャイム", systemImage: "timer") }
                         Toggle(isOn: $morningNudge) { Label("始めていなければもう一度知らせる", systemImage: "bell.badge") }
                         Toggle(isOn: $bringAlarm) { Label("持ち物確認アラーム", systemImage: "bag.badge.questionmark") }
                         if bringAlarm {

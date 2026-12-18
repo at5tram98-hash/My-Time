@@ -66,11 +66,16 @@ enum NotificationScheduler {
                 parts.append("小テストあり")
             }
             let what = isShift && !e.title.contains("勤務") ? "\(e.title)の勤務" : e.title
-            out.append(Plan(id: "event:\(e.id)", title: what, body: parts.joined(separator: "・"),
-                            at: e.start - EpochMs(minutesBefore) * MINUTE,
-                            subtitle: minutesBefore == 0 ? "開始の時刻です" : soon(minutesBefore, "開始"), calendarID: ev.calendarId))
-            // 開始の時刻ちょうどにも知らせる（前もっての通知と2段）
-            if minutesBefore > 0 {
+            // 予定ごとの「通知」（extra.notifies）。無ければ既定の「5分前」と「ちょうど」
+            let own = ev.extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) }
+            let leads = own ?? [minutesBefore, 0]
+            if let before = leads.filter({ $0 > 0 }).max() {
+                out.append(Plan(id: "event:\(e.id)", title: what, body: parts.joined(separator: "・"),
+                                at: e.start - EpochMs(before) * MINUTE,
+                                subtitle: soon(before, "開始"), calendarID: ev.calendarId))
+            }
+            // 開始の時刻ちょうど（前もっての通知と2段）
+            if leads.contains(0) {
                 out.append(Plan(id: "event0:\(e.id)", title: what, body: parts.joined(separator: "・"),
                                 at: e.start, subtitle: "開始の時刻です", calendarID: ev.calendarId))
             }
@@ -200,7 +205,8 @@ enum NotificationScheduler {
         // 今日・明日の朝（計画のある日）について
         for offset in 0...1 {
             let day = model.time.addDays(model.time.startOfDay(now), offset)
-            guard let plan = model.morningPlanning(on: day).plan else { continue }
+            // 決めた時刻（自分で動かした朝のタスクを優先）に従う
+            guard let plan = model.scheduledMorningPlan(on: day) else { continue }
             // 持ち物確認アラーム：出発の N 分前に、確認がまだの物があれば鳴らす
             if Prefs.bool(Prefs.bringAlarm, true) {
                 let ctx = model.belongingsContext(for: plan.leaveAt)
@@ -225,8 +231,7 @@ enum NotificationScheduler {
             }
             // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
             if Prefs.bool(Prefs.morningNudge, true) {
-                let startedToday = model.morning.active.map { model.time.isSameDay($0.startedAt, day) } ?? false
-                    || model.morning.history.contains { model.time.isSameDay($0.startedAt, day) }
+                let startedToday = model.morningStarted(on: day)
                 for (i, after) in [10, 20].enumerated() where !startedToday {
                     let at = plan.start + EpochMs(after) * MINUTE
                     guard at > now, at < plan.leaveAt else { continue }

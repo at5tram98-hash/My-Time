@@ -8,7 +8,7 @@ struct DisplayPrefsView: View {
     @AppStorage(Prefs.tabMinimize) private var tabMinimize = true
     @AppStorage(Prefs.travelBuffer) private var travelBuffer = 20
     @AppStorage(Prefs.defaultTravel) private var defaultTravel = 30
-    @AppStorage(PhoneLock.morningKey) private var lockMorning = false
+    @AppStorage(PhoneLock.morningKey) private var lockMorning = true
     @AppStorage(Prefs.wakeLead) private var wakeLead = 15
     @AppStorage(Prefs.tickerOn) private var tickerOn = true
     @AppStorage("calendar.showTodayFocus") private var showTodayCard = true

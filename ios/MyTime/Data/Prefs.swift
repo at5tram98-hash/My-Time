@@ -30,6 +30,7 @@ enum Prefs {
     static let morningAssistant = "pref.morningAssistant" // Morning Assistant：朝の準備中のチャイムと声
     static let morningShake = "pref.morningShake"    // 朝の準備：振ると次の工程へ
     static let morningFlip = "pref.morningFlip"      // 朝の準備：画面を伏せると次の工程へ
+    static let morningCountdown = "pref.morningCountdown" // 朝の準備の10分前から、ダイナミックアイランドで数え下げとチャイム（既定オン）
     static let morningSpeak = "pref.morningSpeak"    // 朝の準備：工程の名前を読み上げる
 
     static func int(_ k: String, _ d: Int) -> Int { UserDefaults.standard.object(forKey: k) as? Int ?? d }
@@ -56,7 +57,7 @@ enum Prefs {
         let travel = int(defaultTravel, 30)
         let wd = (UserDefaults.standard.dictionary(forKey: classDepartWeekday) as? [String: Int]) ?? [:]
         let dd = (UserDefaults.standard.dictionary(forKey: classDepartDay) as? [String: Int]) ?? [:]
-        let ct = UserDefaults.standard.object(forKey: classTravel) as? Int
+        let ct = (UserDefaults.standard.object(forKey: classTravel) as? Int).flatMap { $0 > 0 ? $0 : nil }
         let place = UserDefaults.standard.string(forKey: classPlace).flatMap { $0.isEmpty ? nil : $0 } ?? "京都産業大学"
         let et = (UserDefaults.standard.dictionary(forKey: employerTravel) as? [String: Int]) ?? [:]
         Departure.settings = DepartureSettings(
