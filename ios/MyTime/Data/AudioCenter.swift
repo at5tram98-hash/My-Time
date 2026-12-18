@@ -5,8 +5,9 @@ import CallKit
 import UIKit
 import MyTimeCore
 
-/// Foreground-only guidance. User intent, physical output and lifecycle eligibility are independent.
-/// Never uses notification sounds, a silent background loop or AVSpeechSynthesizer's separate session.
+/// 音声案内。アプリを開いている間に加えて、設定「画面を閉じても案内する」（既定オン）のときは、
+/// 画面ロック・ほかのアプリの間も続ける（次の案内がある間だけ、無音の音で起きたままにする）。
+/// 出力の保護（確認済みのイヤホン・通話中は止める）は前面と同じ。
 @MainActor
 @Observable
 final class AudioCenter: NSObject {
@@ -36,12 +37,15 @@ final class AudioCenter: NSObject {
     @ObservationIgnored private var queue = AudioGuidanceQueue()
     @ObservationIgnored private var utteranceID: ObjectIdentifier?
     @ObservationIgnored private var ownsSession = false
+    /// 画面を閉じたあとも案内を続けている（無音の音でアプリを起こしたまま）
+    private(set) var isBackgroundGuiding = false
+    @ObservationIgnored private var keepAlive: AVAudioPlayer?
 
     var isEnabled: Bool { settings.enabled }
     /// タブバーの上の小さな表示を出すか：音声案内をオンにしていて、イヤホンなどがつながっているときだけ（いつも出さない）
     var showsAccessory: Bool { isEnabled && routeAssessment != .unavailable }
     var canPlay: Bool {
-        AudioRoutePolicy.permitsGuidance(enabled: isEnabled, foreground: isForeground, route: routeAssessment,
+        AudioRoutePolicy.permitsGuidance(enabled: isEnabled, foreground: isForeground || isBackgroundGuiding, route: routeAssessment,
                                         interrupted: isInterrupted, callActive: isCallActive,
                                         needsResume: needsResume, hasError: playbackError != nil)
     }
@@ -56,7 +60,7 @@ final class AudioCenter: NSObject {
         case .unavailable: return "イヤホンの接続を待っています"
         case .needsHeadphoneConfirmation: return "接続先の確認が必要です"
         case .available:
-            if !isForeground { return "MyTime を開いている間に案内します" }
+            if !isForeground && !isBackgroundGuiding { return Prefs.bool(Prefs.audioLockScreen, true) ? "次の案内を待っています" : "MyTime を開いている間に案内します" }
             return currentAnnouncement == nil ? "次の案内を待っています" : "案内中"
         }
     }
@@ -109,20 +113,54 @@ final class AudioCenter: NSObject {
         refreshNext()
     }
 
-    /// ScenePhase.active only. Inactive, background and a locked phone all stop immediately.
+    /// 前面かどうか。画面を閉じたときは、設定がオンで次の案内があれば、ロック中も続ける
     func setForeground(_ foreground: Bool) {
         guard isForeground != foreground else { return }
         isForeground = foreground
-        queue.invalidate(now: now)
-        cancelPlayback()
         if foreground {
+            endBackgroundGuiding()
+            queue.invalidate(now: now)
+            cancelPlayback()
             readRoute()
             startTicker()
+        } else if settings.enabled && Prefs.bool(Prefs.audioLockScreen, true) && routeAssessment == .available
+                    && queue.next(after: now) != nil {
+            // 案内中のひとことは切らずに続ける。無音の音でアプリを起こしたままにする
+            beginBackgroundGuiding()
+            startTicker()
         } else {
+            queue.invalidate(now: now)
+            cancelPlayback()
             ticker?.cancel()
             ticker = nil
         }
         updateAvailability()
+    }
+
+    private func beginBackgroundGuiding() {
+        guard !isBackgroundGuiding else { return }
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(data: Self.silenceData)
+            player.numberOfLoops = -1
+            player.volume = 0
+            player.play()
+            keepAlive = player
+            isBackgroundGuiding = true
+            ownsSession = true
+        } catch {
+            keepAlive = nil
+            isBackgroundGuiding = false
+        }
+    }
+
+    private func endBackgroundGuiding() {
+        guard isBackgroundGuiding || keepAlive != nil else { return }
+        keepAlive?.stop()
+        keepAlive = nil
+        isBackgroundGuiding = false
+        if currentAnnouncement == nil { releaseSession() }
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -244,6 +282,14 @@ final class AudioCenter: NSObject {
     }
 
     private func tick() {
+        // 画面を閉じて案内している間：もう案内がない・イヤホンが外れた・オフにしたら、起こしたままをやめる
+        if isBackgroundGuiding && currentAnnouncement == nil &&
+            (!settings.enabled || routeAssessment != .available || queue.next(after: now) == nil) {
+            endBackgroundGuiding()
+            ticker?.cancel()
+            ticker = nil
+            return
+        }
         // Route notifications are the primary guard; polling also catches missed/coalesced updates.
         if Self.describe(session.currentRoute) != outputs { routeChanged() }
         refreshCallActivity()
@@ -369,6 +415,11 @@ final class AudioCenter: NSObject {
 
     private func releaseSession() {
         guard ownsSession else { return }
+        // 画面を閉じて案内している間は、無音の音を続けるためにセッションを閉じない（混ぜて鳴らす設定に戻す）
+        if isBackgroundGuiding {
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            return
+        }
         ownsSession = false
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -447,6 +498,19 @@ final class AudioCenter: NSObject {
             MainActor.assumeIsolated { self?.setForeground(false) }
         })
     }
+
+    /// 1秒の無音（くり返して鳴らし、画面ロック中もアプリを起こしておく）
+    private static let silenceData: Data = {
+        let sampleRate = 8_000
+        let pcm = Data(count: sampleRate * 2)
+        var wav = Data()
+        func word(_ value: UInt16) { var little = value.littleEndian; withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) } }
+        func dword(_ value: UInt32) { var little = value.littleEndian; withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) } }
+        wav.append(contentsOf: "RIFF".utf8); dword(UInt32(36 + pcm.count)); wav.append(contentsOf: "WAVEfmt ".utf8)
+        dword(16); word(1); word(1); dword(UInt32(sampleRate)); dword(UInt32(sampleRate * 2)); word(2); word(16)
+        wav.append(contentsOf: "data".utf8); dword(UInt32(pcm.count)); wav.append(pcm)
+        return wav
+    }()
 
     // A quiet two-note PCM chime. AVAudioPlayer shares the guarded session; AudioServices does not.
     private static let chimeData: Data = {

@@ -172,6 +172,7 @@ struct SpecSettingsView: View {
 // MARK: - Live Activity の設定
 
 struct LiveActivitySettingsView: View {
+    @AppStorage(Prefs.liveDuring) private var liveDuring = true
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -263,17 +264,18 @@ struct LiveActivitySettingsView: View {
                             label: { $0 == 0 ? "事前表示なし" : leadLabel($0) }, tint: .orange, symbol: "flag.checkered", title: "チェックポイント：")
                 NavigationLink { EmployersView() } label: { Text("バイト：勤務先ごとに設定") }
             } header: { Text("タイミング") } footer: {
-                Text("授業・バイトは「始まるまで」を出し、始まったら消します（授業中・勤務中に大きく出し続けません）。iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。")
+                Text("授業・バイトは始まる前から出します。iOS 26 以降は、これからの授業・バイトを予約しておき、アプリを開いていなくても時刻になると出ます。")
             }
             Section {
-                let cals = model.calendars.filter { $0.kind == .class || $0.kind == .job || $0.id == MTCalendar.selfId }
+                Toggle(isOn: $liveDuring) { Label("すべての授業・バイト", systemImage: "timer") }
+                let cals = liveDuring ? [] : model.calendars.filter { $0.kind == .class || $0.kind == .job || $0.id == MTCalendar.selfId }
                 ForEach(cals, id: \.id) { c in
                     Toggle(isOn: Binding(get: { p.keepDuring.contains(c.id) }, set: { on in if on { p.keepDuring.insert(c.id) } else { p.keepDuring.remove(c.id) } })) {
                         Label(c.name, systemImage: c.kind == .class ? "graduationcap.fill" : c.kind == .job ? "briefcase.fill" : "calendar")
                     }
                 }
             } header: { Text("授業中・勤務中も出す") } footer: {
-                Text("オンにしたカレンダーの授業・バイトだけ、終わるまで出したままにします（Dynamic Island は小さいまま）。")
+                Text("授業中・勤務中も、終わるまで「あと何分」をダイナミックアイランドに小さく出します。オフにすると、選んだカレンダーだけ出します。")
             }
             Section {
                 Button(checking ? "表示を確認中" : "いま照合する", systemImage: "arrow.triangle.2.circlepath") {

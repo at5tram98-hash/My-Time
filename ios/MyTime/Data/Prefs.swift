@@ -30,6 +30,9 @@ enum Prefs {
     static let morningAssistant = "pref.morningAssistant" // Morning Assistant：朝の準備中のチャイムと声
     static let morningShake = "pref.morningShake"    // 朝の準備：振ると次の工程へ
     static let morningFlip = "pref.morningFlip"      // 朝の準備：画面を伏せると次の工程へ
+    static let liveDuring = "pref.liveDuring"             // 授業中・勤務中も、終わるまでダイナミックアイランドに出す（既定オン）
+    static let audioLockScreen = "pref.audioLockScreen"   // 画面を閉じても（ロック中も）音声案内を続ける（既定オン）
+    static let notifyChime = "pref.notifyChime"           // 予定・朝・チェックポイントの通知をチャイムの音で（既定オン）
     static let morningCountdown = "pref.morningCountdown" // 朝の準備の10分前から、ダイナミックアイランドで数え下げとチャイム（既定オン）
     static let morningSpeak = "pref.morningSpeak"    // 朝の準備：工程の名前を読み上げる
 

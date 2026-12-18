@@ -64,6 +64,8 @@ struct AudioControlCenterView: View {
 
 struct AudioCenterSettingsView: View {
     @Bindable var audio: AudioCenter
+    @AppStorage(Prefs.audioLockScreen) private var lockScreen = true
+    @AppStorage(Prefs.notifyChime) private var notifyChime = true
 
     var body: some View {
         Form {
@@ -94,12 +96,17 @@ struct AudioCenterSettingsView: View {
                 }
             }
 
-            Section("利用できるタイミング") {
-                Label("MyTime を開いている間", systemImage: "iphone")
-                Label("確認済みのイヤホンへの出力中", systemImage: "headphones")
-                Text("画面ロック、バックグラウンド、アプリ終了中の自動読み上げには対応していません。音声用の通知音も鳴らしません。通常の予定通知や起床アラームの設定は、それぞれの設定画面で変更できます。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            Section {
+                Toggle(isOn: $lockScreen) {
+                    Label("画面を閉じても案内する", systemImage: "lock.iphone")
+                }
+                Toggle(isOn: $notifyChime) {
+                    Label("通知をチャイムの音で", systemImage: "bell.badge.waveform")
+                }
+            } header: {
+                Text("ロック中の音")
+            } footer: {
+                Text("画面を閉じても、ロック中・ほかのアプリを使っている間も、確認済みのイヤホンで案内を続けます（次の案内がある間だけ）。アプリを終了しているときは、予定・朝・チェックポイントの通知がチャイムの音で鳴ります。")
             }
         }
         .navigationTitle("Audio Center")

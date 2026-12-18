@@ -274,7 +274,9 @@ enum NotificationScheduler {
             content.title = plan.title
             content.subtitle = plan.subtitle
             content.body = plan.body
-            content.sound = .default
+            // 予定・朝・チェックポイントは、ロック中でも分かるようにチャイムの音で
+            let chimed = ["event", "morning", "mnudge", "cp", "clock", "bring", "class", "shift"].contains { plan.id.hasPrefix($0) }
+            content.sound = chimed && Prefs.bool(Prefs.notifyChime, true) ? UNNotificationSound(named: UNNotificationSoundName("mt_chime.caf")) : .default
             if plan.alarm { content.interruptionLevel = .timeSensitive }
             content.threadIdentifier = "mytime"
             if let link = plan.link() { content.userInfo = ["link": link] }

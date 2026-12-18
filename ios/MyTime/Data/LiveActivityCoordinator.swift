@@ -118,7 +118,8 @@ final class LiveActivityCoordinator {
         var schedule: [Item] = []
         if #available(iOS 26.0, *) {
             let up = LivePlanner.upcoming(items.map(\.candidate), now: now, disabled: prefs.disabled, within: 24 * HOUR)
-                .filter { [.classNext, .shift, .transit, .checkpoint].contains($0.kind) && !keep.contains($0.id) }
+                // 朝の10分前の数え下げも予約する（アプリを開いていない朝でも、島に出す）
+                .filter { ([.classNext, .shift, .transit, .checkpoint].contains($0.kind) || $0.id.hasPrefix("morning-pre:")) && !keep.contains($0.id) }
             schedule = up.prefix(4).compactMap(item(for:))
             keep.formUnion(schedule.map(\.candidate.id))
             if up.count > 4 { Diagnostics.record("live", ok: true, "予約は近い4件まで（残り\(up.count - 4)件は近づいてから）") }
@@ -329,7 +330,8 @@ final class LiveActivityCoordinator {
         // 授業・バイトは「始まるまで」が大事：始まったら終える（授業中・勤務中に大きく出し続けない）。
         // 予定で「最中も出す」にしたもの・選んだカレンダーだけ、終わるまで出す
         func keepDuring(_ o: EventOccurrence) -> Bool {
-            o.event.extra?["liveDuring"]?.boolValue == true || prefs.keepDuring.contains(o.event.calendarId)
+            // 既定：始まってからも終わるまで「あと何分」を小さく出す（設定「授業中・勤務中も出す」でオフにできる）
+            o.event.extra?["liveDuring"]?.boolValue ?? Prefs.bool(Prefs.liveDuring, true) || prefs.keepDuring.contains(o.event.calendarId)
         }
         // 最中も出す授業が進行中ならそれを、無ければ次に始まる授業（始まって1分で外れる）
         if let c = LivePlanner.nextClass(occ.filter(keepDuring), isClass: isClass, now: now, endAfterStartMinutes: 1_440)
