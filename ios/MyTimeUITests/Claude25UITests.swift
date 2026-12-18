@@ -9,6 +9,13 @@ final class Claude25UITests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
     }
 
+    /// 時刻のバー（なぞると時間が変わる）を避けて、画面の下の方から上へなぞる
+    private func scrollUp() {
+        let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.86))
+        a.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.3)))
+        sleep(1)
+    }
+
     private func shot(_ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }
@@ -139,16 +146,27 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(t.exists)
     }
 
-    /// My Clock：5分前から小さく、60秒前から大きく数え下げる
+    /// My Clock：画面の下には何も出さない（数え下げはダイナミックアイランド）
     func testMyClock() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-myClockDemo"]
+        app.launch(); sleep(15)
+        shot("clock-none")
+        XCTAssertFalse(app.buttons["myclock.small"].exists)
+        XCTAssertFalse(app.buttons["myclock.action"].exists)
+    }
+
+    /// 新しいタスク：自動で開始のスイッチ
+    func testAutoStartToggle() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "newTask"]
         app.launch(); sleep(4)
-        shot("clock-small")
-        XCTAssertTrue(app.buttons["myclock.small"].exists || app.buttons["myclock.action"].exists)
-        sleep(12); shot("clock-big")
-        sleep(50); shot("clock-ten")
-        sleep(10); shot("clock-zero")
-        XCTAssertTrue(app.buttons["myclock.action"].exists)
+        let close = app.buttons["editor.closeKeyboard"]
+        if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+        let sw = app.descendants(matching: .any)["editor.autoStart"]
+        for _ in 0..<4 where !sw.isHittable { scrollUp() }
+        shot("autostart-off")
+        XCTAssertTrue(sw.exists)
+        sw.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        sleep(1); shot("autostart-on")
     }
 
     /// Morning Assistant：始めると声で案内する（ログで確かめる）・設定に出る
@@ -280,5 +298,55 @@ final class Claude25UITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["ChatGPT"].exists)
         row.tap(); sleep(2)
         shot("ai-connect")
+    }
+    /// 新しいタスク・新しい予定の画面（全体を上から下まで撮る）
+    func testEditorLook() {
+        for (route, tag) in [("newTask", "task"), ("newEvent", "event")] {
+            app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", route]
+            app.launch(); sleep(4)
+            let close = app.buttons["editor.closeKeyboard"]
+            if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+            shot("\(tag)-1")
+            scrollUp(); shot("\(tag)-2")
+            scrollUp(); shot("\(tag)-3")
+            let opt = app.buttons["オプション"].firstMatch
+            if opt.exists { opt.tap(); sleep(1); shot("\(tag)-opt") ; scrollUp(); shot("\(tag)-opt2") }
+            app.terminate()
+        }
+    }
+
+    /// 新しいシフト・授業：場所と移動が最初から入る。持ち物の欄・その場で追加
+    func testShiftClassDefaults() {
+        for route in ["newShift", "newClass"] {
+            app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", route]
+            app.launch(); sleep(5)
+            let close = app.buttons["editor.closeKeyboard"]
+            if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
+            shot("\(route)-1")
+            app.swipeUp(); sleep(1); shot("\(route)-2")
+            let add = app.textFields["editor.addBelonging"]
+            if add.waitForExistence(timeout: 2) {
+                add.tap(); add.typeText("充電器\n"); sleep(1)
+                if close.exists { close.tap(); sleep(1) }
+                shot("\(route)-bring")
+                XCTAssertTrue(app.staticTexts["充電器"].exists)
+            }
+            if route == "newShift" {
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "移動25分")).firstMatch.exists, "シフトの移動時間が最初から入る")
+            }
+            app.terminate()
+        }
+    }
+
+    /// その他 › 学校と通学
+    func testSchoolCommute() {
+        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
+        app.launch(); sleep(4)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "学校と通学")).firstMatch
+        for _ in 0..<4 where !row.isHittable { app.swipeUp(); usleep(500_000) }
+        shot("school-more")
+        XCTAssertTrue(row.exists)
+        row.tap(); sleep(3)
+        shot("school-1")
     }
 }

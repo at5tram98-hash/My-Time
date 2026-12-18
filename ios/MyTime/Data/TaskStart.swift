@@ -32,4 +32,18 @@ extension AppModel {
         }
     }
 
+
+    /// 自動で開始するタスクのうち、開始の時刻になったものを始める（開始の記録は開始の時刻）
+    @MainActor
+    func autoStartDueTasks() {
+        let due = tasks.contains { t in
+            t.isAutoStart && t.status == .notStarted && (t.plannedStart.map { $0 <= now } ?? false) && (t.plannedEnd ?? .max) > now
+        }
+        guard due else { return }
+        var ids: [String] = []
+        let ok = perform { ids = try repo.autoStartTasks(now: now) }
+        if ok, let first = ids.first, let t = tasks.first(where: { $0.id == first }) {
+            toast = Toast(text: ids.count > 1 ? "「\(t.title)」ほか\(ids.count - 1)件を自動で開始しました" : "「\(t.title)」を自動で開始しました", undo: nil)
+        }
+    }
 }

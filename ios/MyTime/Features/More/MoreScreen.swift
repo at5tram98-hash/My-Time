@@ -12,6 +12,13 @@ struct MoreScreen: View {
     @Environment(AudioCenter.self) private var audio
     @AppStorage(AccountKeys.name) private var accountName = ""
     @AppStorage(AccountKeys.school) private var accountSchool = ""
+    @AppStorage(AccountKeys.schoolAddress) private var accountSchoolAddress = ""
+    @AppStorage(Prefs.classTravel) private var classTravelPref = 0
+    /// 「京都産業大学・移動45分」
+    private var schoolSummary: String {
+        let name = AppleMaps.school?.name ?? "学校"
+        return classTravelPref > 0 ? "\(name)・移動\(EditorView.span(classTravelPref))" : "\(name)・住所を入れると移動時間が出ます"
+    }
 
     var body: some View {
         @Bindable var router = router
@@ -37,6 +44,9 @@ struct MoreScreen: View {
                 }
 
                 Section("場所") {
+                    NavigationLink { SchoolCommuteView() } label: {
+                        row("学校と通学", "graduationcap.fill", .indigo, schoolSummary)
+                    }
                     NavigationLink { FavoritePlacesView() } label: {
                         row("お気に入りの場所", "star.fill", .yellow, FavoritePlaces.all.isEmpty ? "よく行く場所を登録" : "\(FavoritePlaces.all.count)か所")
                     }

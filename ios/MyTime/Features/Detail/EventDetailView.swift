@@ -319,6 +319,13 @@ struct EventDetailView: View {
                             .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
+                // 同じ時間の自分の予定・タスク（入力の画面と同じ決まり。中止した予定・ほかの人の予定では出さない）
+                if !ev.allDay && !struck && !model.isOtherPerson(ev.calendarId), end > now,
+                   let c = ScheduleConflicts.summary(model.conflicts(start: start, end: end, excludingEvent: ev.id), time: model.time) {
+                    Label(c, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Color.orange.opacity(0.14)))
+                }
                 if isShiftPending(ev) {
                     Label("調整中のシフト", systemImage: "hourglass").font(.caption.weight(.semibold)).foregroundStyle(.orange)
                         .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Color.orange.opacity(0.14)))

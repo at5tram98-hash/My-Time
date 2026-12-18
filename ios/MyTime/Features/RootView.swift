@@ -299,6 +299,14 @@ struct RootView: View {
                     e.recurrence = .init(freq: .daily)
                     model.perform { try model.repo.saveEvent(e, isNew: true) }
                     router.open(.event("recur-test@\(model.time.addDays(d0, 1) + 10 * HOUR)"))
+                } else if route == "newShift" && args.contains("-inMemory") {
+                    // 勤務先が1つあるときの新しいシフト（場所と移動が最初から入るかの確認用）
+                    var made: MTEmployer?
+                    model.perform { made = try model.repo.saveEmployer(name: "テスト書店") }
+                    if let id = made?.id { UserDefaults.standard.set([id: 25], forKey: Prefs.employerTravel) }
+                    router.open(.editor(EditorSeed(kind: .event, spec: .shift)))
+                } else if route == "newClass" && args.contains("-inMemory") {
+                    router.open(.editor(EditorSeed(kind: .event, spec: .class, title: "線形代数")))
                 } else if route == "newEvent" || route == "newTask" {
                     router.open(.editor(EditorSeed(kind: route == "newEvent" ? .event : .task)))
                 } else {
@@ -336,12 +344,21 @@ struct RootView: View {
             }
             if phase == .active {
                 AutoCleanup.run(model: model)
+                model.autoStartDueTasks()
                 model.autoPlaceMornings()
                 LiveActivityCoordinator.shared.startTicking(model: model)
                 Task { await AlarmService.sync(model: model) }
                 presentPendingMorningBelongings()
             } else {
                 LiveActivityCoordinator.shared.stopTicking()
+            }
+        }
+        // 自動で開始するタスク：前面にある間は30秒ごとに、開始の時刻になったものを始める
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                model.autoStartDueTasks()
             }
         }
         .sheet(item: router.level(0)) { _ in

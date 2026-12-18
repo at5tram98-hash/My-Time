@@ -364,9 +364,11 @@ struct SpecSettings: Codable, Equatable {
     var templates: [SpecTemplate] = []
     /// カレンダーへの出し方（normal：ふつう / quiet：薄く / hidden：出さない）
     var calendarDisplay = "normal"
+    /// この種類のタスクを、開始の時刻になったら自動で開始する（新しく作るときの既定）
+    var autoStart = false
 
     init() {}
-    enum CodingKeys: String, CodingKey { case enabled, symbol, color, defaultMinutes, notifyBefore, repeatRule, hiddenFields, templates, calendarDisplay }
+    enum CodingKeys: String, CodingKey { case enabled, symbol, color, defaultMinutes, notifyBefore, repeatRule, hiddenFields, templates, calendarDisplay, autoStart }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
@@ -378,6 +380,7 @@ struct SpecSettings: Codable, Equatable {
         hiddenFields = (try? c.decode(Set<String>.self, forKey: .hiddenFields)) ?? []
         templates = (try? c.decode([SpecTemplate].self, forKey: .templates)) ?? []
         calendarDisplay = (try? c.decode(String.self, forKey: .calendarDisplay)) ?? "normal"
+        autoStart = (try? c.decode(Bool.self, forKey: .autoStart)) ?? false
     }
 }
 

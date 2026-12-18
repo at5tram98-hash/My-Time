@@ -8,7 +8,7 @@ import MyTimeCore
 /// 保存できない入力は理由を表示し、入力はそのまま残す。
 struct EditorView: View {
     /// 70 → 1時間10分
-    static func span(_ m: Int) -> String { m < 60 ? "\(m)分" : m % 60 == 0 ? "\(m / 60)時間" : "\(m / 60)時間\(m % 60)分" }
+    static func span(_ m: Int) -> String { m < 60 ? "\(m)分" : m % 60 == 0 ? "\(m / 60)時間" : m % 60 == 30 ? "\(m / 60)時間半" : "\(m / 60)時間\(m % 60)分" }
 
     var seed: EditorSeed
     @Environment(AppModel.self) private var model
@@ -65,6 +65,8 @@ struct EditorView: View {
     @State private var alarm = false
     /// スマホをロックする（始めるまで全面の画面と知らせ）
     @State private var lockPhone = false
+    /// 時刻になったら自動で開始する（種類の設定が既定。タスクごとに選べる）
+    @State private var autoStart = false
     /// シフトの勤務先と調整中（新しいシフトは最初から調整中）
     @State private var employerId: String?
     @State private var shiftPending = true
@@ -85,6 +87,8 @@ struct EditorView: View {
     /// 開いたときの入力の内容（変更があるか比べる）
     @State private var initialSignature = ""
     @State private var confirmDiscard = false
+    /// 保存して閉じるところ（閉じるまでの描き直しで、重い計算をしない）
+    @State private var closing = false
 
     private struct CommuteRestore {
         let place: PlaceValue?
@@ -108,7 +112,11 @@ struct EditorView: View {
             Form {
                 header
                 if let error {
-                    Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
+                    }
+                    .listRowBackground(Color.red.opacity(0.12))
                 }
                 switch page {
                 case .basic: basicPage
@@ -116,6 +124,7 @@ struct EditorView: View {
                 case .special: specialPage
                 }
             }
+            .listSectionSpacing(.compact)
             .scrollDismissesKeyboard(.interactively)
             // キーボードを閉じる（キーボードの上の「閉じる」）
             .toolbar {
@@ -165,9 +174,9 @@ struct EditorView: View {
                 Button("勤務先の設定を適用", action: applyWorkplaceCommute)
             }
             // 授業は学校の場所を最初から入れる（アカウントに学校の住所があるとき）
-            .onChange(of: spec) { _, sp in
-                if sp == .class, place == nil, let sc = AppleMaps.school { place = sc }
-            }
+            // 授業は学校、シフトは勤務先の場所と移動時間を最初から入れる
+            .onChange(of: spec) { _, _ in fillDefaultPlace() }
+            .onChange(of: employerId) { _, _ in fillDefaultPlace() }
             // 変更があるときは、下になぞって閉じない（キャンセルから確かめる）
             .interactiveDismissDisabled(hasChanges)
             .sensoryFeedback(.success, trigger: saved)
@@ -238,13 +247,31 @@ struct EditorView: View {
                     .onSubmit { if canSave { save() } else { titleFocused = false } }
                 if isNew && title.isEmpty {
                     Button { router.replace(.quickAdd) } label: {
-                        Image(systemName: "text.bubble").font(.title3).foregroundStyle(.secondary)
+                        Image(systemName: "text.bubble").font(.body).foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("文章で追加")
                 }
             }
             if isNew && !title.isEmpty && !suggestions.isEmpty { suggestionRow }
+            // 種類（名前のすぐ下に。別のカードにしない）
+            NavigationLink {
+                SpecTypePicker(spec: $spec, onPick: { specPicked = true; apply($0) }, studioTypes: model.studioTypes.filter { $0.status == "active" }, studioId: studioId, onPickStudio: { specPicked = true; applyStudio($0) })
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.stack.3d.up").font(.subheadline).foregroundStyle(.secondary).frame(width: 30)
+                    Text("種類").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(studioType?.name ?? spec.flatMap { SPEC_BY_ID[$0]?.name } ?? "指定しない")
+                        .font(.subheadline.weight(spec != nil || studioType != nil ? .semibold : .regular))
+                        .foregroundStyle(spec != nil || studioType != nil ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
+                    if spec != nil && spec == autoSpec && !specPicked {
+                        Text("自動").font(.caption2.weight(.bold)).foregroundStyle(tint)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(tint.opacity(0.15)))
+                    }
+                }
+            }
         }
     }
 
@@ -254,7 +281,16 @@ struct EditorView: View {
         return HStack(spacing: 4) {
             ForEach(pages, id: \.self) { p in
                 Button { withAnimation(.snappy) { page = p; open = .none } } label: {
-                    Text(p == .special ? specialLabel : p.rawValue)
+                    HStack(spacing: 4) {
+                        Text(p == .special ? specialLabel : p.rawValue)
+                        // オプションで入れた項目の数（入れた物があると分かるように）
+                        if p == .option && optionCount > 0 {
+                            Text("\(optionCount)").font(.caption2.weight(.bold)).monospacedDigit()
+                                .foregroundStyle(.white)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Circle().fill(Color.accentColor))
+                        }
+                    }
                         .font(.subheadline.weight(page == p ? .semibold : .regular))
                         .lineLimit(1).minimumScaleFactor(0.7)
                         .padding(.horizontal, 6)
@@ -282,6 +318,11 @@ struct EditorView: View {
         .accessibilityLabel("編集の項目")
     }
 
+    /// オプションに入っている項目の数
+    private var optionCount: Int {
+        [color != nil, !category.isEmpty, flagged, !meetingUrl.isEmpty, !links.isEmpty, !notes.isEmpty, hideAfterEnd, hasDeadline && spec != nil, kind == .task && taskCalendarId != nil].filter { $0 }.count
+    }
+
     private var hasSpecial: Bool { spec != nil || studioType != nil }
     private var specialLabel: String { studioType?.name ?? spec.flatMap { SPEC_BY_ID[$0]?.name } ?? "専用" }
     private var studioType: StudioType? { model.studioType(studioId) }
@@ -307,13 +348,6 @@ struct EditorView: View {
 
     @ViewBuilder
     private var basicPage: some View {
-        Section {
-            NavigationLink {
-                SpecTypePicker(spec: $spec, onPick: { specPicked = true; apply($0) }, studioTypes: model.studioTypes.filter { $0.status == "active" }, studioId: studioId, onPickStudio: { specPicked = true; applyStudio($0) })
-            } label: {
-                row("種類", "square.stack.3d.up.fill", .gray, value: (studioType?.name ?? spec.flatMap { SPEC_BY_ID[$0]?.name } ?? "指定しない") + (spec != nil && spec == autoSpec && !specPicked ? "（自動）" : ""))
-            }
-        }
         if kind == .task {
             // タスクの種類：大きな押しボタン（実行する／確認する）
             // 実行する／確認する：小さな2つのボタン（目立ちすぎないように）
@@ -322,7 +356,7 @@ struct EditorView: View {
                     kindButton("実行する", "play.circle.fill", selected: !isCheck, tint: .doTask) { isCheck = false }
                     kindButton("確認する", "checkmark.circle.fill", selected: isCheck, tint: .checkTask) { isCheck = true }
                 }
-            } footer: { Text(isCheck ? "その時刻に確かめるだけのタスク" : "時間をかけて進めるタスク") }
+            }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
@@ -333,7 +367,7 @@ struct EditorView: View {
             } else if !isCheck {
                 // 日付と時刻は別々のスイッチ（日付だけ・時刻だけ〈今日〉・両方）
                 Toggle(isOn: $hasDate.animation()) {
-                    switchLabel("日付", "calendar", .red, on: hasDate, value: dayText)
+                    switchLabel("日付", "calendar", .red, on: hasDate && !hasTime, value: dayText)
                 }
                 if hasDate && !hasTime {
                     DatePicker("日付", selection: startKeepingLength, displayedComponents: .date)
@@ -349,12 +383,13 @@ struct EditorView: View {
                 DatePicker(selection: $start) { rowLabel("確認日時", "checkmark.circle.fill", .green) }
             }
         } footer: {
-            if let c = conflict {
-                Label("「\(c.title)」（\(model.hm(c.start))〜\(model.hm(c.end))）と重なっています", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            if let c = ScheduleConflicts.summary(conflicts, time: model.time) {
+                Label(c, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
             } else if kind == .task && !isCheck && !hasTime && !hasDate {
-                Text("日付も時刻も決めないタスクは「未割当」に入ります。")
+                Text("「未割当」に入ります")
             } else if kind == .task && !isCheck && !hasTime {
-                Text("日付だけのタスクは、その日の「今日」に入ります（時間軸には置きません）。")
+                Text("その日の「今日」に入ります（時間軸には置きません）")
             } else if end <= start && showsTime {
                 Text("終了は開始より後にしてください。").foregroundStyle(.red)
             }
@@ -381,30 +416,31 @@ struct EditorView: View {
                     HStack(spacing: 12) {
                         rowLabel("前回の実績", "clock.arrow.circlepath", .teal)
                         Spacer()
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(durationLabel(past.minutes)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                            Text(now == past.minutes ? "この長さです" : past.count > 1 ? "直近\(past.count)回の中ほど・押すとこの長さに" : "押すとこの長さに")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
+                        Text(durationLabel(past.minutes)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(now == past.minutes ? Color.secondary : Color.teal)
+                        if now != past.minutes { Image(systemName: "arrow.uturn.left.circle.fill").foregroundStyle(.teal) }
                     }
                 }
                 .buttonStyle(.plain)
                 .disabled(now == past.minutes)
             }
             if isShiftKind {
-                Picker(selection: $employerId) {
-                    Text("未設定").tag(String?.none)
-                    ForEach(model.employers, id: \.id) { e in Text(e.name).tag(Optional(e.id)) }
-                } label: { rowLabel("勤務先", "briefcase.fill", .orange) }
-                Button { newEmployerPrompt = true } label: { Label("勤務先を追加", systemImage: "plus.circle") }
-                    .font(.subheadline)
-                    .modifier(NewEmployerAlert(isPresented: $newEmployerPrompt) { employerId = $0 })
+                Menu {
+                    Button("未設定") { employerId = nil }
+                    ForEach(model.employers, id: \.id) { e in Button(e.name) { employerId = e.id } }
+                    Divider()
+                    Button("新しい勤務先…", systemImage: "plus") { newEmployerPrompt = true }
+                } label: {
+                    row("勤務先", "briefcase.fill", .orange, value: model.employer(employerId)?.name ?? "未設定")
+                }
+                .tint(.primary)
+                .modifier(NewEmployerAlert(isPresented: $newEmployerPrompt) { employerId = $0 })
                 Toggle(isOn: $shiftPending) {
                     HStack(spacing: 12) {
                         RowIcon(symbol: "hourglass", tint: .orange)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("調整中")
-                            Text(shiftPending ? "シフトがまだ決まっていない" : "決まったシフト").font(.caption).foregroundStyle(.secondary)
+                            if shiftPending { Text("シフトがまだ決まっていない").font(.caption).foregroundStyle(.secondary) }
                         }
                     }
                 }
@@ -428,7 +464,7 @@ struct EditorView: View {
                         RowIcon(symbol: "alarm.fill", tint: .orange)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("アラーム")
-                            Text(alarm ? "\(hm(start))に鳴らす（止めるまで）" : "\(isCheck ? "確認" : "開始")の時刻に鳴らす").font(.caption).foregroundStyle(.secondary)
+                            if alarm { Text("\(hm(start))に鳴らす（止めるまで）").font(.caption).foregroundStyle(.orange) }
                         }
                     }
                 }
@@ -439,25 +475,31 @@ struct EditorView: View {
                         RowIcon(symbol: "lock.iphone", tint: .red)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("スマホをロックする")
-                            Text(kind == .task ? "始めるまで、全面の画面と知らせが続きます" : "出発するまで、全面の画面と知らせが続きます")
-                                .font(.caption).foregroundStyle(.secondary)
+                            if lockPhone {
+                                Text(kind == .task ? "始めるまで全面の画面と知らせ" : "出発するまで全面の画面と知らせ")
+                                    .font(.caption).foregroundStyle(.red)
+                            }
                         }
                     }
                 }
                 .tint(.red)
             }
-        }
-        Section {
-            if kind == .event, let employerId, let employer = model.employer(employerId) {
-                Toggle("\(employer.name)の持ち物を含める", isOn: $includeWorkplaceBring)
-                if includeWorkplaceBring {
-                    ForEach(model.belongingsSelection(source: "workplace:\(employerId)")) { item in
-                        Label(item.name, systemImage: "briefcase").foregroundStyle(.secondary)
+            if kind == .task && hasTime && !isCheck {
+                Toggle(isOn: $autoStart.animation(.snappy)) {
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: "play.circle.fill", tint: .green)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("自動で開始")
+                            if autoStart { Text("\(hm(start))に実行中にします").font(.caption).foregroundStyle(.green) }
+                        }
                     }
                 }
+                .tint(.green)
+                .accessibilityIdentifier("editor.autoStart")
             }
-            BelongingsEditor(selection: $bring, spec: spec)
-        } header: { Text(kind == .event && employerId != nil ? "この予定で追加する持ち物" : "持ち物") }
+        }
+        EditorBelongingsCard(selection: $bring, spec: spec, title: title, employerId: kind == .event ? employerId : nil,
+                             includeWorkplace: $includeWorkplaceBring, tint: tint)
     }
 
     /// バイトのシフトか（種類が勤務シフト、またはアルバイトのカレンダー）
@@ -526,7 +568,7 @@ struct EditorView: View {
         Button { withAnimation(.snappy) { action() } } label: {
             Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 38)
+                .frame(maxWidth: .infinity, minHeight: 34)
                 .foregroundStyle(selected ? tint : .secondary)
                 .background(Capsule().fill(selected ? AnyShapeStyle(tint.opacity(0.15)) : AnyShapeStyle(Color(.secondarySystemGroupedBackground))))
                 .contentShape(Capsule())
@@ -604,15 +646,43 @@ struct EditorView: View {
         travel = commute.totalMinutes
     }
 
+    /// 授業：学校と、学校までの移動時間（前に入れた値・なければ自宅から調べる）。
+    /// シフト：勤務先の場所と移動時間（勤務先の通勤の設定・前のシフトの値・なければ自宅から調べる）。
+    /// 自分で入れた場所・移動時間は変えない
+    private func fillDefaultPlace() {
+        guard kind == .event, !allDay else { return }
+        if spec == .shift {
+            // 勤務先が1つだけなら、それを選ぶ
+            if employerId == nil, isNew, model.employers.count == 1 { employerId = model.employers.first?.id; return }
+            guard let id = employerId, let e = model.employer(id) else { return }
+            if place == nil { place = e.pay.workplacePlace(name: e.name) ?? PlaceValue(name: e.name) }
+            if travel == nil {
+                let remembered = (UserDefaults.standard.dictionary(forKey: Prefs.employerTravel) as? [String: Int])?[id]
+                travel = e.pay.commute?.totalMinutes ?? remembered
+            }
+        } else if spec == .class {
+            if place == nil { place = AppleMaps.school }
+            if travel == nil, let m = UserDefaults.standard.object(forKey: Prefs.classTravel) as? Int, m > 0 { travel = m }
+        } else { return }
+        // まだ移動時間が分からなければ、自宅から公共交通機関で調べる（＋余裕）
+        guard travel == nil, let p = place, !p.address.isEmpty || p.lat != nil else { return }
+        let arrive = start, target = p
+        Task { @MainActor in
+            guard let m = await AppleMaps.minutes(to: target, mode: .transit, arrival: arrive), travel == nil, place == target else { return }
+            withAnimation(.snappy) { travel = AppleMaps.withBuffer(m) }
+        }
+    }
+
     // MARK: オプション
 
     @ViewBuilder
     private var optionPage: some View {
         // 色は「オプション」へ（基本のページをすっきり）
-        Section("色") { colorStrip }
-        if kind == .event {
-            Section(model.calendars.count > 1 ? "誰の予定" : "カレンダー") { calendarChips }
-        } else {
+        Section {
+            colorStrip
+            if kind == .event { calendarChips }
+        } header: { Text(kind == .event ? (model.calendars.count > 1 ? "色と誰の予定" : "色とカレンダー") : "色") }
+        if kind == .task {
             Section {
                 Picker(selection: $taskCalendarId) {
                     Text("なし").tag(String?.none)
@@ -622,12 +692,11 @@ struct EditorView: View {
                 Toggle(isOn: $flagged) { rowLabel("フラグ", "flag.fill", .orange) }
             }
         }
-        if kind == .task && !(spec?.isExamLike ?? false) {
+        // 締切は種類を選んだタスクだけ（選んでいないときは出さない）
+        if kind == .task && spec != nil && !(spec?.isExamLike ?? false) {
             Section {
-                Toggle(isOn: $hasDeadline.animation()) { rowLabel("締切", "flag.checkered", .red) }.disabled(spec == nil)
-                if hasDeadline && spec != nil { DatePicker("締切", selection: $deadline) }
-            } footer: {
-                if spec == nil { Text("締切は「種類」を選ぶと設定できます（Web 版と同じ保存形式）。") }
+                Toggle(isOn: $hasDeadline.animation()) { rowLabel("締切", "flag.checkered", .red) }
+                if hasDeadline { DatePicker("締切", selection: $deadline) }
             }
         }
         Section {
@@ -635,11 +704,8 @@ struct EditorView: View {
                 RowIcon(symbol: "video.fill", tint: .green)
                 TextField("会議の URL（https://…）", text: $meetingUrl)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .foregroundStyle(meetingUrl.isEmpty || validURL(meetingUrl) ? Color.primary : Color.red)
             }
-        } footer: {
-            if !meetingUrl.isEmpty && !validURL(meetingUrl) { Text("https:// から始まる URL を入力してください").foregroundStyle(.red) }
-        }
-        Section {
             ForEach($links) { $l in
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("名前（任意）", text: $l.title)
@@ -649,15 +715,34 @@ struct EditorView: View {
                 }
             }
             .onDelete { links.remove(atOffsets: $0) }
-            Button { withAnimation { links.append(LinkItem()) } } label: { Label("リンクを追加", systemImage: "link.badge.plus") }
-        } header: { Text("リンク") }
-        Section("メモ") {
-            TextField("メモ", text: $notes, axis: .vertical).lineLimit(3...10)
+            Button { withAnimation { links.append(LinkItem()) } } label: {
+                HStack(spacing: 12) {
+                    RowIcon(symbol: "link", tint: .blue)
+                    Text("リンクを追加")
+                }
+            }
+        } header: { Text("会議とリンク") } footer: {
+            if !meetingUrl.isEmpty && !validURL(meetingUrl) { Text("https:// から始まる URL を入力してください").foregroundStyle(.red) }
+        }
+        // 15: メモ（見出しなし・しるし付き）
+        Section {
+            HStack(alignment: .top, spacing: 12) {
+                RowIcon(symbol: "note.text", tint: .yellow)
+                TextField("メモ", text: $notes, axis: .vertical).lineLimit(3...10)
+            }
         }
         if kind == .event && !allDay && rule == nil {
             Section {
-                Toggle(isOn: $hideAfterEnd) { rowLabel("終わったらすぐ隠す", "eye.slash.fill", .gray) }
-            } footer: { Text("終わった予定を、今日の時刻軸からすぐに消します。") }
+                Toggle(isOn: $hideAfterEnd) {
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: "eye.slash.fill", tint: .gray)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("終わったらすぐ隠す")
+                            Text("今日の時刻軸から消します").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -671,6 +756,7 @@ struct EditorView: View {
         } label: {
             row("カテゴリー", "tray.fill", .brown, value: category.isEmpty ? "なし" : category)
         }
+        .tint(.primary)
         .alert("新しいカテゴリー", isPresented: $newCategoryPrompt) {
             TextField("名前", text: $newCategory)
             Button("追加") { if !newCategory.trimmingCharacters(in: .whitespaces).isEmpty { category = newCategory.trimmingCharacters(in: .whitespaces) }; newCategory = "" }
@@ -685,7 +771,7 @@ struct EditorView: View {
             HStack(spacing: 10) {
                 Button { color = nil } label: {
                     ZStack {
-                        Circle().strokeBorder(Color(.separator), lineWidth: 1.5).frame(width: 30, height: 30)
+                        Circle().strokeBorder(Color(.separator), lineWidth: 1.5).frame(width: 28, height: 28)
                         Image(systemName: "slash.circle").foregroundStyle(.secondary)
                     }
                     .overlay(Circle().strokeBorder(color == nil ? Color.primary : .clear, lineWidth: 2).padding(-4))
@@ -694,8 +780,11 @@ struct EditorView: View {
                 .accessibilityLabel(kind == .event ? "カレンダーの色" : "色なし")
                 ForEach(Self.colors, id: \.self) { c in
                     Button { color = c } label: {
-                        Circle().fill(Color(hex: c)).frame(width: 30, height: 30)
-                            .overlay(Circle().strokeBorder(color == c ? Color.primary : .clear, lineWidth: 2).padding(-4))
+                        Circle().fill(Color(hex: c).gradient).frame(width: 28, height: 28)
+                            .overlay {
+                                if color == c { Image(systemName: "checkmark").font(.caption.weight(.heavy)).foregroundStyle(.white) }
+                            }
+                            .scaleEffect(color == c ? 1.12 : 1)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("色 \(c)")
@@ -703,6 +792,7 @@ struct EditorView: View {
                 }
             }
             .padding(.vertical, 6).padding(.horizontal, 4)
+            .animation(.snappy, value: color)
         }
     }
 
@@ -846,6 +936,7 @@ struct EditorView: View {
             spec = d?.id
             if kind == .task { icon = d.map { model.specSymbol($0.id) } ?? "book" }
         }
+        if kind == .task { autoStart = d.map { model.specSetting($0.id).autoStart } ?? false }
         if let d, d.isEvent == (kind == .event) {
             if kind == .task { isCheck = d.isCheck }
             if let m = model.specSetting(d.id).defaultMinutes { end = start.addingTimeInterval(TimeInterval(m * 60)) }
@@ -863,6 +954,7 @@ struct EditorView: View {
         if d.id == .assignment || d.id == .payment { hasDeadline = true }
         // 種類ごとの設定の既定（所要時間・通知・繰り返し）
         let st = model.specSetting(d.id)
+        if kind == .task { autoStart = st.autoStart }
         if let m = st.defaultMinutes { end = start.addingTimeInterval(TimeInterval(m * 60)) }
         if let n = st.notifyBefore { notifies = [n] }
         switch st.repeatRule {
@@ -886,6 +978,7 @@ struct EditorView: View {
     private struct Suggestion: Identifiable { var id: String { title }; var title: String; var minutes: Int?; var calendarId: String?; var place: PlaceValue?; var travel: Int? }
 
     private var suggestions: [Suggestion] {
+        if closing { return [] }
         let q = title.trimmingCharacters(in: .whitespaces)
         var seen = Set<String>(), out: [Suggestion] = []
         if kind == .event {
@@ -920,7 +1013,8 @@ struct EditorView: View {
                         Label(sg.title, systemImage: "clock.arrow.circlepath")
                             .font(.subheadline).lineLimit(1)
                             .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Capsule().fill(Color(.tertiarySystemFill)))
+                            .foregroundStyle(tint)
+                            .background(Capsule().fill(tint.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("前回と同じ長さ・カレンダー・場所で入力します")
@@ -934,7 +1028,7 @@ struct EditorView: View {
     /// 同じ名前のタスクに前回かかった時間（済んだもの・直近5回の中央の値）
     private var pastActualMinutes: (minutes: Int, count: Int)? {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return nil }
+        guard !closing, !name.isEmpty else { return nil }
         let xs = model.tasks.filter { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == name && $0.isDone && (isNew || $0.id != task.id) }
             .compactMap { t -> (EpochMs, Int)? in
                 guard let a = t.actualStart, let b = t.actualEnd, b > a else { return nil }
@@ -949,6 +1043,7 @@ struct EditorView: View {
 
     /// 時刻のバーに線で出す、その前後のほかの予定・タスクの時間
     private var busySpans: [TimeRangeBar.BusySpan] {
+        if closing { return [] }
         let s = model.time.ms(start)
         let from = s - 8 * HOUR, to = s + 12 * HOUR
         var out: [TimeRangeBar.BusySpan] = model.visibleEvents(from: from, to: to).compactMap { o -> TimeRangeBar.BusySpan? in
@@ -962,13 +1057,12 @@ struct EditorView: View {
         return out
     }
 
-    private var conflict: EventOccurrence? {
-        guard kind == .event, !allDay else { return nil }
-        let s = model.time.ms(start), e = model.time.ms(end)
-        guard e > s else { return nil }
-        return model.visibleEvents(from: s - HOUR, to: e + HOUR).first { o in
-            !o.event.allDay && o.start < e && s < o.end && (isNew || o.masterId != event.id)
-        }
+    /// 同じ時間の自分の予定・タスク（予定にもタスクにも同じ決まり）
+    private var conflicts: [ScheduleConflict] {
+        guard !closing, showsTime, !(kind == .event && allDay) else { return [] }
+        return model.conflicts(start: model.time.ms(start), end: model.time.ms(end),
+                               excludingEvent: kind == .event && !isNew ? event.id : nil,
+                               excludingTask: kind == .task && !isNew ? task.id : nil)
     }
 
     // MARK: 読み込みと保存
@@ -977,7 +1071,8 @@ struct EditorView: View {
         place = PlaceValue(extra?["place"])
         travel = extra?["travelMinutes"]?.intValue.map(Int.init)
         meetingUrl = extra?["meetingUrl"]?.stringValue ?? ""
-        notifies = extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) } ?? []
+        // 入れていない予定・タスクは既定（ちょうどと5分前）として見せる（保存しても既定のまま）
+        notifies = extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) } ?? (model.notificationsEnabled ? Array(Set([0, model.notifyMinutesBefore])).sorted() : [])
         links = extra?["urls"]?.arrayValue?.compactMap { v in
             guard let u = v["url"]?.stringValue else { return nil }
             return LinkItem(id: v["id"]?.stringValue ?? UUID().uuidString, title: v["title"]?.stringValue ?? "", url: u)
@@ -985,6 +1080,7 @@ struct EditorView: View {
         color = extra?["color"]?.stringValue
         alarm = extra?["alarm"]?.boolValue ?? false
         lockPhone = extra?["lockPhone"]?.boolValue ?? false
+        autoStart = extra?["autoStart"]?.boolValue ?? false
         details = extra?["spec"]?["details"]?.objectValue ?? [:]
         // 持ち物は1か所に：以前の種類の項目（授業・通院の「持ち物」、旅行の「持ち物」）もここへまとめる
         bring = model.belongingsSelection(source: kind == .event ? "event:\(event.id)" : "task:\(task.id)")
@@ -999,7 +1095,7 @@ struct EditorView: View {
         [title, notes, spec?.rawValue ?? "", details.keys.sorted().map { "\($0)=\(String(describing: details[$0]))" }.joined(separator: ","), "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
          "\(hasDeadline)", "\(deadline.timeIntervalSince1970)", "\(estimate)", "\(hasEstimate)", calendarId, "\(String(describing: rule))", place?.name ?? "", "\(travel ?? -1)",
          "\(notifies)", meetingUrl, "\(links.map { $0.title + $0.url })", color ?? "", category, hideAfterEnd ? "1" : "0", subjectName, room, flagged ? "1" : "0", icon,
-         alarm ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", studioValues.keys.sorted().map { "\($0)=\(String(describing: studioValues[$0]))" }.joined(separator: ","), taskCalendarId ?? "", place?.address ?? "", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
+         alarm ? "1" : "0", autoStart ? "1" : "0", lockPhone ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", studioValues.keys.sorted().map { "\($0)=\(String(describing: studioValues[$0]))" }.joined(separator: ","), taskCalendarId ?? "", place?.address ?? "", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
     }
     private var hasChanges: Bool { loaded && !initialSignature.isEmpty && signature != initialSignature }
 
@@ -1027,7 +1123,7 @@ struct EditorView: View {
             if let d = t.deadline { hasDeadline = true; deadline = model.time.date(d) }
             if let m = t.estimateMinutes { hasEstimate = true; estimate = m }
             loadCommon(t.extra)
-            if notifies.isEmpty, let n = t.notifyMinutesBefore { notifies = [n] }
+            if t.extra?["notifies"] == nil, let n = t.notifyMinutesBefore { notifies = Array(Set([0, n])).sorted() }
         } else if let id = seed.eventId, let e = model.events.first(where: { $0.id == id }) {
             isNew = false; kind = .event; event = e
             title = e.title; notes = e.notes; spec = e.specType; calendarId = e.calendarId
@@ -1046,7 +1142,9 @@ struct EditorView: View {
         } else {
             titleFocused = true
             calendarId = model.calendars.first?.id ?? "cal-general"
-            if model.notifyMinutesBefore > 0 && model.notificationsEnabled { notifies = [model.notifyMinutesBefore] }
+            // 通知の既定：開始ちょうどと5分前（すべての予定・タスク）
+            if model.notificationsEnabled { notifies = Array(Set([0, model.notifyMinutesBefore])).sorted() }
+            if spec != nil { fillDefaultPlace() }
         }
     }
 
@@ -1059,7 +1157,8 @@ struct EditorView: View {
         extra["travelMinutes"] = travel.map { .number(Double($0)) }
         let url = meetingUrl.trimmingCharacters(in: .whitespaces)
         extra["meetingUrl"] = url.isEmpty ? nil : .string(url)
-        extra["notifies"] = notifies.isEmpty ? nil : .array(notifies.sorted().map { .number(Double($0)) })
+        // 「通知なし」も残す（空なら既定の「5分前とちょうど」に戻さない）
+        extra["notifies"] = .array(notifies.sorted().map { .number(Double($0)) })
         let ls = links.filter { !$0.url.trimmingCharacters(in: .whitespaces).isEmpty }
         extra["urls"] = ls.isEmpty ? nil : .array(ls.map { .object(["id": .string($0.id), "title": .string($0.title), "url": .string($0.url.trimmingCharacters(in: .whitespaces))]) })
         extra["spec"] = specJSON(extra["spec"], dueAt: dueAt)
@@ -1070,6 +1169,7 @@ struct EditorView: View {
         }
         if kind == .event { extra["shiftPending"] = isShiftKind && shiftPending ? .bool(true) : nil }
         extra["alarm"] = kind == .task && alarm && (isCheck || hasTime) ? .bool(true) : nil
+        extra["autoStart"] = kind == .task && autoStart && hasTime && !isCheck ? .bool(true) : nil
         extra["lockPhone"] = lockPhone && ((kind == .task && hasTime && !isCheck) || (kind == .event && !allDay)) ? .bool(true) : nil
         extra["bring"] = .array(bring.map { .string($0.name) })
         extra["belongingIDs"] = .array(bring.map { .string($0.id) })
@@ -1091,6 +1191,7 @@ struct EditorView: View {
             page = .special; error = "「\(miss.label)」を入力してください"; return
         }
         let ok: Bool
+        closing = true
         if kind == .event {
             // 開いている間に別の所で変わった内容（中止した回・取り込み元の情報など）を消さないよう、最新を土台にする
             let before = isNew ? nil : (model.repo.event(event.id) ?? event)
@@ -1117,11 +1218,16 @@ struct EditorView: View {
             e.extra = mergeExtra(e.extra, dueAt: nil)
             // 保存は振って元に戻せる（追加は消す、変更は開く前の内容へ）
             let newId = e.id
+            // 時刻・移動時間を変えた予定の日は、朝の準備を新しい出発に合わせて置き直す（まだ始めていない自動の朝だけ）
+            let moved = !e.allDay && (before.map { $0.start != e.start || $0.extra?["travelMinutes"] != e.extra?["travelMinutes"] } ?? true)
             ok = model.perform(isNew ? "「\(name)」を追加しました" : "変更を保存しました", undo: {
                 if let before { try model.repo.saveEvent(before, isNew: false) } else { try model.repo.deleteEvent(newId) }
-            }) { try model.repo.saveEvent(e, isNew: isNew, belongings: bring) }
-            // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる
-            if ok, place != nil, travel == nil { model.fillTravel(eventId: e.id) }
+            }) {
+                try model.repo.saveEvent(e, isNew: isNew, belongings: bring)
+                if moved { try model.repo.releaseAutoMorning(day: e.start, time: model.time) }
+            }
+            // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる（閉じてから）
+            if ok, place != nil, travel == nil { let id = e.id; DispatchQueue.main.async { model.fillTravel(eventId: id) } }
         } else {
             // 開いている間に進んだ状態（開始・完了・実績・確認）を、古い内容で上書きしない
             let before = isNew ? nil : (model.tasks.first { $0.id == task.id } ?? task)
@@ -1133,7 +1239,8 @@ struct EditorView: View {
             t.icon = icon
             t.category = category.isEmpty ? nil : category
             t.calendarId = taskCalendarId
-            t.notifyMinutesBefore = notifies.sorted().first
+            // 前もっての通知（「ちょうど」は開始の時刻にいつも知らせる）
+            t.notifyMinutesBefore = notifies.filter { $0 > 0 }.max() ?? (notifies.isEmpty ? nil : 0)
             if isCheck {
                 t.checkAt = model.time.ms(start); t.plannedStart = nil; t.plannedEnd = nil
             } else if hasTime {
@@ -1161,15 +1268,21 @@ struct EditorView: View {
             }) { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
         }
         if ok {
-            rememberPlace()
             saved += 1
             dismiss()
+            // 場所の履歴は閉じてから（設定の保存でもう一度読み直すため、閉じるのを待たせない）
+            let p = place
+            DispatchQueue.main.async { rememberPlace(p) }
+        } else {
+            closing = false
         }
     }
 
     /// 使った場所を履歴の先頭に（Web 版の placeHistory と同じ）
-    private func rememberPlace() {
+    private func rememberPlace(_ place: PlaceValue?) {
         guard let p = place, p.name != "自宅" else { return }
+        // 同じ場所が先頭なら保存しない（読み直しを1回減らす）
+        if let first = model.settings.placeHistory.first.flatMap({ PlaceValue($0) }), first.name == p.name, first.address == p.address { return }
         model.updateSettings { s in
             s.placeHistory = [p.json] + s.placeHistory.filter { PlaceValue($0)?.name != p.name }
         }

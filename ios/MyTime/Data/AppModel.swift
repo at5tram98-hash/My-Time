@@ -342,6 +342,13 @@ final class AppModel {
     /// ほかの人の予定をうすく出すか（「表示と動き」で選ぶ）
     func dimOther(_ calendarId: String?) -> Bool { isOtherPerson(calendarId) && (Prefs.dimOthers || Prefs.minimizeOthers) }
     /// 「自分」の予定だけ（今日の画面・朝の目安。カレンダーの表示の切り替えに関係なく出す）
+    /// 時間の重なり（自分の予定と時刻を決めたタスク。決まりは ScheduleConflicts に1つ）
+    func conflicts(start: EpochMs, end: EpochMs, excludingEvent: String? = nil, excludingTask: String? = nil) -> [ScheduleConflict] {
+        ScheduleConflicts.find(start: start, end: end, events: myEvents(from: start - DAY, to: end + HOUR),
+                               tasks: tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId },
+                               excludingEvent: excludingEvent, excludingTask: excludingTask)
+    }
+
     func myEvents(from: EpochMs, to: EpochMs, includeStruck: Bool = false) -> [EventOccurrence] {
         let hiddenTypes = Set(specDisplay.filter { $0.value == "hidden" }.map(\.key))
         let all = expandAll(events, from: from, to: to, time: time)

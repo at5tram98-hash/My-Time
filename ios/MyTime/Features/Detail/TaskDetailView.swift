@@ -154,6 +154,12 @@ struct TaskDetailView: View {
                             if task.flagged { StatusPill(text: "フラグ", color: .orange, symbol: "flag.fill") }
                         }
                         Text(when(task)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().multilineTextAlignment(.center)
+                        // 同じ時間の予定・タスク（入力の画面と同じ決まり）
+                        if !task.isDone, let ps = task.plannedStart, let pe = task.plannedEnd,
+                           let c = ScheduleConflicts.summary(model.conflicts(start: ps, end: pe, excludingTask: task.id), time: model.time) {
+                            Label(c, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
+                        }
                         // 済んだタスク：予定の終わりと比べて、どれだけ早く／おそく終えたか
                         if task.isDone, task.kind == .do, let pe = task.plannedEnd, let ae = task.actualEnd {
                             let diff = Int((ae - pe) / MINUTE)

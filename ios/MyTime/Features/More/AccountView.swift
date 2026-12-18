@@ -25,6 +25,9 @@ struct AccountView: View {
             Section {
                 labeled("自宅", "house.fill", .orange) { TextField("住所", text: $home).multilineTextAlignment(.trailing).textContentType(.fullStreetAddress) }
                 labeled(school.isEmpty ? "学校" : school, "building.columns.fill", .indigo) { TextField("住所", text: $schoolAddress).multilineTextAlignment(.trailing).textContentType(.fullStreetAddress) }
+                NavigationLink { SchoolCommuteView() } label: {
+                    HStack(spacing: 12) { RowIcon(symbol: "tram.fill", tint: .teal); Text("通学の移動時間") }
+                }
             } header: { Text("よく行く場所") } footer: { Text("予定の「場所と移動」で、最初に候補として出ます。") }
 
             Section {

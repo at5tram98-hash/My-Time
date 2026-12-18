@@ -672,7 +672,7 @@ struct BelongingsEditor: View {
     }
 }
 
-private struct BelongingsPicker: View {
+struct BelongingsPicker: View {
     @Binding var selection: [BelongingItem]
     var spec: SpecTypeId?
     @Environment(AppModel.self) private var model
