@@ -305,6 +305,24 @@ struct RootView: View {
                     e.recurrence = .init(freq: .daily)
                     model.perform { try model.repo.saveEvent(e, isNew: true) }
                     router.open(.event("recur-test@\(model.time.addDays(d0, 1) + 10 * HOUR)"))
+                } else if route == "subSchedule" && args.contains("-inMemory") {
+                    // 詳細スケジュールの入った、いま最中の予定（見た目の確認用）
+                    let s0 = model.now / (5 * MINUTE) * (5 * MINUTE) - 35 * MINUTE
+                    var e = MTEvent.make(title: "研究発表会", calendarId: MTCalendar.selfId, start: s0, end: s0 + 2 * HOUR, now: model.now, id: "sub-test")
+                    let xs: [SubItem] = [
+                        .init(id: "s1", lane: .event, title: "受付", startMin: 0, endMin: 15),
+                        .init(id: "s2", lane: .event, title: "開会のあいさつ", startMin: 15, endMin: 25),
+                        .init(id: "s3", lane: .event, title: "発表（1人目）", startMin: 25, endMin: 50, place: "大講義室"),
+                        .init(id: "s4", lane: .event, title: "発表（2人目）", startMin: 50, endMin: 75),
+                        .init(id: "s5", lane: .event, title: "休憩", startMin: 75, endMin: 85),
+                        .init(id: "s6", lane: .event, title: "質疑応答", startMin: 85, endMin: 120),
+                        .init(id: "t1", lane: .task, title: "資料を開く", startMin: 0, endMin: 10, done: true),
+                        .init(id: "t2", lane: .task, title: "メモを取る", startMin: 25, endMin: 75),
+                        .init(id: "t3", lane: .task, title: "質問する", startMin: 90, endMin: 100),
+                    ]
+                    e.extra = SubSchedule.write(xs, into: .object(["place": .object(["name": .string("本館3階")])]))
+                    model.perform { try model.repo.saveEvent(e, isNew: true) }
+                    router.open(.event("sub-test"))
                 } else if route == "newShift" && args.contains("-inMemory") {
                     // 勤務先が1つあるときの新しいシフト（場所と移動が最初から入るかの確認用）
                     var made: MTEmployer?

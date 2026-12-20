@@ -17,61 +17,56 @@ struct EventDayPreview: View {
     @Environment(AppModel.self) private var model
     private let gutter: CGFloat = 44
 
-    /// 表示する時間の範囲：予定の30分前の正時から、終わりの30分後まで（3〜9時間）
-    private var window: (start: EpochMs, hours: Int) {
-        let t = model.time
-        let d0 = t.startOfDay(start)
-        let firstHour = max(0, (t.minutesOfDay(start) - 30) / 60)
-        let ws = d0 + EpochMs(firstHour) * HOUR
-        let hours = min(9, max(3, Int(((end + 30 * MINUTE) - ws + HOUR - 1) / HOUR)))
-        return (ws, hours)
+    /// 表示する時間の範囲：予定の15分前〜15分後を、30分ごとにそろえる（2〜9時間）。上下の余白を作りすぎない
+    private var window: (start: EpochMs, end: EpochMs) {
+        let half = 30 * MINUTE
+        let ws = (start - 15 * MINUTE) / half * half
+        var we = (end + 15 * MINUTE + half - 1) / half * half
+        we = min(ws + 9 * HOUR, max(ws + 2 * HOUR, we))
+        return (ws, we)
     }
+
+    /// 上下の目盛りの文字が切れないための余白
+    private let pad: CGFloat = 9
 
     var body: some View {
         let w = window
+        let hours = Double(w.end - w.start) / Double(HOUR)
         // 小さめに（予定の詳細の中の見本。詳しくは押して開く）
-        let hourH: CGFloat = min(60, max(36, 220 / CGFloat(w.hours)))
-        let winEnd = w.start + EpochMs(w.hours) * HOUR
+        let hourH: CGFloat = min(64, max(38, 230 / CGFloat(hours)))
         let items = SubSchedule.items(event.extra)
         let total = max(1, Int((end - start) / MINUTE))
         let now = model.now
         let nowMin = Int((now - start) / MINUTE)
         let current = now >= start && now < end ? SubSchedule.current(items, minute: nowMin) : nil
-        let y: (EpochMs) -> CGFloat = { CGFloat(max(w.start, min(winEnd, $0)) - w.start) / CGFloat(HOUR) * hourH }
-        VStack(alignment: .leading, spacing: 6) {
+        let y: (EpochMs) -> CGFloat = { pad + CGFloat(max(w.start, min(w.end, $0)) - w.start) / CGFloat(HOUR) * hourH }
+        let showNow = now >= w.start && now < w.end && !struck
+        VStack(alignment: .leading, spacing: 8) {
             GeometryReader { g in
-                let width = g.size.width - gutter - 4
+                let width = g.size.width - gutter
                 ZStack(alignment: .topLeading) {
-                    grid(hours: w.hours, hourH: hourH, firstHour: model.time.minutesOfDay(w.start) / 60)
+                    grid(window: w, y: y, width: g.size.width)
                     // この予定の札
-                    let top = y(start), h = max(28, y(end) - top)
-                    let blockW = width
-                    // 今の時刻の赤い線（札の下に引く。札の中は、過ぎた分を少し暗くして白い線で示す＝名前に線が重ならない）
-                    if now >= w.start && now < winEnd {
-                        HStack(spacing: 0) {
-                            Circle().fill(.red).frame(width: 7, height: 7)
-                            Rectangle().fill(.red).frame(height: 1.2)
-                        }
-                        .offset(x: gutter - 3, y: y(now) - 3.5)
-                        .allowsHitTesting(false)
-                    }
-                    eventBlock(items: items, total: total, current: current, width: blockW, height: h,
+                    let top = y(start), h = max(30, y(end) - top)
+                    eventBlock(items: items, total: total, current: current, width: width, height: h,
                                nowY: now > start && now < end && !struck ? y(now) - top : nil)
                         .offset(x: gutter, y: top)
-                    if now >= w.start && now < winEnd {
-                        // 時刻の欄に、いまの時刻を赤い札で（日の表示とそろえる）
+                    if showNow {
+                        // 今の時刻：時刻の欄に赤い札、札の上は細い線（日の表示とそろえる）
+                        Rectangle().fill(.red).frame(width: width, height: 1.2)
+                            .offset(x: gutter, y: y(now) - 0.6)
+                            .allowsHitTesting(false)
                         Text(model.hm(now)).font(.system(size: 10, weight: .bold)).monospacedDigit().foregroundStyle(.white)
                             .padding(.horizontal, 4).padding(.vertical, 1.5)
                             .background(Capsule().fill(.red))
-                            .frame(width: gutter - 2, alignment: .trailing)
+                            .frame(width: gutter - 3, alignment: .trailing)
                             .offset(y: y(now) - 8)
                             .allowsHitTesting(false)
                     }
                 }
                 .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
-                .clipped()
             }
-            .frame(height: hourH * CGFloat(w.hours))
+            .frame(height: pad * 2 + hourH * CGFloat(hours))
             // 今と次（あるときだけ。説明の文は出さない）
             if !struck, let line = nowNext(items: items, nowMin: nowMin, current: current) {
                 Label(line.text, systemImage: line.symbol).labelStyle(CompactLabel())
@@ -80,40 +75,44 @@ struct EventDayPreview: View {
                     .padding(.leading, gutter)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText(items))
         .accessibilityHint("詳細スケジュールを開きます")
     }
 
-    private func grid(hours: Int, hourH: CGFloat, firstHour: Int) -> some View {
-        VStack(spacing: 0) {
-            ForEach(0..<hours, id: \.self) { i in
-                HStack(alignment: .top, spacing: 6) {
-                    Text("\((firstHour + i) % 24):00").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                        .frame(width: gutter - 6, alignment: .trailing)
-                        // 一番上の時刻は枠で切れないよう、線の下に置く
-                        .offset(y: i == 0 ? 1 : -6)
-                    Rectangle().fill(Color(.separator).opacity(0.6)).frame(height: 0.5)
+    /// 正時の線と時刻（範囲の中の正時だけ）。30分の線はごくうすく
+    private func grid(window w: (start: EpochMs, end: EpochMs), y: @escaping (EpochMs) -> CGFloat, width: CGFloat) -> some View {
+        let half: EpochMs = 30 * MINUTE
+        let first: EpochMs = (w.start + half - 1) / half * half
+        let marks: [EpochMs] = Array(stride(from: first, through: w.end, by: Int(half)))
+        return ZStack(alignment: .topLeading) {
+            ForEach(marks, id: \.self) { t in
+                let hour = model.time.minutesOfDay(t) % 60 == 0
+                if hour {
+                    Text("\(model.time.minutesOfDay(t) / 60):00").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        .frame(width: gutter - 8, alignment: .trailing)
+                        .offset(y: y(t) - 7)
                 }
-                .frame(height: hourH, alignment: .top)
+                Rectangle().fill(Color(.separator).opacity(hour ? 0.6 : 0.22)).frame(width: width - gutter, height: 0.5)
+                    .offset(x: gutter, y: y(t))
             }
         }
-        .padding(.top, 0)
         .accessibilityHidden(true)
     }
 
     /// 予定の札。詳細スケジュールがあれば、その中に名前と時刻を並べる（左＝予定、右＝タスク）
     @ViewBuilder
     private func eventBlock(items: [SubItem], total: Int, current: SubItem?, width: CGFloat, height: CGFloat, nowY: CGFloat? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let fill: AnyShapeStyle = struck ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(tint.gradient)
         let fg: Color = struck ? .secondary : .white
         ZStack(alignment: .topLeading) {
             shape.fill(fill)
             if let nowY {
-                Rectangle().fill(Color.black.opacity(0.18)).frame(width: width, height: max(0, nowY))
+                // 過ぎた時間は少し暗く
+                Rectangle().fill(Color.black.opacity(0.16)).frame(width: width, height: max(0, nowY))
             }
             if items.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
@@ -133,15 +132,16 @@ struct EventDayPreview: View {
                 .frame(width: width, height: height, alignment: .topLeading)
             } else {
                 let cols = SubSchedule.columns(items)
-                let laneW = (width - 12) / 2
+                let inset: CGFloat = 4
+                let laneW = (width - inset * 3) / 2
                 let scale = height / CGFloat(total)
                 ForEach(items) { it in
                     let c = cols[it.id] ?? (0, 1)
-                    let x = 4 + (it.lane == .event ? 0 : laneW + 4) + laneW * CGFloat(c.col) / CGFloat(c.of)
-                    let h = max(3, CGFloat(it.minutes) * scale - 1.5)
+                    let x = inset + (it.lane == .event ? 0 : laneW + inset) + laneW * CGFloat(c.col) / CGFloat(c.of)
+                    let h = max(4, CGFloat(it.minutes) * scale - 2)
                     subRow(it, isCurrent: current?.id == it.id, height: h)
-                        .frame(width: max(8, laneW / CGFloat(c.of) - 2), height: h, alignment: .topLeading)
-                        .offset(x: x, y: CGFloat(it.startMin) * scale + 0.75)
+                        .frame(width: max(8, laneW / CGFloat(c.of) - (c.of > 1 ? 2 : 0)), height: h)
+                        .offset(x: x, y: CGFloat(it.startMin) * scale + 1)
                 }
             }
         }
@@ -149,29 +149,38 @@ struct EventDayPreview: View {
         .clipShape(shape)
     }
 
-    /// 詳細スケジュールの1件（高さに入るだけ：名前→時刻）
+    /// 詳細スケジュールの1件（札いっぱいに色を敷き、高さに入るだけ：名前→時刻）
     private func subRow(_ it: SubItem, isCurrent: Bool, height: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         let isTask = it.lane == .task
-        return HStack(alignment: .top, spacing: 3) {
-            if height >= 14 {
-                if isTask {
-                    Image(systemName: it.done ? "checkmark.circle.fill" : "circle").font(.system(size: 9, weight: .bold))
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(it.title).font(.system(size: 11, weight: .semibold)).lineLimit(height >= 34 ? 2 : 1).strikethrough(it.done)
-                    if height >= 28 {
-                        Text(model.hm(start + EpochMs(it.startMin) * MINUTE)).font(.system(size: 9)).monospacedDigit().opacity(0.8)
+        let dim = struck || it.done
+        let fill: AnyShapeStyle = dim ? AnyShapeStyle(Color.white.opacity(0.10))
+            : isCurrent ? AnyShapeStyle(Color.white)
+            : AnyShapeStyle(Color.white.opacity(isTask ? 0.14 : 0.24))
+        return ZStack(alignment: .topLeading) {
+            shape.fill(fill)
+            if isTask && !dim && !isCurrent {
+                shape.strokeBorder(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
+            }
+            if height >= 13 {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    if isTask {
+                        Image(systemName: it.done ? "checkmark.circle.fill" : "circle").font(.system(size: 8.5, weight: .bold))
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(it.title).font(.system(size: 11, weight: .semibold)).lineLimit(height >= 36 ? 2 : 1).strikethrough(it.done)
+                        if height >= 28 {
+                            Text(model.hm(start + EpochMs(it.startMin) * MINUTE)).font(.system(size: 9, weight: .medium)).monospacedDigit().opacity(0.8)
+                        }
                     }
                 }
+                .padding(.horizontal, 5)
+                .padding(.vertical, height >= 22 ? 3 : 0)
+                .frame(maxHeight: .infinity, alignment: height >= 22 ? .topLeading : .leading)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 4).padding(.vertical, height >= 14 ? 2 : 0)
-        .foregroundStyle(struck || it.done ? Color.secondary : isCurrent ? tint : Color.white)
-        .background(shape.fill(struck || it.done ? AnyShapeStyle(Color(.systemBackground).opacity(0.55)) : isCurrent ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.white.opacity(isTask ? 0.18 : 0.28))))
-        .overlay { if isTask && !it.done && !struck && !isCurrent { shape.strokeBorder(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2])) } }
-        .shadow(color: isCurrent ? .black.opacity(0.18) : .clear, radius: 3, y: 1)
+        .foregroundStyle(dim ? Color.white.opacity(0.6) : isCurrent ? tint : Color.white)
+        .shadow(color: isCurrent ? .black.opacity(0.2) : .clear, radius: 3, y: 1)
     }
 
     private func nowNext(items: [SubItem], nowMin: Int, current: SubItem?) -> (text: String, symbol: String, current: Bool)? {
@@ -238,10 +247,13 @@ struct SubScheduleView: View {
                         let laneW = (g.size.width - Self.gutter - 8) / 2
                         ZStack(alignment: .topLeading) {
                             grid
-                            // 予定の時間（うすい色）
-                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.07))
-                                .frame(width: laneW * 2 + 4, height: CGFloat(total / SubSchedule.step) * unit)
-                                .offset(x: Self.gutter, y: 0)
+                            // 予定の時間：レーンごとにうすい下地（左＝予定、右＝タスク）
+                            ForEach(SubItem.Lane.allCases, id: \.self) { l in
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(l == .event ? tint.opacity(0.08) : Color(.secondarySystemFill).opacity(0.5))
+                                    .frame(width: laneW, height: CGFloat(total / SubSchedule.step) * unit)
+                                    .offset(x: Self.gutter + laneX(l, laneW), y: 0)
+                            }
                             emptyArea(laneW: laneW)
                             let cols = SubSchedule.columns(items)
                             ForEach(items) { it in
@@ -366,27 +378,34 @@ struct SubScheduleView: View {
                         Text("\(model.time.dayLabel(start)) \(model.hm(start))〜\(model.hm(end))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     Spacer()
-                    // 予定の時間のうち、まだ何も入れていない時間
+                    // 予定の時間のうち、まだ何も入れていない時間（あるときだけ）
                     let used = Set(items.filter { $0.lane == .event }.flatMap { Array(stride(from: $0.startMin, to: $0.endMin, by: SubSchedule.step)) }).count * SubSchedule.step
-                    Text("空き \(durationLabel(max(0, total - used)))").font(.caption.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+                    if !items.isEmpty, total - used > 0 {
+                        Text("空き \(durationLabel(total - used))").font(.caption.weight(.semibold)).foregroundStyle(tint).monospacedDigit()
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(tint.opacity(0.12)))
+                    }
                 }
             }
             nowBar
+            // レーンの見出し（下の列とそろえる。押せる物に見えないよう、文字だけ）
             HStack(spacing: 4) {
-                Color.clear.frame(width: Self.gutter - 4)
+                Color.clear.frame(width: Self.gutter - 16)
                 ForEach(SubItem.Lane.allCases, id: \.self) { l in
                     let xs = items.filter { $0.lane == l }
-                    Label(l == .event ? "予定 \(xs.count)" : "タスク \(xs.filter(\.done).count)/\(xs.count)", systemImage: l == .event ? "calendar" : "checklist")
-                        .monospacedDigit()
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color(.tertiarySystemFill)))
+                    HStack(spacing: 4) {
+                        Image(systemName: l == .event ? "calendar" : "checklist").font(.caption2.weight(.bold)).foregroundStyle(l == .event ? tint : .secondary)
+                        Text(l.label).font(.caption.weight(.semibold))
+                        Text(l == .event ? "\(xs.count)" : "\(xs.filter(\.done).count)/\(xs.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 6)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.top, 8).padding(.bottom, 6)
         .fixedSize(horizontal: false, vertical: true)
         .background(.bar)
     }
@@ -433,24 +452,39 @@ struct SubScheduleView: View {
     /// よく使う名前（押すと、選んだレーンの最後の後ろに15分で足す）
     private var quickBar: some View {
         let names = quickNames
-        return VStack(spacing: 6) {
-            Picker("足すレーン", selection: $quickLane) {
-                ForEach(SubItem.Lane.allCases, id: \.self) { Text($0.label).tag($0) }
+        return HStack(spacing: 8) {
+            // 足すレーン（予定／タスク）
+            HStack(spacing: 2) {
+                ForEach(SubItem.Lane.allCases, id: \.self) { l in
+                    Button { withAnimation(.snappy(duration: 0.2)) { quickLane = l } } label: {
+                        Image(systemName: l == .event ? "calendar" : "checklist")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(quickLane == l ? .white : .secondary)
+                            .frame(width: 36, height: 32)
+                            .background { if quickLane == l { Capsule().fill(l == .event ? tint : Color.gray) } }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(l.label)
+                }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
+            .padding(2)
+            .background(Capsule().fill(Color(.tertiarySystemFill)))
+            .padding(.leading, 12)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(names, id: \.self) { n in
                         Button { quickAdd(n) } label: {
-                            Label(n, systemImage: "plus").font(.subheadline)
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .glass(Capsule(), interactive: true)
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus").font(.caption.weight(.bold)).foregroundStyle(quickLane == .event ? tint : .secondary)
+                                Text(n).font(.subheadline)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .glass(Capsule(), interactive: true)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.trailing, 12)
             }
         }
         .padding(.vertical, 8)
@@ -461,7 +495,9 @@ struct SubScheduleView: View {
     /// 前に使った名前（ほかの予定の詳細スケジュールから）と、よくある名前
     private var quickNames: [String] {
         var count: [String: Int] = [:]
-        for e in model.events { for it in SubSchedule.items(e.extra) where it.lane == quickLane && !it.title.isEmpty { count[it.title, default: 0] += 1 } }
+        // この予定にもうある名前（「発表（2人目）」など、その回だけの名前）は出さない。休憩などの決まった名前は出す
+        let here = Set(items.map(\.title))
+        for e in model.events where e.id != eventId { for it in SubSchedule.items(e.extra) where it.lane == quickLane && !it.title.isEmpty && !here.contains(it.title) { count[it.title, default: 0] += 1 } }
         let used = count.sorted { $0.value > $1.value }.map(\.key)
         let base = quickLane == .event ? ["移動", "受付", "準備", "休憩", "昼ごはん", "片付け", "振り返り"] : ["資料を開く", "メモを取る", "質問する", "写真を撮る", "提出する", "連絡する"]
         var seen = Set<String>()
@@ -500,14 +536,23 @@ struct SubScheduleView: View {
             ForEach(0...(total / SubSchedule.step), id: \.self) { i in
                 let m = i * SubSchedule.step
                 let t = start + EpochMs(m) * MINUTE
-                let hour = model.time.minutesOfDay(t) % 60 == 0
+                let mod = model.time.minutesOfDay(t) % 60
+                let hour = mod == 0
+                // 時計の15分ごと（0:00・0:15…）に時刻。広げたときは5分ごとにも。始まりの時刻はいつも出す
+                let quarter = mod % 15 == 0
+                // いまの時刻の赤い札と重なる時刻は出さない
+                let nowM = Int((model.now - start) / MINUTE)
+                let nearNow = nowM >= 0 && nowM < total && CGFloat(abs(m - nowM)) / 5 * unit < 15
+                // 始まりの時刻は、すぐ下の15分の時刻と詰まるときは出さない
+                let startLabel = m == 0 && CGFloat((15 - mod % 15) % 15) / 5 * unit >= 26
+                let label = (quarter || startLabel || unit >= 26) && !nearNow
                 HStack(alignment: .top, spacing: 6) {
-                    Text(m % 15 == 0 || unit >= 22 ? model.hm(t) : "")
-                        .font(hour ? .caption.weight(.semibold) : .caption2)
-                        .foregroundStyle(hour ? .primary : .secondary).monospacedDigit()
+                    Text(label ? model.hm(t) : "")
+                        .font(hour ? .caption.weight(.semibold) : quarter || m == 0 ? .caption2 : .system(size: 9))
+                        .foregroundStyle(hour ? .primary : quarter || m == 0 ? .secondary : .tertiary).monospacedDigit()
                         .frame(width: Self.gutter - 8, alignment: .trailing)
                         .offset(y: -7)
-                    Rectangle().fill(Color(.separator).opacity(hour ? 0.9 : m % 15 == 0 ? 0.5 : 0.18)).frame(height: hour ? 0.8 : 0.5)
+                    Rectangle().fill(Color(.separator).opacity(hour ? 0.9 : quarter ? 0.45 : 0.15)).frame(height: hour ? 0.8 : 0.5)
                 }
                 .frame(height: unit, alignment: .top)
                 .id("m\(m)")
@@ -675,44 +720,15 @@ private struct SubBlock: View {
 
     var body: some View {
         let g = ghost
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let isEvent = g.lane == .event
         let color = item.color.map { Color(hex: $0) } ?? tint
         let h = CGFloat(item.minutes) / CGFloat(SubSchedule.step) * unit
-        HStack(alignment: .top, spacing: 0) {
-            if !isEvent { Rectangle().fill(color).frame(width: 4) }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    if !isEvent {
-                        Button(action: onToggle) {
-                            Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? .green : color)
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.done ? "済み" : "まだ")
-                    }
-                    Text(item.title).lineLimit(h > 40 ? 2 : 1).strikethrough(item.done)
-                }
-                .font(.caption.weight(.semibold))
-                if h > 26 || active || resizing {
-                    Text("\(model.hm(base + EpochMs(g.startMin) * MINUTE))〜\(model.hm(base + EpochMs(g.endMin) * MINUTE))・\(g.minutes)分")
-                        .font(.caption2).monospacedDigit().opacity(0.85)
-                }
-                if h > 44, let p = item.place, !p.isEmpty {
-                    Label(p, systemImage: "mappin").labelStyle(CompactLabel()).font(.caption2).lineLimit(1).opacity(0.85)
-                }
-            }
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .foregroundStyle(isEvent ? Color.white : Color.primary)
-        .background {
-            if isEvent { shape.fill(color.gradient.opacity(item.done ? 0.45 : 0.92)) }
-            else { shape.fill(Color(.secondarySystemGroupedBackground)).shadow(color: .black.opacity(0.08), radius: 2, y: 1) }
-        }
-        .overlay { if !isEvent { shape.strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5) } }
-        .clipShape(shape)
+        // いま最中の予定だけ色を塗って目立たせる。ほかは純正カレンダーのような、うすい色＋左の色の帯
+        let nowMin = Int((model.now - base) / MINUTE)
+        let isNow = isEvent && item.startMin <= nowMin && nowMin < item.endMin
+        let isPast = isEvent && item.endMin <= nowMin
+        face(g, isEvent: isEvent, color: color, h: h, isNow: isNow, isPast: isPast, shape: shape)
         .padding(.bottom, resizing ? -(CGFloat(g.endMin - item.endMin) / CGFloat(SubSchedule.step) * unit) : 0)
         .overlay {
             PressDragRecognizer(
@@ -731,7 +747,11 @@ private struct SubBlock: View {
         .overlay(alignment: .bottom) {
             // 下の端：なぞって長さを変える
             Color.clear.frame(height: 12).frame(maxWidth: .infinity).contentShape(Rectangle())
-                .overlay(alignment: .bottom) { Capsule().fill(isEvent ? .white.opacity(0.7) : color.opacity(0.6)).frame(width: 22, height: 3).padding(.bottom, 2) }
+                .overlay(alignment: .bottom) {
+                    if h >= 52 || resizing || active {
+                        Capsule().fill(isNow ? .white.opacity(resizing ? 0.95 : 0.55) : color.opacity(resizing ? 0.9 : 0.45)).frame(width: resizing ? 30 : 20, height: 3).padding(.bottom, 3)
+                    }
+                }
                 .overlay {
                     PressDragRecognizer(
                         minimumDuration: 0.15,
@@ -762,6 +782,52 @@ private struct SubBlock: View {
         .accessibilityAction(named: "5分遅らせる") { var x = item; let r = SubSchedule.clamp(x.startMin + 5, x.endMin + 5, total: total); x.startMin = r.0; x.endMin = r.1; onCommit(x) }
         .accessibilityAction(named: "5分早める") { var x = item; let r = SubSchedule.clamp(x.startMin - 5, x.endMin - 5, total: total); x.startMin = r.0; x.endMin = r.1; onCommit(x) }
         .accessibilityAction(named: "5分延ばす") { var x = item; x.endMin = min(total, x.endMin + 5); onCommit(x) }
+    }
+
+    /// 札の見た目（名前・時刻・場所と、下地）
+    private func face(_ g: SubItem, isEvent: Bool, color: Color, h: CGFloat, isNow: Bool, isPast: Bool, shape: RoundedRectangle) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            if isEvent && !isNow { Rectangle().fill(color.opacity(isPast ? 0.5 : 1)).frame(width: 3.5) }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if !isEvent {
+                        Button(action: onToggle) {
+                            Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? .green : color)
+                                .contentTransition(.symbolEffect(.replace))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.done ? "済み" : "まだ")
+                    }
+                    Text(item.title).lineLimit(h > 40 ? 2 : 1).strikethrough(item.done)
+                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white) : isEvent ? AnyShapeStyle(color) : AnyShapeStyle(.primary))
+                }
+                .font(.caption.weight(.semibold))
+                if h > 26 || active || resizing {
+                    Text("\(model.hm(base + EpochMs(g.startMin) * MINUTE))〜\(model.hm(base + EpochMs(g.endMin) * MINUTE))・\(g.minutes)分")
+                        .font(.caption2).monospacedDigit()
+                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                }
+                if h > 44, let p = item.place, !p.isEmpty {
+                    Label(p, systemImage: "mappin").labelStyle(CompactLabel()).font(.caption2).lineLimit(1)
+                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                }
+            }
+            .padding(.horizontal, 7).padding(.vertical, h > 22 ? 4 : 1)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: h > 22 ? .topLeading : .leading)
+        .foregroundStyle(Color.primary)
+        .opacity((item.done && !isEvent) || isPast ? 0.6 : 1)
+        .background {
+            // 予定＝うすい色の札（いま最中だけ塗る）、タスク＝背景色の札にふちどり（チェックで済みにできる物）
+            if isEvent {
+                if isNow { shape.fill(color.gradient) }
+                else { shape.fill(Color(.systemBackground)).overlay(shape.fill(color.opacity(0.2))) }
+            }
+            else { shape.fill(Color(.systemBackground)).overlay(shape.fill(color.opacity(item.done ? 0.05 : 0.12))) }
+        }
+        .overlay { if !isEvent { shape.strokeBorder(color.opacity(item.done ? 0.2 : 0.45), lineWidth: 0.8) } }
+        .clipShape(shape)
     }
 
     private func finish() {
