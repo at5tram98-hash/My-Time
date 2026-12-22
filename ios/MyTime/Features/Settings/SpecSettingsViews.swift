@@ -27,7 +27,7 @@ struct SpecSettingsListView: View {
     private func row(_ d: SpecDef) -> some View {
         let s = model.specSetting(d.id)
         return HStack(spacing: 12) {
-            Image(systemName: model.specSymbol(d.id)).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            Image(systemName: model.specSymbol(d.id)).font(.system(size: 14, weight: .semibold)).foregroundStyle(model.specTint(d.id).inkOnFill)
                 .frame(width: 30, height: 30).background(model.specTint(d.id).gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .opacity(s.enabled ? 1 : 0.4)
                 .saturation(s.enabled ? 1 : 0)
@@ -80,13 +80,16 @@ struct SpecSettingsView: View {
                         }
                     }
                 }
-                HStack(spacing: 8) {
-                    ForEach([def.color] + Self.colors.filter { $0 != def.color }, id: \.self) { c in
-                        Button { s.color = c == def.color ? nil : c } label: {
-                            Circle().fill(Color(hex: c)).frame(width: 24, height: 24)
-                                .overlay { if (s.color ?? def.color) == c { Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(.white) } }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach([def.color] + Self.colors.filter { $0 != def.color }, id: \.self) { c in
+                            Button { s.color = c == def.color ? nil : c } label: {
+                                Circle().fill(Color(hex: c)).frame(width: 24, height: 24)
+                                    .overlay { if (s.color ?? def.color) == c { Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(Color(hex: c).inkOnFill) } }
+                                    .frame(width: 36, height: 36).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("色 \(c)")
                         }
-                        .buttonStyle(.plain).accessibilityLabel("色 \(c)")
                     }
                 }
             }
@@ -283,7 +286,7 @@ struct LiveActivitySettingsView: View {
                     checking = true
                     Task {
                         defer { checking = false }
-                        let r = await LiveActivityCoordinator.shared.reconcile(model: model)
+                        let r = await LiveActivityCoordinator.shared.reconcile(model: model, forgetDismissed: true)
                         active = LiveActivityCoordinator.shared.activeSummaries
                         lastChecked = r.at
                         result = r.failed > 0 ? "表示 \(r.active)・予約 \(r.scheduled)・失敗 \(r.failed)（くわしくは診断）" : "表示 \(r.active)件・予約 \(r.scheduled)件・終了 \(r.ended)件"

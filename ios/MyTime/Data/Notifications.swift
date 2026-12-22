@@ -24,7 +24,7 @@ enum NotificationScheduler {
         var out: [Plan] = []
         // 文の決まり（純正のカレンダー・リマインダーにならう）：
         // タイトル＝予定・タスクの名前（句点なし）／小見出し＝いつのことか／本文＝時刻・場所などの短い要約（句点なし）
-        func soon(_ m: Int, _ verb: String) -> String { m <= 0 ? "まもなく\(verb)" : m < 60 ? "\(m)分後に\(verb)" : m % 60 == 0 ? "\(m / 60)時間後に\(verb)" : "\(m / 60)時間\(m % 60)分後に\(verb)" }
+        func soon(_ m: Int, _ verb: String) -> String { m <= 0 ? "まもなく\(verb)" : m < 60 ? "\(m)分後に\(verb)" : m % 1_440 == 0 ? "\(m / 1_440)日後に\(verb)" : m % 60 == 0 ? "\(m / 60)時間後に\(verb)" : "\(m / 60)時間\(m % 60)分後に\(verb)" }
         func range(_ a: EpochMs, _ b: EpochMs) -> String { "\(time.hm(a))〜\(time.hm(b))" }
         for e in events where !e.event.allDay && !e.isStruck && !e.event.isArchived && e.start > now {
             let ev = e.event
@@ -41,6 +41,8 @@ enum NotificationScheduler {
                     out.append(Plan(id: "quiz:\(e.id)", title: "\(e.title)の小テスト", body: [range(e.start, e.end), scope].compactMap { $0 }.joined(separator: "・"), at: eve, subtitle: "明日の授業で実施", calendarID: ev.calendarId))
                 }
             }
+            // 予定ごとの「通知」（extra.notifies）。無ければ既定の「5分前」と「ちょうど」
+            let own = chosenNoticeLeads(ev.extra)
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
             if let tm = e.departureMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
@@ -53,7 +55,10 @@ enum NotificationScheduler {
                     if minutesBefore > 0 {
                         out.append(Plan(id: "leave0:\(e.id)", title: e.title, body: body, at: leave, subtitle: "出発の時刻です", calendarID: ev.calendarId))
                     }
-                    continue
+                    // 編集画面は既定の組もそのまま保存する。それと違う組を選んだときだけ、開始を基準にした通知も足す
+                    guard let own else { continue }
+                    let chosen = Set(own)
+                    if chosen == Set([0, minutesBefore]) || chosen == Set([0, 5]) { continue }
                 }
             }
             var parts = [range(e.start, e.end)]
@@ -66,11 +71,10 @@ enum NotificationScheduler {
                 parts.append("小テストあり")
             }
             let what = isShift && !e.title.contains("勤務") ? "\(e.title)の勤務" : e.title
-            // 予定ごとの「通知」（extra.notifies）。無ければ既定の「5分前」と「ちょうど」
-            let own = ev.extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) }
             let leads = own ?? [minutesBefore, 0]
-            if let before = leads.filter({ $0 > 0 }).max() {
-                out.append(Plan(id: "event:\(e.id)", title: what, body: parts.joined(separator: "・"),
+            // 選んだものを全部。いちばん早い1つは今までと同じ ID、残りは分を入れて分ける
+            for (i, before) in leads.filter({ $0 > 0 }).enumerated() {
+                out.append(Plan(id: (i == 0 ? "event:" : "event-\(before):") + e.id, title: what, body: parts.joined(separator: "・"),
                                 at: e.start - EpochMs(before) * MINUTE,
                                 subtitle: soon(before, "開始"), calendarID: ev.calendarId))
             }
@@ -94,24 +98,32 @@ enum NotificationScheduler {
             guard let task = byID[reminder.taskID] else { continue }
             let missing = reminder.kind == .missingStart
             let atStart = reminder.kind == .atStart
+            let ahead = Int((reminder.scheduledStart - reminder.at) / MINUTE)
             out.append(Plan(id: reminder.id, title: task.title,
                             body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。"
                                 : atStart ? "開始の時刻です。開始すると作業時間を記録します。"
                                 : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
-                            at: reminder.at, subtitle: missing ? "開始の確認" : atStart ? "開始の時刻です" : "まもなくタスクです",
+                            at: reminder.at, subtitle: missing ? "開始の確認" : atStart ? "開始の時刻です" : soon(ahead, "開始"),
                             calendarID: task.calendarId ?? MTCalendar.selfId))
         }
         for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
             let calendarID = t.calendarId ?? MTCalendar.selfId
             if t.kind == .check, let c = t.checkAt, alarmTime(t) == nil {
-                out.append(Plan(id: "check:\(t.id)", title: t.title, body: t.notes.isEmpty ? time.hm(c) : t.notes,
-                                at: c, subtitle: "確認の時刻です", calendarID: calendarID))
+                let body = t.notes.isEmpty ? time.hm(c) : t.notes
+                // 選んだ通知（無ければ確認の時刻ちょうど。「通知なし」なら知らせない）
+                for lead in chosenNoticeLeads(t.extra) ?? [0] {
+                    out.append(Plan(id: (lead == 0 ? "check:" : "check-\(lead):") + t.id, title: t.title, body: body,
+                                    at: c - EpochMs(lead) * MINUTE, subtitle: lead == 0 ? "確認の時刻です" : soon(lead, "確認"), calendarID: calendarID))
+                }
             }
             if let d = t.deadline {
                 let minutes = min(24 * 60, max(0, policy.deadlineMinutes))
-                let subtitle = minutes == 0 ? "締切の時刻です" : "締切まであと" + formatDuration(EpochMs(minutes) * MINUTE)
+                let early = d - EpochMs(minutes) * MINUTE
+                // 前もっての時刻を過ぎてから作った・直したタスクは、締切の時刻に知らせる（前もって届いたものには重ねない）
+                let late = early <= now && t.updatedAt > early
+                let subtitle = minutes == 0 || late ? "締切の時刻です" : "締切まであと" + formatDuration(EpochMs(minutes) * MINUTE)
                 out.append(Plan(id: "due:\(t.id)", title: t.title, body: "締切 \(time.dayLabel(d)) \(time.hm(d))",
-                                at: d - EpochMs(minutes) * MINUTE, subtitle: subtitle, calendarID: calendarID))
+                                at: late ? d : early, subtitle: subtitle, calendarID: calendarID))
             }
         }
         // ここでは切り捨てない（上限は、設定で外す・優先順に並べたあとの1回だけ）
@@ -230,7 +242,8 @@ enum NotificationScheduler {
                 }
             }
             // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
-            if Prefs.bool(Prefs.morningNudge, true) {
+            // （「スマホをロックする」がオンなら、同じ時刻にロックの催促が届くので出さない）
+            if Prefs.bool(Prefs.morningNudge, true) && !Prefs.bool(PhoneLock.morningKey, true) {
                 let startedToday = model.morningStarted(on: day)
                 for (i, after) in [10, 20].enumerated() where !startedToday {
                     let at = plan.start + EpochMs(after) * MINUTE
@@ -241,10 +254,16 @@ enum NotificationScheduler {
             }
         }
         // スマホをロックする：始めるまで、2分おきに鳴らし続ける（始めたら次の予約で消える）
-        for w in PhoneLock.windows(model: model, from: now, to: horizon).prefix(3) {
-            for k in 0..<PhoneLock.nagCount {
+        // 全部の回を予約するのは、いちばん近い1つだけ。その先は最初と10分後の2回にして、予定の通知の枠を残す
+        let lastNag = EpochMs((PhoneLock.nagCount - 1) * PhoneLock.nagEvery) * MINUTE
+        let locks = PhoneLock.windows(model: model, from: now, to: horizon).filter { $0.since + lastNag > now }
+        for (i, w) in locks.prefix(3).enumerated() {
+            let rounds = i == 0 ? Array(0..<PhoneLock.nagCount) : [0, 10 / PhoneLock.nagEvery]
+            let rest = PhoneLock.snoozeEnd(w.id)
+            for k in rounds {
                 let at = w.since + EpochMs(k * PhoneLock.nagEvery) * MINUTE
-                guard at > now, at < w.until else { continue }
+                // 「あとで」で休んでいる間は鳴らさない
+                guard at > now, at < w.until, at >= rest else { continue }
                 all.append(Plan(id: "lock:\(w.id)-\(k)", title: w.title, body: w.subtitle + (k > 0 ? "（\(k * PhoneLock.nagEvery)分過ぎ）" : ""),
                                 at: at, alarm: true, subtitle: k == 0 ? "スマホをロックする" : "まだ始めていません"))
             }

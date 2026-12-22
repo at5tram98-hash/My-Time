@@ -56,15 +56,25 @@ enum AlarmService {
     static let sounds: [(name: String?, label: String)] = [(nil, "標準"), ("mt_chime.caf", "チャイム"), ("mt_beep.caf", "ビープ"), ("mt_soft.caf", "やわらか")]
 
     static func sync(model: AppModel) async {
-        let cps = (0..<8).flatMap { model.checkpoints(on: model.time.addDays(model.time.startOfDay(model.now), $0)) }.filter { $0.at > model.now }
-        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms, now: model.now, time: model.time)
+        let cps = (0..<8).flatMap { model.checkpoints(on: model.time.addDays(model.time.startOfDay(model.now), $0)) }
+        // 朝の準備を始めた・自動の起床をオフにしたら、鳴っている・スヌーズ中の起床も止める
+        let autoWake = UserDefaults.standard.object(forKey: AppModel.autoWakeKey) as? Bool ?? true
+        let keepWake = autoWake && !model.morningStarted(on: model.now)
+        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms, keepRingingWake: keepWake, now: model.now, time: model.time)
+    }
+
+    /// 予約した自動の起床（アラームの ID → 鳴らす時刻）。時刻を過ぎると計算の一覧から外れるので、スヌーズ中に見分けるために控える
+    private static let wakeTimesKey = "alarm.wakeTimes.v1"
+    private static var wakeTimes: [String: Double] {
+        get { UserDefaults.standard.dictionary(forKey: wakeTimesKey) as? [String: Double] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: wakeTimesKey) }
     }
 
     /// 本物のアラーム（AlarmKit）として予約できたもの（通知で代わりに鳴らす必要がないもの）。
     /// 鍵：タスクは "task:ID@時刻"、チェックポイントは "cp:ID@時刻"、朝は "morning:ID"
     static private(set) var confirmed: Set<String> = []
 
-    static func sync(tasks: [MTTask], checkpoints: [Checkpoint], morning: MorningRoutine, wakes: [WakeAlarm] = [], now: EpochMs, time: DomainTime) async {
+    static func sync(tasks: [MTTask], checkpoints: [Checkpoint], morning: MorningRoutine, wakes: [WakeAlarm] = [], keepRingingWake: Bool = true, now: EpochMs, time: DomainTime) async {
         #if canImport(AlarmKit)
         guard #available(iOS 26.0, *), AlarmManager.shared.authorizationState == .authorized else {
             confirmed = []
@@ -101,15 +111,41 @@ enum AlarmService {
             case .wake(let w): keyOf[id] = "wake:\(w.key)"
             }
         }
-        let existing: Set<UUID>
-        do { existing = Set(try manager.alarms.map(\.id)) } catch {
+        var wakeAt = wakeTimes.filter { $0.value > Double(now - DAY) }
+        for (id, item) in wanted {
+            if case .wake(let w) = item { wakeAt[id.uuidString] = Double(w.at) }
+        }
+        if wakeAt != wakeTimes { wakeTimes = wakeAt }
+        // 時刻を過ぎても、まだ用のあるアラーム（始めていないタスク・チェックポイント・起きていない朝）。
+        // 鳴っている間・スヌーズ中にアプリを開いても取り消さない
+        var stillNeeded: [UUID: String] = [:]
+        for t in tasks {
+            guard let at = NotificationScheduler.alarmTime(t), at <= now else { continue }
+            stillNeeded[TaskAlarms.alarmID(taskId: t.id, at: at)] = "task:\(t.id)@\(at)"
+        }
+        for c in checkpoints where c.alarm && c.at <= now {
+            stillNeeded[TaskAlarms.alarmID(taskId: "cp-" + c.id, at: c.at)] = "cp:\(c.id)@\(c.at)"
+        }
+        let current: [Alarm]
+        do { current = try manager.alarms } catch {
             Diagnostics.failure("alarm", error, context: "予約済みのアラームを読めませんでした")
-            existing = []
+            current = []
         }
-        for id in existing where wanted[id] == nil {
-            do { try manager.cancel(id: id) } catch { Diagnostics.failure("alarm", error, context: "アラームの取り消し") }
-        }
+        let existing = Set(current.map(\.id))
         var ok = Set(existing.filter { wanted[$0] != nil }.compactMap { keyOf[$0] })
+        for alarm in current where wanted[alarm.id] == nil {
+            let ringing = alarm.state == .alerting || alarm.state == .countdown
+            if ringing {
+                if let key = stillNeeded[alarm.id] { ok.insert(key); continue }
+                // 起床：起きたと押した後（その時刻より後に押した）でなければ残す
+                if keepRingingWake, let at = wakeAt[alarm.id.uuidString], woke.map({ Double($0) < at }) ?? true { continue }
+                // 鳴っているものは、まず止める。1回だけのアラームは止めると消える
+                try? manager.stop(id: alarm.id)
+                let remains = (try? manager.alarms.contains { $0.id == alarm.id }) ?? true
+                if !remains { continue }
+            }
+            do { try manager.cancel(id: alarm.id) } catch { Diagnostics.failure("alarm", error, context: "アラームの取り消し") }
+        }
         var failed = 0
         for (id, item) in wanted where !existing.contains(id) {
             switch item {
@@ -160,7 +196,7 @@ enum AlarmService {
         #endif
     }
 
-    /// 起床完了：今鳴っている朝のアラームを止め、今日の残りのアラームを取り消す
+    /// 起床完了：今鳴っている・スヌーズ中の朝のアラームを止め、今日の残りのアラームを取り消す（自動の起床は sync が止める）
     static func markAwake(model: AppModel) async {
         UserDefaults.standard.set(Double(model.now), forKey: SmartWakeSettings.regularAwakeDayKey)
         model.refreshWakeOptions()

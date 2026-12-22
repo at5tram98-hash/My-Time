@@ -93,10 +93,9 @@ enum PhoneLock {
 
     // MARK: 少しだけあとで（1回5分まで。その時間帯で2回まで）
 
-    static func snoozed(_ id: String, now: EpochMs) -> Bool {
-        let until = UserDefaults.standard.double(forKey: "lock.snooze.\(id)")
-        return until > 0 && Double(now) < until
-    }
+    static func snoozed(_ id: String, now: EpochMs) -> Bool { now < snoozeEnd(id) }
+    /// 休む終わりの時刻（休んでいなければ0）
+    static func snoozeEnd(_ id: String) -> EpochMs { EpochMs(UserDefaults.standard.double(forKey: "lock.snooze.\(id)")) }
     static func snoozeCount(_ id: String) -> Int { UserDefaults.standard.integer(forKey: "lock.snoozeCount.\(id)") }
     static func snooze(_ id: String, now: EpochMs) {
         UserDefaults.standard.set(Double(now + 5 * MINUTE), forKey: "lock.snooze.\(id)")

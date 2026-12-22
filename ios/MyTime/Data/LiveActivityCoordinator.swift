@@ -14,6 +14,7 @@ import ActivityKit
 ///   それより前の iOS では予約できないため、アプリを開いたとき・通知を受けたときに始める（通知が代わりの手段）。
 /// - アプリが動いていない間に終える仕組み（サーバーからのプッシュ）は無いため、終わる時刻を staleDate に入れ、
 ///   時刻を過ぎると「終了」と表示する。次にアプリを開いたときに終える。
+/// - ロック画面で払って消したものは、その予定・タスクが終わるまで出し直さない（「いま照合する」で忘れる）。
 @MainActor
 final class LiveActivityCoordinator {
     static let shared = LiveActivityCoordinator()
@@ -67,9 +68,104 @@ final class LiveActivityCoordinator {
     private(set) var lastReport = Report()
 
     @discardableResult
-    func reconcile(model: AppModel, allowStarting: Bool = true) async -> Report {
-        await serialize { await self.applyReconciliation(model: model, allowStarting: allowStarting) }
+    func reconcile(model: AppModel, allowStarting: Bool = true, forgetDismissed: Bool = false) async -> Report {
+        await serialize {
+            if forgetDismissed { self.dismissed = [] }
+            return await self.applyReconciliation(model: model, allowStarting: allowStarting)
+        }
     }
+
+    // MARK: 払って消したもの
+
+    /// アプリが出した表示の控え。アプリが閉じている間に払われると一覧からも消えるので、保存しておく
+    private struct Shown: Codable {
+        var activityID: String
+        /// 実際に出ているのを確かめたか（予約しただけで始まらなかったものと区別する）
+        var seen: Bool
+        /// 入れ直すとまとめて消えることがあるので、同じアプリのときだけ「払った」と見なす
+        var bundle: String
+        /// 出したときの iPhone の起動時刻（秒）。再起動で一覧から消えたものを「払った」と間違えない
+        var boot: Double?
+    }
+    /// iPhone が起動した時刻（秒）。時計の補正で少し動くので、比べるときは幅を持たせる
+    private static let bootTime: Double = {
+        var value = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctlbyname("kern.boottime", &value, &size, nil, 0) == 0 else { return 0 }
+        return Double(value.tv_sec)
+    }()
+    private static func sameBoot(_ record: Shown) -> Bool { record.boot.map { abs($0 - bootTime) < 120 } ?? true }
+    private static let shownKey = "live.shown.v1", dismissedKey = "live.dismissed.v1"
+
+    private var shown: [String: Shown] {
+        get {
+            guard let d = UserDefaults.standard.data(forKey: Self.shownKey) else { return [:] }
+            return (try? JSONDecoder().decode([String: Shown].self, from: d)) ?? [:]
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: Self.shownKey) }
+    }
+    /// 払って消した表示の ID
+    private var dismissed: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.dismissedKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.dismissedKey) }
+    }
+
+    #if canImport(ActivityKit)
+    private var observers: [String: Task<Void, Never>] = [:]
+
+    /// 出した・予約したことを控え、払われるのを見張る
+    private func track(_ activity: Activity<MyTimeActivityAttributes>, seen: Bool) {
+        let source = activity.attributes.sourceId
+        let before = shown[source]
+        let same = before?.activityID == activity.id
+        let record = Shown(activityID: activity.id, seen: seen || (same && before?.seen == true),
+                           bundle: Bundle.main.bundlePath, boot: Self.bootTime)
+        if !same || before?.seen != record.seen || before?.bundle != record.bundle || before.map(Self.sameBoot) != true { shown[source] = record }
+        guard observers[activity.id] == nil else { return }
+        let id = activity.id
+        observers[id] = Task { @MainActor [weak self] in
+            for await state in activity.activityStateUpdates {
+                if state == .dismissed { self?.noteDismissed(source: source, activityID: id) }
+                if state == .dismissed || state == .ended { break }
+            }
+            self?.observers[id] = nil
+        }
+    }
+
+    /// 控えと同じ表示が消えたときだけ「払った」とする（アプリが終えたものは、先に控えを消してある）
+    private func noteDismissed(source: String, activityID: String) {
+        guard shown[source]?.activityID == activityID else { return }
+        shown[source] = nil
+        dismissed.insert(source)
+    }
+
+    /// アプリから終える（払ったものと区別するため、先に控えを消す）
+    private func finish(_ activity: Activity<MyTimeActivityAttributes>) async {
+        let source = activity.attributes.sourceId
+        if shown[source]?.activityID == activity.id { shown[source] = nil }
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+
+    /// 前回の照合のあとに払われたものを見つける
+    private func collectDismissals(_ existing: [Activity<MyTimeActivityAttributes>]) {
+        for activity in existing {
+            let source = activity.attributes.sourceId
+            switch activity.activityState {
+            case .dismissed: noteDismissed(source: source, activityID: activity.id)
+            case .ended: if shown[source]?.activityID == activity.id { shown[source] = nil }
+            default:
+                // 出ているなら払われていない（一覧が遅れて届いたときに、ここで直る）
+                if dismissed.contains(source) { dismissed.remove(source) }
+                track(activity, seen: activity.activityState == .active || activity.activityState == .stale)
+            }
+        }
+        let listed = Set(existing.map(\.id))
+        for (source, record) in shown where !listed.contains(record.activityID) {
+            if record.seen && record.bundle == Bundle.main.bundlePath && Self.sameBoot(record) { dismissed.insert(source) }
+            shown[source] = nil
+        }
+    }
+    #endif
 
     private func serialize(_ operation: @escaping @MainActor () async -> Report) async -> Report {
         let previous = reconciliationTail
@@ -90,9 +186,14 @@ final class LiveActivityCoordinator {
         #if canImport(ActivityKit)
         guard activitiesEnabled else {
             LiveBackground.setActivityDate(nil)
+            shown = [:]
             lastReport = r
             return r
         }
+        let existing = Activity<MyTimeActivityAttributes>.activities.sorted { lhs, rhs in
+            (lhs.activityState == .active ? 0 : 1, lhs.id) < (rhs.activityState == .active ? 0 : 1, rhs.id)
+        }
+        collectDismissals(existing)
         let now = model.now
         let prefs = model.livePrefs
         let pause = prefs.pauseEnd(at: now)
@@ -101,7 +202,11 @@ final class LiveActivityCoordinator {
             return latest.privacy == prefs.privacy && latest.pausedUntil == prefs.pausedUntil
         }
         let priorities = LivePlanner.priorities(for: prefs.priorityOrder)
-        let items = (pause == nil ? candidates(model: model, now: now) : []).map { source in
+        let all = pause == nil ? candidates(model: model, now: now) : []
+        // 払ったものは出さない。予定・タスクが終わったものは忘れる
+        if pause == nil && !dismissed.isEmpty { dismissed.formIntersection(all.map(\.candidate.id)) }
+        let hidden = dismissed
+        let items = all.filter { !hidden.contains($0.candidate.id) }.map { source in
             var item = source
             item.candidate = LivePlanner.applyingPriorities(priorities, to: source.candidate)
             if prefs.privacy { item.content = privateContent(source.content, kind: item.candidate.kind) }
@@ -111,7 +216,11 @@ final class LiveActivityCoordinator {
         func item(for candidate: LiveCandidate) -> Item? {
             byID[candidate.id]?.first { $0.candidate == candidate }
         }
-        let live = LivePlanner.select(items.map(\.candidate), now: now, disabled: prefs.disabled, limit: max(1, min(2, prefs.maxConcurrent)))
+        // 裏の照合では新しく始められない。始められないものに場所を譲って、いま出ているものを消さない
+        let listed = Set(existing.filter { $0.activityState != .ended && $0.activityState != .dismissed }.map(\.attributes.sourceId))
+        let selectable = allowStarting ? items : items.filter { listed.contains($0.candidate.id) }
+        if !allowStarting { r.deferred += items.filter { $0.candidate.isLive(at: now) && !prefs.disabled.contains($0.candidate.kind) && !listed.contains($0.candidate.id) }.count }
+        let live = LivePlanner.select(selectable.map(\.candidate), now: now, disabled: prefs.disabled, limit: max(1, min(2, prefs.maxConcurrent)))
         var keep = Set(live.map(\.id))
         // 予約開始（iOS 26 以降）：これから24時間の授業・バイト・移動・チェックポイントを、近いものから4件まで。
         // 5件目以降は予約せず、近づいたときの照合（アプリを開いたとき）と通知で補う
@@ -124,15 +233,17 @@ final class LiveActivityCoordinator {
             keep.formUnion(schedule.map(\.candidate.id))
             if up.count > 4 { Diagnostics.record("live", ok: true, "予約は近い4件まで（残り\(up.count - 4)件は近づいてから）") }
         }
-        let existing = Activity<MyTimeActivityAttributes>.activities.sorted { lhs, rhs in
-            (lhs.activityState == .active ? 0 : 1, lhs.id) < (rhs.activityState == .active ? 0 : 1, rhs.id)
-        }
         var surviving: [String: Activity<MyTimeActivityAttributes>] = [:]
         for activity in existing {
             let id = activity.attributes.sourceId
-            if activity.activityState == .ended || activity.activityState == .dismissed { continue }
-            if !keep.contains(id) || surviving[id] != nil {
+            if activity.activityState == .dismissed { continue }
+            // 長く出して iOS が終えたものは、ロック画面に残る。出し直すものと2枚にならないよう片づける
+            if activity.activityState == .ended {
                 await activity.end(nil, dismissalPolicy: .immediate)
+                continue
+            }
+            if !keep.contains(id) || surviving[id] != nil {
+                await finish(activity)
                 r.ended += 1
             } else {
                 surviving[id] = activity
@@ -141,12 +252,12 @@ final class LiveActivityCoordinator {
         // 今出すもの：あれば内容を更新、なければ始める
         for c in live {
             guard let item = item(for: c) else { continue }
-            let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Double(c.priority))
+            let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Self.relevance(c))
             guard displayIsCurrent() else { break }
             var current = surviving[c.id]
             if #available(iOS 26.0, *), let activity = current, activity.activityState == .pending, prefs.privacy,
                privateContent(activity.content.state, kind: c.kind) != activity.content.state {
-                await activity.end(nil, dismissalPolicy: .immediate)
+                await finish(activity)
                 r.ended += 1
                 current = nil
             }
@@ -157,7 +268,8 @@ final class LiveActivityCoordinator {
             } else {
                 guard allowStarting else { r.deferred += 1; continue }
                 do {
-                    _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: c.kind.rawValue, sourceId: c.id), content: content, pushType: nil)
+                    let started = try Activity.request(attributes: MyTimeActivityAttributes(kind: c.kind.rawValue, sourceId: c.id), content: content, pushType: nil)
+                    track(started, seen: true)
                     r.active += 1
                 } catch {
                     r.failed += 1
@@ -168,7 +280,7 @@ final class LiveActivityCoordinator {
         if #available(iOS 26.0, *) {
             for item in schedule {
                 guard displayIsCurrent() else { break }
-                let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Double(item.candidate.priority))
+                let content = ActivityContent(state: item.content, staleDate: model.time.date(item.staleAt), relevanceScore: Self.relevance(item.candidate))
                 if let activity = surviving[item.candidate.id] {
                     if activity.activityState == .pending, matches(activity.content, content) {
                         r.scheduled += 1
@@ -181,7 +293,7 @@ final class LiveActivityCoordinator {
                         continue
                     }
                     // A scheduled alert keeps the text supplied at request time. Replace it when that content changes.
-                    await activity.end(nil, dismissalPolicy: .immediate)
+                    await finish(activity)
                     r.ended += 1
                 }
                 guard displayIsCurrent() else { break }
@@ -192,9 +304,10 @@ final class LiveActivityCoordinator {
                                                body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""),
                                                sound: morningPre ? .named("mt_chime.caf") : .default)
                 do {
-                    _ = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
-                                             content: content, pushType: nil, style: .standard, alertConfiguration: alert,
-                                             start: model.time.date(item.candidate.showFrom))
+                    let reserved = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
+                                                        content: content, pushType: nil, style: .standard, alertConfiguration: alert,
+                                                        start: model.time.date(item.candidate.showFrom))
+                    track(reserved, seen: false)
                     r.scheduled += 1
                 } catch {
                     r.failed += 1
@@ -214,13 +327,24 @@ final class LiveActivityCoordinator {
         return r
     }
 
-    /// すべて終える（設定でオフにしたとき）
+    /// ダイナミックアイランドに出す順。同じ重要度なら、後に始まるものを上にする
+    /// （同点だと iOS は先に出したものを選び、終わった授業の「終了」が次の授業を隠してしまう）
+    private static func relevance(_ c: LiveCandidate) -> Double {
+        let week = 7 * DAY
+        return Double(c.priority) + Double(c.start % week) / Double(week)
+    }
+
+    /// すべて終える（設定の「いま出ているものをすべて終える」）。
+    /// 払ったのと同じ扱いにして、1分後の照合で同じものを出し直さない。これから始まる予約は、次の照合で入れ直す
     func endAll() async {
         _ = await serialize {
             var report = Report()
             #if canImport(ActivityKit)
             for activity in Activity<MyTimeActivityAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
+                if activity.activityState == .active || activity.activityState == .stale {
+                    self.dismissed.insert(activity.attributes.sourceId)
+                }
+                await self.finish(activity)
                 report.ended += 1
             }
             #endif
@@ -246,7 +370,7 @@ final class LiveActivityCoordinator {
         case .transit: content.title = "移動"
         case .task: content.title = "タスク"
         case .event: content.title = "予定"
-        default: content.title = kind.label
+        default: content.title = source.kindName ?? kind.label
         }
         content.headline = nil
         content.detail = nil
@@ -271,7 +395,7 @@ final class LiveActivityCoordinator {
     /// いま出ているもの（設定画面の確認用）
     var activeSummaries: [String] {
         #if canImport(ActivityKit)
-        return Activity<MyTimeActivityAttributes>.activities.filter { $0.activityState == .active || "\($0.activityState)" == "pending" }
+        return Activity<MyTimeActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale || "\($0.activityState)" == "pending" }
             .map { a in
                 let st = a.content.state
                 // 診断用に、小さい表示の左・状態・次に続くものも添える（何が出ているかを確かめられる）
@@ -297,6 +421,14 @@ final class LiveActivityCoordinator {
     static func roomText(_ raw: String) -> (full: String, code: String) {
         let r = compactRoom(raw)
         return (r, short(r, 6))
+    }
+
+    /// 授業の教室。その回だけの変更は classInfo に入るので、そちらを先に見る
+    static func rawRoom(_ e: MTEvent) -> String? {
+        let own = e.classInfo?["room"]?.stringValue
+        if let own, !own.isEmpty { return own }
+        let spec = e.extra?["spec"]?["details"]?["room"]?.stringValue
+        return spec.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     func candidates(model: AppModel, now: EpochMs) -> [Item] {
@@ -334,12 +466,18 @@ final class LiveActivityCoordinator {
             // 既定：始まってからも終わるまで「あと何分」を小さく出す（設定「授業中・勤務中も出す」でオフにできる）
             o.event.extra?["liveDuring"]?.boolValue ?? Prefs.bool(Prefs.liveDuring, true) || prefs.keepDuring.contains(o.event.calendarId)
         }
-        // 最中も出す授業が進行中ならそれを、無ければ次に始まる授業（始まって1分で外れる）
-        if let c = LivePlanner.nextClass(occ.filter(keepDuring), isClass: isClass, now: now, endAfterStartMinutes: 1_440)
-            ?? LivePlanner.nextClass(occ, isClass: isClass, now: now, endAfterStartMinutes: 1) {
-            let rawRoom = (c.event.extra?["spec"]?["details"]?["room"]?.stringValue ?? c.event.classInfo?["room"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
-            let room = rawRoom.map(Self.roomText)
-            let from = c.start - EpochMs(prefs.classLeadMinutes) * MINUTE
+        let classes = occ.filter { isClass($0.event) && !$0.event.allDay && !$0.isStruck && !$0.event.isArchived }
+        /// 授業を出し始める時刻：開始の何分前。前の授業の表示がまだ出ている間は、それが終わってから（授業中に次の授業で鳴らさない）
+        func classFrom(_ c: EventOccurrence) -> EpochMs {
+            let lead = c.start - EpochMs(prefs.classLeadMinutes) * MINUTE
+            let previous = classes.filter { $0.id != c.id && $0.event.calendarId == c.event.calendarId }
+                .map { keepDuring($0) ? $0.end : $0.start + MINUTE }
+                .filter { $0 <= c.start }.max()
+            return max(lead, previous ?? lead)
+        }
+        func addClass(_ c: EventOccurrence) {
+            let room = Self.rawRoom(c.event).map(Self.roomText)
+            let from = classFrom(c)
             let keep = keepDuring(c)
             let until = keep ? c.end : c.start + MINUTE
             let quiz = ClassQuiz.on(c.event, day: c.start, time: time) != nil
@@ -347,7 +485,7 @@ final class LiveActivityCoordinator {
             // 同じ日のこの後の授業（授業中・休み時間に「次」が分かる）
             let after: String? = privacy ? nil : LivePlanner.followingClass(after: c, in: occ, isClass: isClass, time: time)
                 .map { n in
-                    let r = (n.event.extra?["spec"]?["details"]?["room"]?.stringValue ?? n.event.classInfo?["room"]?.stringValue).flatMap { $0.isEmpty ? nil : Self.roomText($0).code }
+                    let r = Self.rawRoom(n.event).map { Self.roomText($0).code }
                     return "\(n.title) \(time.hm(n.start))" + (r.map { "・\($0)" } ?? "")
                 }
             out.append(Item(
@@ -358,6 +496,15 @@ final class LiveActivityCoordinator {
                                compactLeading: privacy ? nil : room?.code, phase: t.phase,
                                subNow: sub(c).now, subNext: sub(c).next, routeURL: route(c), after: after),
                 staleAt: t.stale))
+        }
+        // 最中も出す授業が進行中ならそれを、無ければ次に始まる授業（始まって1分で外れる）
+        let first = LivePlanner.nextClass(occ.filter(keepDuring), isClass: isClass, now: now, endAfterStartMinutes: 1_440)
+            ?? LivePlanner.nextClass(occ, isClass: isClass, now: now, endAfterStartMinutes: 1)
+        if let first { addClass(first) }
+        // 2コマ目以降も予約しておく（アプリを開かなくても、時刻になれば出る）
+        for c in classes where c.id != first?.id && c.start > now && c.start < now + DAY {
+            guard !model.isOtherPerson(c.event.calendarId) || model.calendar(c.event.calendarId)?.kind == .class else { continue }
+            addClass(c)
         }
 
         // バイト：勤務先の開始前の分数から、終わるまで。Compact は勤務先の略称（住所は出さない）
@@ -391,7 +538,7 @@ final class LiveActivityCoordinator {
             let t = timed(start: o.start, end: o.end)
             let place = privacy ? nil : o.event.placeName.flatMap { $0.isEmpty ? nil : $0 }
             // オンラインの会議：島とロック画面のボタンは「参加」（経路より先）
-            let meeting = privacy ? nil : o.event.extra?["meetingUrl"]?.stringValue.flatMap { $0.hasPrefix("https://") ? $0 : nil }
+            let meeting = privacy ? nil : o.event.extra?["meetingUrl"]?.stringValue.flatMap { $0.hasPrefix("https://") ? "mytime://meeting/\(o.id)" : nil }
             // 同じ日のこの後の予定（終わったあとに何があるか分かるように）
             let after: String? = privacy ? nil : ownTimed.first { $0.id != o.id && $0.start >= o.end && time.isSameDay($0.start, o.start) }
                 .map { "\($0.title) \(time.hm($0.start))" }
@@ -420,9 +567,9 @@ final class LiveActivityCoordinator {
             let at = { (m: Int) in o.start + EpochMs(m) * MINUTE }
             var title = privacy ? "出発" : "\(o.title)へ出発"
             var headline = "\(time.hm(leave))発"
-            var countdown = leave, ends = leave + 5 * MINUTE, phase = "before", stale = leave
+            // 段取りが無いときは出発の合図だけ（終わりは出発と同じ）
+            var countdown = leave, ends = legs.isEmpty ? leave : until, phase = "before", stale = leave
             var leading = time.hm(leave)
-            var status: String? = nil
             if !legs.isEmpty {
                 let m = Int((now - o.start) / MINUTE)
                 let pos = TravelPlan.position(legs, minute: m)
@@ -430,7 +577,6 @@ final class LiveActivityCoordinator {
                 if now < leave {
                     // 家を出る前：最初に乗る所と時刻を大きく
                     if let r = ride, !privacy { headline = "\(r.from) \(time.hm(at(r.departMin)))発"; leading = Self.short(r.from, 5) }
-                    status = "家を出るまで"
                 } else if let c = pos.current {
                     title = privacy ? "移動中" : "\(c.mode.label)・\(c.to)へ"
                     countdown = at(c.departMin); ends = at(c.arriveMin); phase = "active"; stale = ends
@@ -447,7 +593,7 @@ final class LiveActivityCoordinator {
                     // 乗り場で待っている
                     title = privacy ? "移動中" : "\(n.from)で待つ"
                     headline = privacy ? "\(time.hm(at(n.departMin)))発" : "\(n.from) \(time.hm(at(n.departMin)))発"
-                    countdown = at(n.departMin); ends = at(n.arriveMin); stale = countdown
+                    countdown = at(n.departMin); ends = until; stale = countdown
                     leading = Self.short(n.from, 5)
                 }
             }
@@ -457,10 +603,11 @@ final class LiveActivityCoordinator {
             out.append(Item(
                 candidate: LiveCandidate(id: "transit:\(o.id)@\(from)", kind: .transit, showFrom: from, showUntil: until, start: leave),
                 content: .init(title: title, headline: headline, detail: privacy ? nil : (o.event.placeName.map { "\($0)・" } ?? "") + "\(time.hm(o.start))開始",
-                               countdownTo: date(countdown), status: status, endsAt: date(ends),
+                               countdownTo: date(countdown), endsAt: date(ends),
                                tint: model.eventColor(o.event), symbol: legs.isEmpty ? "figure.walk" : (TravelPlan.position(legs, minute: Int((now - o.start) / MINUTE)).current?.mode.symbol ?? "figure.walk"),
                                url: "mytime://event/\(o.id)", canComplete: false,
-                               compactLeading: leading, phase: phase, routeURL: route(o), legs: legStates),
+                               compactLeading: leading, phase: phase, routeURL: route(o), legs: legStates,
+                               arriveAt: legs.isEmpty ? nil : date(until)),
                 staleAt: stale))
         }
 
@@ -470,7 +617,7 @@ final class LiveActivityCoordinator {
             let elapsed = r.elapsed(now: now)
             out.append(Item(
                 candidate: LiveCandidate(id: "morning:\(r.id)", kind: .morning, showFrom: r.startedAt, showUntil: now + 4 * HOUR, start: r.startedAt),
-                content: .init(title: cur.name, headline: nil, detail: "\(cur.group)・全\(r.steps.count)工程中 \(r.index + 1)工程目",
+                content: .init(title: cur.name, headline: nil, detail: cur.group.isEmpty ? nil : cur.group,
                                elapsedFrom: date(now - elapsed), pausedElapsed: r.isPaused ? Double(elapsed) / 1000 : nil,
                                progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name, status: r.isPaused ? "一時停止中" : nil,
                                tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: true,
@@ -492,7 +639,7 @@ final class LiveActivityCoordinator {
                                    countdownTo: date(plan.start), endsAt: date(plan.start),
                                    tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: false,
                                    compactLeading: "朝まで", phase: "before"),
-                    staleAt: plan.start + MINUTE))
+                    staleAt: plan.start))
                 break
             }
         }
@@ -511,8 +658,8 @@ final class LiveActivityCoordinator {
                                countdownTo: date(t.at), endsAt: date(t.at),
                                tint: t.kind == .night ? "#5E5CE6" : t.kind == .belongings ? "#A2845E" : "#FF375F",
                                symbol: t.symbol, url: url, canComplete: false,
-                               compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "before"),
-                staleAt: t.at + MINUTE))
+                               compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "before", kindName: "My Clock"),
+                staleAt: t.at))
         }
 
         // 清掃：実行中の清掃（いま清掃する箇所を大きく）
@@ -573,7 +720,14 @@ final class LiveActivityCoordinator {
 @MainActor
 enum LiveActions {
     static func handle(kind: String, value: String, model: AppModel) async -> Bool {
-        defer { Task { await LiveActivityCoordinator.shared.reconcile(model: model) } }
+        let saved = perform(kind: kind, value: value, model: model)
+        // 裏で起動されたアプリは、操作を返した直後に止まることがある。返す前に、表示と通知を合わせておく
+        await LiveActivityCoordinator.shared.reconcile(model: model)
+        if kind == "finishTask", saved { await NotificationScheduler.reschedule(model: model) }
+        return saved
+    }
+
+    private static func perform(kind: String, value: String, model: AppModel) -> Bool {
         switch kind {
         case "morning":
             let parts = value.split(separator: ":").map(String.init)

@@ -46,7 +46,8 @@ struct MyTimeActivityAttributes: ActivityAttributes {
         /// 詳細スケジュールの「いま」と「次」（予定の中の予定）
         var subNow: String? = nil
         var subNext: String? = nil
-        /// 経路を開くリンク（場所がある予定。mytime://route/ID → アプリから Apple マップの経路を開く）
+        /// 経路か会議を開くリンク（mytime://route/ID → Apple マップの経路、mytime://meeting/ID → オンラインの会議）。
+        /// Live Activity のリンクは自分のアプリに渡るので、https は直接入れない
         var routeURL: String? = nil
         /// 移動の段取り（家を出てから着くまでの区間）。時刻が来るとそれぞれの行の残りが0になる
         var legs: [LegState]? = nil
@@ -56,6 +57,10 @@ struct MyTimeActivityAttributes: ActivityAttributes {
         var overrun: Bool? = nil
         /// 進んだ数（progressDone）のうち、スキップしたもの（朝の工程）
         var progressSkipped: Int? = nil
+        /// 種類の名前を変えて出すとき（My Clock など。無ければ種類から決める）
+        var kindName: String? = nil
+        /// 移動の全部の区間が終わって着く時刻（endsAt は今の区間の終わり）
+        var arriveAt: Date? = nil
     }
 
     /// 移動の1区間

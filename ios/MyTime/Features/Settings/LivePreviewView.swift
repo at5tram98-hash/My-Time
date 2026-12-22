@@ -16,37 +16,32 @@ struct LivePreviewView: View {
                 }
                 .pickerStyle(.segmented)
             } footer: { Text("見本の表示です（本物の表示は始めません）。実際にどれをダイナミックアイランドに出すかは iPhone が決めます。") }
-            ForEach(Array(Self.samples().map { staged($0) }.enumerated()), id: \.offset) { _, x in
+            ForEach(Array(Self.samples().compactMap { staged($0) }.enumerated()), id: \.offset) { _, x in
                 let s = x.sample
                 let showActive = x.stale
-                Section(kindLabel(s.kind)) {
+                let p = phase(s.state, stale: showActive)
+                Section(kindLabel(s.kind, p, s.state)) {
                     VStack(alignment: .leading, spacing: 12) {
                         // ダイナミックアイランド（Compact：左右の短い表示）
                         HStack(spacing: 0) {
-                            HStack(spacing: 3) {
-                                Image(systemName: s.state.symbol).foregroundStyle(accent(s.state))
-                                if let l = s.state.compactLeading { Text(l).font(.caption.weight(.semibold)).lineLimit(1) }
-                            }
-                            .frame(width: 70, alignment: .leading)
+                            // 本物と同じ部品を、片側に使える幅（62pt）に入れて見せる
+                            CompactLeading(state: s.state).frame(width: 62, alignment: .leading)
                             Spacer(minLength: 60)
-                            Group {
-                                if let t = s.state.compactTrailing, phase(s.state, stale: false) == .run { Text(t) }
-                                else { TimeValue(state: s.state, stale: showActive, compact: true) }
-                            }
-                            .font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(accent(s.state))
-                            .frame(width: 52, alignment: .trailing)
+                            CompactTrailing(state: s.state, stale: showActive).frame(width: 62, alignment: .trailing)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14).frame(height: 36)
                         .background(Capsule().fill(.black))
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("ダイナミックアイランドの見本")
-                        // ロック画面
                         // ダイナミックアイランド（長押しで開いたとき）
                         ExpandedIslandSample(kind: s.kind, state: s.state, stale: showActive)
+                        // ロック画面
                         LockScreenView(kind: s.kind, state: s.state, stale: showActive)
                             .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(.secondarySystemBackground)))
                             .environment(\.colorScheme, .dark)
+                            // 本物と同じ高さの上限（160pt）で切る。はみ出しがあればここで分かる
+                            .frame(maxHeight: 160)
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                             .allowsHitTesting(false)
                     }
@@ -62,17 +57,26 @@ struct LivePreviewView: View {
 
     struct Sample { var kind: String; var state: MyTimeActivityAttributes.ContentState }
 
-    /// 段階に合わせて見本を置き換える（時間で段階が移る仕組みを、そのまま見せる）
-    private func staged(_ s: Sample) -> (sample: Sample, stale: Bool) {
+    /// 段階に合わせて見本を置き換える（時間で段階が移る仕組みを、そのまま見せる）。
+    /// 自分で進めるもの（朝・清掃・タスク）は、終えると表示ごと消えるので「終了」の見本は無い
+    private func staged(_ s: Sample) -> (sample: Sample, stale: Bool)? {
         var x = s
-        let run = s.state.phase == "run"
+        let mark = isTimeMark(s.state)
+        if s.state.phase == "run" { return stage == 2 ? nil : (x, false) }
         switch stage {
         case 0: return (x, false)
-        case 1: return (x, !run)
+        case 1:
+            // 時刻の合図は「その時刻」、移動は着くまでの表示。ほかはアプリが進行中と確かめた表示
+            if mark || s.state.arriveAt != nil { x.state = displayState(s.state, stale: true); return (x, true) }
+            x.state.phase = "active"
+            x.state.countdownTo = Date().addingTimeInterval(-10 * 60)
+            return (x, false)
         default:
             // 終わった時刻を少し前にして、時間切れの表示にする
-            x.state.endsAt = Date().addingTimeInterval(-5 * 60)
-            if !run { x.state.phase = "active" }
+            let past = Date().addingTimeInterval(-5 * 60)
+            x.state.endsAt = past
+            x.state.arriveAt = nil
+            if mark { x.state.countdownTo = past } else { x.state.phase = "active"; x.state.countdownTo = past.addingTimeInterval(-3600) }
             return (x, true)
         }
     }
@@ -95,15 +99,15 @@ struct LivePreviewView: View {
             }()),
             Sample(kind: "shift", state: st("GU勤務", headline: "18:30 出勤", detail: "18:30〜22:00", to: now + 15 * m, ends: now + 225 * m, tint: "#FF9F0A", symbol: "briefcase.fill", lead: "GU", phase: "before")),
             Sample(kind: "morning", state: {
-                var x = st("髪を整える", detail: "髪・全11工程中 4工程目", from: now - 9 * m, done: 3, total: 11, next: "着替え", tint: "#FF9F0A", symbol: "sunrise.fill", lead: "髪を整え", trail: "4/11", phase: "run", canComplete: true, token: "sample:3")
+                var x = st("髪を整える", detail: "髪", from: now - 9 * m, done: 3, total: 11, next: "着替え", tint: "#FF9F0A", symbol: "sunrise.fill", lead: "髪を整え", trail: "4/11", phase: "run", canComplete: true, token: "sample:3")
                 x.progressSkipped = 1
                 return x
             }()),
             Sample(kind: "cleaning", state: st("清掃", headline: "浴室・排水口", detail: "残り 5箇所", from: now - 12 * m, done: 3, total: 8, tint: "#30B0C7", symbol: "bubbles.and.sparkles.fill", trail: "3/8", phase: "run")),
-            Sample(kind: "transit", state: st("ゼミへ出発", headline: "16:25発", detail: "本館・16:50開始", to: now + 5 * m, ends: now + 10 * m, tint: "#0A84FF", symbol: "figure.walk", lead: "16:25", phase: "before")),
+            Sample(kind: "transit", state: st("ゼミへ出発", headline: "16:25発", detail: "本館・16:50開始", to: now + 5 * m, ends: now + 5 * m, tint: "#0A84FF", symbol: "figure.walk", lead: "16:25", phase: "before")),
             // 移動の段取りあり：家を出る前は、最初に乗るバス停と時刻を大きく。区間ごとに残りの分
             Sample(kind: "transit", state: {
-                var x = st("企業経済論Bへ出発", headline: "丸太町智恵光院 \(Date(timeIntervalSinceNow: 11 * 60).formatted(date: .omitted, time: .shortened))発", detail: "大学・13:15開始", to: now + 4 * m, ends: now + 9 * m, status: "家を出るまで", tint: "#5E5CE6", symbol: "figure.walk", lead: "丸太町智恵", phase: "before")
+                var x = st("企業経済論Bへ出発", headline: "丸太町智恵光院 \(clockText(now + 11 * m))発", detail: "大学・13:15開始", to: now + 4 * m, ends: now + 36 * m, tint: "#5E5CE6", symbol: "figure.walk", lead: "丸太町智恵", phase: "before")
                 x.legs = [
                     .init(symbol: "figure.walk", from: "自宅", to: "丸太町智恵光院", line: nil, depart: Date(timeIntervalSinceNow: 4 * 60), arrive: Date(timeIntervalSinceNow: 10 * 60), ride: false),
                     .init(symbol: "bus.fill", from: "丸太町智恵光院", to: "烏丸丸太町", line: "市バス10", depart: Date(timeIntervalSinceNow: 11 * 60), arrive: Date(timeIntervalSinceNow: 23 * 60), ride: true),
@@ -111,6 +115,14 @@ struct LivePreviewView: View {
                     .init(symbol: "figure.walk", from: "今出川", to: "大学", line: nil, depart: Date(timeIntervalSinceNow: 29 * 60), arrive: Date(timeIntervalSinceNow: 36 * 60), ride: false),
                 ]
                 x.routeURL = "mytime://route/sample"
+                x.arriveAt = now + 36 * m
+                return x
+            }()),
+            // 場所・この後の予定・経路のボタンがそろった、いちばん高さのある形
+            Sample(kind: "event", state: {
+                var x = st("ゼミの打ち合わせ", headline: "本館3階 会議室", detail: "14:00〜15:00", to: now + 5 * m, ends: now + 65 * m, status: "まもなく", tint: "#0A84FF", symbol: "calendar", lead: "ゼミの打", phase: "before")
+                x.routeURL = "mytime://route/sample"
+                x.after = "歯医者 16:30"
                 return x
             }()),
             Sample(kind: "study", state: st("統計学：第3章", detail: "21:00までの予定", from: now - 25 * m, status: "集中", tint: "#5E5CE6", symbol: "book.fill", phase: "run", token: "sample")),
@@ -131,15 +143,16 @@ private struct ExpandedIslandSample: View {
         VStack(spacing: 6) {
             HStack(alignment: .top) {
                 Label {
-                    Text(kindLabel(kind)).font(.caption2.weight(.semibold)).lineLimit(1)
+                    Text(kindLabel(kind, p, state)).font(.caption2.weight(.semibold)).lineLimit(1)
                 } icon: {
-                    Image(systemName: p == .ended ? "checkmark.circle.fill" : state.symbol).foregroundStyle(accent(state))
+                    Image(systemName: p == .ended ? "checkmark.circle.fill" : state.symbol).font(.footnote.weight(.semibold)).foregroundStyle(accent(state))
                 }
+                .labelStyle(LiveLabelStyle())
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(state.headline ?? state.title).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                Text(mainText(kind, p, state) ?? state.headline ?? state.title).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
                     .layoutPriority(1)
                 VStack(alignment: .trailing, spacing: 0) {
-                    Text(phaseLabel(kind, p)).font(.caption2).foregroundStyle(.secondary)
+                    if p != .ended { Text(phaseLabel(kind, p, state)).font(.caption2).foregroundStyle(.secondary) }
                     TimeValue(state: state, stale: stale).font(.callout.weight(.semibold)).monospacedDigit().lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
