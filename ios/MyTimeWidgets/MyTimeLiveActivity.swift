@@ -90,6 +90,13 @@ struct MyTimeLiveActivity: Widget {
                         Circle().trim(from: 0, to: CGFloat(d) / CGFloat(t)).stroke(accent(s), style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
                         Image(systemName: s.symbol).font(.system(size: 10, weight: .bold)).foregroundStyle(accent(s))
                     }
+                } else if let ring = minimalRing(s, stale: stale) {
+                    // 時間の決まっているもの：残りが減る丸の中にアイコン（OS が動かす）
+                    ZStack {
+                        ProgressView(timerInterval: ring, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+                            .progressViewStyle(.circular).tint(accent(s))
+                        Image(systemName: s.symbol).font(.system(size: 9, weight: .bold)).foregroundStyle(accent(s))
+                    }
                 } else {
                     Image(systemName: s.symbol).foregroundStyle(accent(s))
                 }
@@ -100,3 +107,17 @@ struct MyTimeLiveActivity: Widget {
     }
 }
 
+
+
+/// 最小表示の丸の範囲（進行中は開始〜終了、開始前は直前の1時間）
+func minimalRing(_ s: MyTimeActivityAttributes.ContentState, stale: Bool) -> ClosedRange<Date>? {
+    switch phase(s, stale: stale) {
+    case .active:
+        if let a = s.countdownTo, let e = s.endsAt, e > a { return a...e }
+        return nil
+    case .before:
+        if let to = s.countdownTo, to > .now { return to.addingTimeInterval(-3600)...to }
+        return nil
+    default: return nil
+    }
+}

@@ -540,12 +540,14 @@ final class LiveActivityCoordinator {
             let worked = workedMs(t, at: now)
             let kind: LiveKind = study ? .study : .task
             let until = max(now + HOUR, (t.plannedEnd ?? now) + HOUR)
+            // 予定の終わりを過ぎても続けているときは「延長」と分かるように
+            let over = (t.plannedEnd.map { $0 < now } ?? false)
             out.append(Item(
                 candidate: LiveCandidate(id: "task:\(t.id)", kind: kind, showFrom: now - MINUTE, showUntil: until, start: t.plannedStart ?? now),
                 content: .init(title: privacy ? (study ? "勉強" : "タスク") : t.title, headline: nil, detail: t.plannedEnd.map { "\(time.hm($0))までの予定" },
-                               elapsedFrom: date(now - worked), status: study ? "集中" : "実行中",
+                               elapsedFrom: date(now - worked), status: over ? "予定より延長" : (study ? "集中" : "実行中"),
                                tint: study ? "#5E5CE6" : "#34C759", symbol: study ? "book.fill" : "checklist", url: "mytime://task/\(t.id)", canComplete: false,
-                               token: privacy ? nil : t.id, compactLeading: nil, phase: "run"),
+                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over),
                 staleAt: until))
         }
 
@@ -559,7 +561,7 @@ final class LiveActivityCoordinator {
                 content: .init(title: privacy ? "チェックポイント" : (c.title.isEmpty ? "チェックポイント" : c.title), headline: "\(time.hm(c.at))", detail: nil,
                                countdownTo: date(c.at), endsAt: date(c.at),
                                tint: "#FF9F0A", symbol: "flag.checkered", url: "mytime://checkpoint/\(c.id)", canComplete: false,
-                               compactLeading: nil, phase: "before"),
+                               compactLeading: privacy || c.title.isEmpty ? nil : Self.short(c.title, 4), phase: "before"),
                 staleAt: c.at))
         }
         return out
