@@ -170,6 +170,16 @@ public enum ChatGPTTransfer {
 
     private static func revision(_ record: JSONValue) -> String { SHA256.hex(record.canonical) }
 
+    /// IDなしの追加に使う、ファイル内容と行番号から決まるUUID（v4形式）
+    private static func generatedID(_ input: JSONValue, _ index: Int) -> String {
+        var hex = Array(SHA256.hex(JSONValue.array([input, .number(Double(index))]).canonical).prefix(32))
+        hex[12] = "4"
+        hex[16] = ["8", "9", "a", "b"][Int(String(hex[16]), radix: 16)! % 4]
+        let s = String(hex)
+        func part(_ from: Int, _ to: Int) -> Substring { s[s.index(s.startIndex, offsetBy: from)..<s.index(s.startIndex, offsetBy: to)] }
+        return "\(part(0, 8))-\(part(8, 12))-\(part(12, 16))-\(part(16, 20))-\(part(20, 32))".uppercased()
+    }
+
     private static func recordRevision(_ kind: Kind, _ record: JSONValue, _ children: [MTSubtask]) -> String {
         if kind != .task || children.isEmpty { return revision(record) }
         return revision(.array([record] + children.sorted { $0.id < $1.id }.map(\.raw)))
@@ -226,11 +236,22 @@ public enum ChatGPTTransfer {
             let active = records.mapValues { Dictionary(grouping: $0, by: { $0["id"]?.stringValue ?? "" }) }
             changes = try entries.enumerated().map { index, entry in
                 try row(index) {
-                    guard let kind = Kind(rawValue: entry["kind"]?.stringValue ?? ""),
-                          let action = Action(rawValue: entry["action"]?.stringValue ?? ""), action != .copy,
-                          let id = entry["id"]?.stringValue, !id.isEmpty, id.count <= 500 else {
-                        throw RepositoryError("種類・操作・IDを確認してください")
+                    let kindName = entry["kind"]?.stringValue ?? ""
+                    guard let kind = Kind(rawValue: kindName) else {
+                        throw RepositoryError("種類「\(kindName)」は使えません（event・task・checkpoint のいずれか）")
                     }
+                    let actionName = entry["action"]?.stringValue ?? ""
+                    guard let action = Action(rawValue: actionName), action != .copy else {
+                        throw RepositoryError("操作「\(actionName)」は使えません（add・edit・delete のいずれか）")
+                    }
+                    // 新規追加でIDが省略されたときは、ファイルと行番号から同じUUIDを毎回作る
+                    // （確認画面と反映時で同じIDになるようにするため）
+                    let givenID = entry["id"]?.stringValue ?? ""
+                    let id = action == .add && givenID.isEmpty ? generatedID(input, index) : givenID
+                    guard !id.isEmpty else {
+                        throw RepositoryError("\(action == .delete ? "削除" : "変更")には対象のIDが必要です")
+                    }
+                    guard id.count <= 500 else { throw RepositoryError("IDが長すぎます（500文字まで）") }
                     let current = active[kind]?[id]?.first
                     let children = kind == .task ? subtasks[id] ?? [] : []
                     if action == .add {

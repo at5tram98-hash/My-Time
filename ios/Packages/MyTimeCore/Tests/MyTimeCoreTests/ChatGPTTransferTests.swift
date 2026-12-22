@@ -196,6 +196,28 @@ final class ChatGPTTransferTests: XCTestCase {
         }?["alarm"]?.boolValue, true)
     }
 
+    func testAddWithoutIDGetsNewUUIDAndErrorsNameTheProblem() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.now })
+        try repo.ensureDefaults()
+        func file(_ entry: JSONValue) -> Data {
+            try! JSONEncoder().encode(JSONValue.object(["format": "my-time-changes-v1".json, "changes": .array([entry])]))
+        }
+        // IDを省いた追加は、UUIDが自動で付いて反映される
+        let noID: JSONValue = .object(["action": "add".json, "kind": "event".json,
+                                       "fields": .object(["title": "GU".json, "start": now.json, "end": (now + 3_600_000).json])])
+        XCTAssertEqual(try ChatGPTTransfer.apply(ChatGPTTransfer.preview(file(noID), in: repo), to: repo), 1)
+        let added = try XCTUnwrap(repo.events().first { $0.title == "GU" })
+        XCTAssertNotNil(UUID(uuidString: added.id))
+
+        // エラーは何が悪いかを名指しする
+        func message(_ entry: JSONValue) -> String {
+            do { _ = try ChatGPTTransfer.preview(file(entry), in: repo); return "" } catch { return "\(error)" }
+        }
+        XCTAssertTrue(message(change("add", "evnt", eventID, ["title": "x".json])).contains("種類「evnt」"))
+        XCTAssertTrue(message(change("move", "event", eventID, ["title": "x".json])).contains("操作「move」"))
+        XCTAssertTrue(message(change("delete", "event", "")).contains("削除には対象のIDが必要"))
+    }
+
     private func token(_ snapshot: JSONValue, _ kind: String) -> JSONValue? {
         snapshot[kind]?.arrayValue?.first?["revision"]
     }
