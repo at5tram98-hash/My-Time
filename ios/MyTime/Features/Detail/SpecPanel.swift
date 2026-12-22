@@ -324,8 +324,8 @@ struct StudyPlanSection: View {
                     Button { generate() } label: {
                         Label("学習計画を作る", systemImage: "wand.and.stars").font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(.white)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(examAt == nil ? AnyShapeStyle(Color.gray.opacity(0.4)) : AnyShapeStyle(tint.gradient)))
+                            .foregroundStyle(examAt == nil ? Color.secondary : tint.inkOnFill)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(examAt == nil ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(tint.gradient)))
                     }
                     .buttonStyle(PressableStyle())
                     .disabled(examAt == nil)

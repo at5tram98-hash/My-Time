@@ -4,6 +4,7 @@ import MyTimeCore
 /// Sheet content. Its presenter owns NavigationStack and dismissal, leaving calendar selection intact.
 struct AudioControlCenterView: View {
     @Bindable var audio: AudioCenter
+    @AppStorage(Prefs.audioLockScreen) private var lockScreen = true
 
     var body: some View {
         Form {
@@ -53,7 +54,8 @@ struct AudioControlCenterView: View {
                     Label("音声案内をカスタマイズ", systemImage: "slider.horizontal.3")
                 }
             } footer: {
-                Text("MyTime を開いている間に、イヤホンへ案内します。ロック中やほかのアプリの使用中は停止し、戻った後の新しい案内から再開します。")
+                Text(lockScreen ? "確認済みのイヤホンへ案内します。画面を閉じても、次の案内がある間は続けます。"
+                                : "MyTime を開いている間に、イヤホンへ案内します。ロック中やほかのアプリの使用中は停止し、戻った後の新しい案内から再開します。")
             }
         }
         .navigationTitle("音声案内")

@@ -222,7 +222,7 @@ struct CleaningHomeView: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .foregroundStyle(.white)
-                        .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Color.tealFill.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(PressableStyle())
                 .disabled(!hasItems && book.active == nil)
@@ -260,7 +260,7 @@ struct CleaningHomeView: View {
                     Label("清掃を始める", systemImage: "play.fill").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .foregroundStyle(.white)
-                        .background((beta ? Color(hex: "#08786E") : .teal).gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background((beta ? Color(hex: "#08786E") : .tealFill).gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .accessibilityIdentifier(beta ? "beta.cleaning.start" : "cleaning.start")
                 .buttonStyle(PressableStyle())
@@ -285,7 +285,7 @@ struct CleaningHomeView: View {
                     Text(overdue > 0 ? "\(overdue)日過ぎ" : "次 \(model.time.dayLabel(due))").font(.caption.weight(.semibold))
                         .foregroundStyle(overdue > 0 ? Color.white : Color.teal)
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(overdue > 0 ? AnyShapeStyle(Color.orange.gradient) : AnyShapeStyle(Color.teal.opacity(0.12))))
+                        .background(Capsule().fill(overdue > 0 ? AnyShapeStyle(Color.orangeFill.gradient) : AnyShapeStyle(Color.teal.opacity(0.12))))
                 }
             }
         }
@@ -335,7 +335,7 @@ struct CleaningStartSheet: View {
                             }
                             .padding(14)
                             .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
-                            .background(on ? AnyShapeStyle(Color.teal.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .background(on ? AnyShapeStyle(Color.tealFill.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
                         .buttonStyle(PressableStyle())
                         .accessibilityAddTraits(on ? .isSelected : [])
@@ -488,15 +488,6 @@ struct CleaningSessionView: View {
                         if onlyRemaining && c.done == c.total {
                             ContentUnavailableView("未完了の箇所はありません", systemImage: "checkmark.circle")
                         }
-                        if let lastChange, lastChange.sessionID == s.id, s.results[lastChange.itemID] == lastChange.after {
-                            Button("「\(lastChange.name)」を元に戻す", systemImage: "arrow.uturn.backward") {
-                                if model.setCleaningStatus(lastChange.before, itemID: lastChange.itemID, sessionID: s.id,
-                                                           expected: lastChange.after) {
-                                    self.lastChange = nil
-                                    tap += 1
-                                }
-                            }.buttonStyle(.bordered)
-                        }
                         ForEach(book.areas.filter { a in
                             s.items(in: a).contains { !onlyRemaining || (s.results[$0.id] ?? .no) == .no }
                         }) { a in
@@ -517,9 +508,30 @@ struct CleaningSessionView: View {
                         }
                     }
                     .padding()
+                    // 「まだの箇所だけ」で済んだ行が消えるとき、下の行が飛ばずに詰まる
+                    .animation(Motion.pop, value: s.results)
+                    .animation(Motion.pop, value: onlyRemaining)
                 }
                 .background(Color(.systemGroupedBackground))
                 .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 8) {
+                    // 押すたびに一覧がずれないよう、取り消しは下の操作のすぐ上に出す
+                    if let lastChange, lastChange.sessionID == s.id, s.results[lastChange.itemID] == lastChange.after {
+                        Button {
+                            if model.setCleaningStatus(lastChange.before, itemID: lastChange.itemID, sessionID: s.id,
+                                                       expected: lastChange.after) {
+                                self.lastChange = nil
+                                tap += 1
+                            }
+                        } label: {
+                            Label("「\(lastChange.name)」を元に戻す", systemImage: "arrow.uturn.backward")
+                                .font(.subheadline.weight(.semibold)).lineLimit(1)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.teal)
+                        .transition(.opacity)
+                    }
                     HStack(spacing: 10) {
                         Button { dismiss() } label: {
                             Text("途中で保存").frame(maxWidth: .infinity, minHeight: 50)
@@ -531,10 +543,12 @@ struct CleaningSessionView: View {
                         } label: {
                             Text("清掃を完了").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 50)
                         }
-                        .buttonStyle(.borderedProminent).tint(.teal)
+                        .buttonStyle(.borderedProminent).tint(.tealFill)
+                    }
                     }
                     .padding(.horizontal).padding(.vertical, 8)
                     .background(.bar)
+                    .animation(Motion.pop, value: lastChange?.itemID)
                 }
             } else if let summary {
                 summaryView(summary)
@@ -545,6 +559,7 @@ struct CleaningSessionView: View {
         .navigationTitle(model.cleaning.active != nil ? "清掃中" : "清掃の記録")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.selection, trigger: tap)
+        .sensoryFeedback(.success, trigger: summary?.id)
         .confirmationDialog("まだの箇所があります", isPresented: $confirmFinish, titleVisibility: .visible) {
             Button("このまま終える") { finish() }
             Button("清掃を続ける", role: .cancel) {}
@@ -573,7 +588,7 @@ struct CleaningSessionView: View {
                             .frame(minWidth: x == .skip ? 50 : 44, minHeight: 44)
                             .scaleEffect(on ? 1.06 : 1)
                             .foregroundStyle(on ? .white : color(x))
-                            .background(Capsule().fill(on ? AnyShapeStyle(color(x).gradient) : AnyShapeStyle(color(x).opacity(0.12))))
+                            .background(Capsule().fill(on ? AnyShapeStyle((x == .no ? Color.orangeFill : color(x)).gradient) : AnyShapeStyle(color(x).opacity(0.12))))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(i.name)を\(x.label)にする")

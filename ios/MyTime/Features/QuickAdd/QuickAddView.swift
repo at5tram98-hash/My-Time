@@ -377,18 +377,34 @@ struct QuickAddView: View {
     }
 
     private func save(_ turn: Binding<Turn>, cs: [Candidate], selected: Set<String>) {
+        // 続けて押しても1回だけ追加する
+        if case .create(_, selected: _, saved: true) = turn.wrappedValue.reply { return }
         let chosen = cs.filter { selected.contains($0.id) }
-        if model.perform("\(chosen.count)件を追加しました", { _ = try model.repo.createFromCandidates(chosen) }) {
+        let repo = model.repo
+        // 追加した分（準備のタスクも含む）を覚えて、振って取り消せるようにする
+        var addedEvents: [String] = [], addedTasks: [String] = []
+        if model.perform("\(chosen.count)件を追加しました", undo: {
+            try repo.store.transaction {
+                for id in addedTasks { try repo.deleteTask(id) }
+                for id in addedEvents { try repo.deleteEvent(id) }
+            }
+        }, {
+            let events = Set(repo.events().map(\.id)), tasks = Set(repo.tasks().map(\.id))
+            try repo.createFromCandidates(chosen)
+            addedEvents = repo.events().map(\.id).filter { !events.contains($0) }
+            addedTasks = repo.tasks().map(\.id).filter { !tasks.contains($0) }
+        }) {
             withAnimation(.snappy) { turn.wrappedValue.reply = .create(cs, selected: selected, saved: true) }
             saved += 1
         }
     }
 
-    /// 読み取った1件を編集画面で開く（題名・日時を入れた状態）
+    /// 読み取った1件を編集画面で開く（題名・日時・締切・所要時間・種類の項目を入れた状態）
     private func edit(_ c: Candidate) {
         var seed = EditorSeed(kind: c.entity == .event ? .event : .task, start: c.start, end: c.end)
         seed.title = c.title
         seed.spec = c.spec
+        seed.candidate = c
         router.replace(.editor(seed))
     }
 }

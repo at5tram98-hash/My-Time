@@ -63,7 +63,7 @@ struct EmployersView: View {
     private func employerRow(_ e: MTEmployer) -> some View {
         let p = e.pay
         return HStack(spacing: 12) {
-            Image(systemName: p.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Image(systemName: p.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(hex: p.color).inkOnFill)
                 .frame(width: 30, height: 30).background(Color(hex: p.color).gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text(e.name).lineLimit(beta ? 3 : nil)
@@ -101,7 +101,7 @@ struct EmployerEditor: View {
         Form {
             Section {
                 HStack(spacing: 12) {
-                    Image(systemName: p.symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                    Image(systemName: p.symbol).font(.title3.weight(.semibold)).foregroundStyle(Color(hex: p.color).inkOnFill)
                         .frame(width: 44, height: 44).background(Color(hex: p.color).gradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     TextField("勤務先の名前", text: $name).font(.title3.weight(.semibold))
                 }
@@ -123,7 +123,7 @@ struct EmployerEditor: View {
                     ForEach(Self.colors, id: \.self) { c in
                         Button { p.color = c } label: {
                             Circle().fill(Color(hex: c)).frame(width: 26, height: 26)
-                                .overlay { if p.color == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
+                                .overlay { if p.color == c { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(Color(hex: c).inkOnFill) } }
                                 .frame(width: beta ? 44 : nil, height: beta ? 44 : nil)
                                 .contentShape(Rectangle())
                                 .betaAnimation(value: p.color == c)

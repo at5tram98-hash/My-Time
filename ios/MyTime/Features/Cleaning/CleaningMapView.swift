@@ -62,21 +62,28 @@ struct CleaningFloorPlan: View {
                 ForEach(layout.rooms) { room in
                     if let area = book.areas.first(where: { $0.id == room.areaID }) {
                         let state = book.areaState(area, now: now, time: time)
+                        // 小さい部屋では、大きな記号→状態の文字の順に省く（枠からはみ出さないように）
+                        let roomHeight = CGFloat(room.rect.height) * unit + (resizeOffsets[area.id]?.height ?? 0)
                         Button { onSelect(area.id) } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(alignment: .top, spacing: 3) {
-                                    Text(area.name).font(.caption.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
+                                    Text(area.name).font(.caption.weight(.semibold)).lineLimit(roomHeight < 40 ? 1 : 2).foregroundStyle(.primary)
                                     Spacer(minLength: 0)
                                     Image(systemName: cleaningSymbol(state)).font(.caption2).foregroundStyle(cleaningColor(state))
                                 }
-                                Text(state.label).font(.caption2).foregroundStyle(cleaningColor(state)).lineLimit(2)
-                                Spacer(minLength: 0)
-                                Image(systemName: area.symbol).font(.title2).foregroundStyle(.secondary.opacity(0.35)).frame(maxWidth: .infinity)
-                                Spacer(minLength: 0)
+                                if roomHeight >= 60 {
+                                    Text(state.label).font(.caption2).foregroundStyle(cleaningColor(state)).lineLimit(2)
+                                }
+                                if roomHeight >= 100 {
+                                    Spacer(minLength: 0)
+                                    Image(systemName: area.symbol).font(.title2).foregroundStyle(.secondary.opacity(0.35)).frame(maxWidth: .infinity)
+                                    Spacer(minLength: 0)
+                                }
                             }
-                            .padding(10)
-                            .frame(width: CGFloat(room.rect.width) * unit, height: CGFloat(room.rect.height) * unit)
-                            .frame(width: CGFloat(room.rect.width) * unit + (resizeOffsets[area.id]?.width ?? 0), height: CGFloat(room.rect.height) * unit + (resizeOffsets[area.id]?.height ?? 0))
+                            .padding(roomHeight < 60 ? 4 : 10)
+                            .frame(width: CGFloat(room.rect.width) * unit, height: CGFloat(room.rect.height) * unit, alignment: .topLeading)
+                            .frame(width: CGFloat(room.rect.width) * unit + (resizeOffsets[area.id]?.width ?? 0), height: roomHeight, alignment: .topLeading)
+                            .clipped()
                             .background(cleaningColor(state).opacity(0.09))
                             .overlay { RoomWall(door: room.door).stroke(conflicts.contains(area.id) ? Color.red : selectedID == area.id ? Color.accentColor : Color.secondary.opacity(0.7), lineWidth: selectedID == area.id || conflicts.contains(area.id) ? 2.8 : 1.7) }
                             // つかんでいる間は少し浮かせる
@@ -238,11 +245,12 @@ struct CleaningMapSection: View {
                         .frame(minHeight: 44)
                 }
             }
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Label("清掃済み", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                if book.active != nil { Label("清掃中", systemImage: "play.circle.fill").foregroundStyle(.blue) }
                 Label("一部・要清掃", systemImage: "circle.lefthalf.filled").foregroundStyle(.orange)
                 Label("未記録", systemImage: "circle.dashed").foregroundStyle(.secondary)
-            }.font(.caption2).accessibilityElement(children: .combine)
+            }.font(.caption2).lineLimit(1).accessibilityElement(children: .combine)
             NavigationLink { CleaningLayoutEditor() } label: { Label("間取りを編集", systemImage: "square.and.pencil") }
         } footer: {
             Text(layout.isSample ? "間取り例です。実際の部屋に合わせて配置と入口を編集してください。色と記号は登録済みの清掃記録に基づきます。" : "部屋を押すと清掃箇所を確認できます。同じ内容をリストからも操作できます。")

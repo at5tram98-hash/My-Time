@@ -1,6 +1,19 @@
 import SwiftUI
 import MyTimeCore
 
+/// 朝・夜の実行画面で、左右になぞっている間の工程名の動き
+enum RunSwipe {
+    /// 横になぞっているときだけの移動量（なぞり始めの40ptを引いて、飛ばずに0から動き出す）
+    static func horizontal(_ t: CGSize) -> CGFloat {
+        guard abs(t.width) > abs(t.height) * 1.5, abs(t.width) > 40 else { return 0 }
+        return t.width < 0 ? t.width + 40 : t.width - 40
+    }
+    /// 指より控えめについてくる。最初の工程で右へなぞったとき（戻る先が無い）は、ほとんど動かさない
+    static func offset(_ x: CGFloat, canGoBack: Bool) -> CGFloat {
+        x > 0 && !canGoBack ? min(12, x * 0.08) : max(-90, min(90, x * 0.4))
+    }
+}
+
 /// 朝・夜の実行画面の下の操作（同じ形）。
 /// - 動いているとき：大きな「完了」＋ 戻る／一時停止／スキップ
 /// - 止めているとき：大きな「再開」（止めている時間も見せる）＋ 戻る／止めたまま完了／スキップ
@@ -11,6 +24,8 @@ struct RunControls: View {
     let tint: Color
     let finishTitle: String
     var primaryID = "run.primary"
+    /// 大きなボタンの塗り（白い文字が読める濃さ）。指定がなければ tint
+    var fill: Color? = nil
     let onComplete: () -> Void
     let onBack: () -> Void
     let onTogglePause: () -> Void
@@ -52,7 +67,7 @@ struct RunControls: View {
                     .contentTransition(.symbolEffect(.replace))
                     .frame(maxWidth: .infinity, minHeight: 60)
                     .foregroundStyle(.white)
-                    .background((run.isPaused ? Color.green : tint).gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background((run.isPaused ? Color.green : fill ?? tint).gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(PressableStyle())
             .accessibilityIdentifier(primaryID)
@@ -77,6 +92,10 @@ struct RunControls: View {
             }
         }
         .animation(.snappy, value: run.isPaused)
+        // 次の工程へ進んだら「取り消す」を片付ける（押しても何も起きないボタンを残さない）
+        .onChange(of: run.index) { _, index in
+            if let s = skipped, index != s.index + 1 { withAnimation(.snappy) { skipped = nil } }
+        }
     }
 
     private func small(_ title: String, _ symbol: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {

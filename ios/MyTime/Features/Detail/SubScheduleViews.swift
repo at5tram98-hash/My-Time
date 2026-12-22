@@ -9,6 +9,8 @@ import MyTimeCore
 /// - 押すと詳細スケジュールを開く
 struct EventDayPreview: View {
     var event: MTEvent
+    /// 繰り返しの予定の、どの回か（規則上の開始）。単発なら nil
+    var originalStart: EpochMs?
     var start: EpochMs
     var end: EpochMs
     var tint: Color
@@ -34,7 +36,7 @@ struct EventDayPreview: View {
         let hours = Double(w.end - w.start) / Double(HOUR)
         // 小さめに（予定の詳細の中の見本。詳しくは押して開く）
         let hourH: CGFloat = min(64, max(38, 230 / CGFloat(hours)))
-        let items = SubSchedule.items(event.extra)
+        let items = SubSchedule.items(of: event, originalStart: originalStart)
         let total = max(1, Int((end - start) / MINUTE))
         let now = model.now
         let nowMin = Int((now - start) / MINUTE)
@@ -48,7 +50,7 @@ struct EventDayPreview: View {
                     grid(window: w, y: y, width: g.size.width)
                     // この予定の札
                     let top = y(start), h = max(30, y(end) - top)
-                    eventBlock(items: items, total: total, current: current, width: width, height: h,
+                    eventBlock(items: items, total: total, current: current, width: width, height: h, hourH: hourH,
                                nowY: now > start && now < end && !struck ? y(now) - top : nil)
                         .offset(x: gutter, y: top)
                     if showNow {
@@ -104,10 +106,12 @@ struct EventDayPreview: View {
 
     /// 予定の札。詳細スケジュールがあれば、その中に名前と時刻を並べる（左＝予定、右＝タスク）
     @ViewBuilder
-    private func eventBlock(items: [SubItem], total: Int, current: SubItem?, width: CGFloat, height: CGFloat, nowY: CGFloat? = nil) -> some View {
+    private func eventBlock(items: [SubItem], total: Int, current: SubItem?, width: CGFloat, height: CGFloat, hourH: CGFloat, nowY: CGFloat? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let fill: AnyShapeStyle = struck ? AnyShapeStyle(Color(.tertiarySystemFill)) : AnyShapeStyle(tint.gradient)
-        let fg: Color = struck ? .secondary : .white
+        // 明るい色の予定では黒い文字にする
+        let ink = struck ? Color.primary : tint.inkOnFill
+        let fg: Color = struck ? .secondary : ink
         ZStack(alignment: .topLeading) {
             shape.fill(fill)
             if let nowY {
@@ -134,12 +138,13 @@ struct EventDayPreview: View {
                 let cols = SubSchedule.columns(items)
                 let inset: CGFloat = 4
                 let laneW = (width - inset * 3) / 2
-                let scale = height / CGFloat(total)
+                // 表示の範囲より長い予定は、左の目盛りと同じ縮尺で置く（範囲の外は切れる）
+                let scale = max(height / CGFloat(total), hourH / 60)
                 ForEach(items) { it in
                     let c = cols[it.id] ?? (0, 1)
                     let x = inset + (it.lane == .event ? 0 : laneW + inset) + laneW * CGFloat(c.col) / CGFloat(c.of)
                     let h = max(4, CGFloat(it.minutes) * scale - 2)
-                    subRow(it, isCurrent: current?.id == it.id, height: h)
+                    subRow(it, isCurrent: current?.id == it.id, height: h, ink: ink)
                         .frame(width: max(8, laneW / CGFloat(c.of) - (c.of > 1 ? 2 : 0)), height: h)
                         .offset(x: x, y: CGFloat(it.startMin) * scale + 1)
                 }
@@ -150,17 +155,17 @@ struct EventDayPreview: View {
     }
 
     /// 詳細スケジュールの1件（札いっぱいに色を敷き、高さに入るだけ：名前→時刻）
-    private func subRow(_ it: SubItem, isCurrent: Bool, height: CGFloat) -> some View {
+    private func subRow(_ it: SubItem, isCurrent: Bool, height: CGFloat, ink: Color) -> some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         let isTask = it.lane == .task
         let dim = struck || it.done
-        let fill: AnyShapeStyle = dim ? AnyShapeStyle(Color.white.opacity(0.10))
-            : isCurrent ? AnyShapeStyle(Color.white)
-            : AnyShapeStyle(Color.white.opacity(isTask ? 0.14 : 0.24))
+        let fill: AnyShapeStyle = dim ? AnyShapeStyle(ink.opacity(0.10))
+            : isCurrent ? AnyShapeStyle(ink)
+            : AnyShapeStyle(ink.opacity(isTask ? 0.14 : 0.24))
         return ZStack(alignment: .topLeading) {
             shape.fill(fill)
             if isTask && !dim && !isCurrent {
-                shape.strokeBorder(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
+                shape.strokeBorder(ink.opacity(0.45), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
             }
             if height >= 13 {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -179,7 +184,7 @@ struct EventDayPreview: View {
                 .frame(maxHeight: .infinity, alignment: height >= 22 ? .topLeading : .leading)
             }
         }
-        .foregroundStyle(dim ? Color.white.opacity(0.6) : isCurrent ? tint : Color.white)
+        .foregroundStyle(dim ? ink.opacity(0.6) : isCurrent ? tint : ink)
         .shadow(color: isCurrent ? .black.opacity(0.2) : .clear, radius: 3, y: 1)
     }
 
@@ -210,6 +215,8 @@ struct EventDayPreview: View {
 /// 2本指でつまむと目盛りの幅が変わる。
 struct SubScheduleView: View {
     var eventId: String
+    /// 繰り返しの予定の、どの回か（規則上の開始）。「済み」はこの回だけに付く
+    var originalStart: EpochMs?
     var start: EpochMs
     var end: EpochMs
 
@@ -235,7 +242,7 @@ struct SubScheduleView: View {
 
     private var event: MTEvent? { model.events.first { $0.id == eventId } }
     private var total: Int { max(SubSchedule.step, Int((end - start) / MINUTE)) }
-    private var items: [SubItem] { SubSchedule.items(event?.extra) }
+    private var items: [SubItem] { event.map { SubSchedule.items(of: $0, originalStart: originalStart) } ?? [] }
     private var tint: Color { event.map { Color(hex: model.eventColor($0)) } ?? .accentColor }
 
     var body: some View {
@@ -323,10 +330,13 @@ struct SubScheduleView: View {
                             write(SubSchedule.copy(SubSchedule.items(src.extra), total: total, newId: { model.repo.newId() }), message: "前回と同じにしました")
                         }
                     }
-                    Button("済んだタスクを外す", systemImage: "checkmark.circle") {
-                        write(items.filter { !($0.lane == .task && $0.done) }, message: "済んだタスクを外しました")
+                    // 繰り返しの予定では項目がすべての回で共通なので、この回で済んでもほかの回から消さない
+                    if event?.recurrence == nil {
+                        Button("済んだタスクを外す", systemImage: "checkmark.circle") {
+                            write(items.filter { !($0.lane == .task && $0.done) }, message: "済んだタスクを外しました")
+                        }
+                        .disabled(!items.contains { $0.lane == .task && $0.done })
                     }
-                    .disabled(!items.contains { $0.lane == .task && $0.done })
                     Divider()
                     Button("すべて外す", systemImage: "trash", role: .destructive) { confirmClear = true }.disabled(items.isEmpty)
                 } label: { Image(systemName: "ellipsis") }
@@ -644,7 +654,7 @@ struct SubScheduleView: View {
     private func write(_ xs: [SubItem], message: String?) {
         guard let e = event else { return }
         var n = e
-        n.extra = SubSchedule.write(xs, into: e.extra)
+        n.extra = SubSchedule.write(xs, to: e, originalStart: originalStart)
         model.perform(message, undo: { try model.repo.saveEvent(e, isNew: false) }) { try model.repo.saveEvent(n, isNew: false) }
     }
 
@@ -744,12 +754,22 @@ private struct SubBlock: View {
                 onCancelled: { reset() }
             )
         }
+        .overlay(alignment: .topLeading) {
+            // タスクの丸：札全体の認識器より手前で受け取る（丸の絵は face にある）
+            if item.lane == .task {
+                Button(action: onToggle) {
+                    Color.clear.frame(width: 34).frame(maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.done ? "済み" : "まだ")
+            }
+        }
         .overlay(alignment: .bottom) {
             // 下の端：なぞって長さを変える
             Color.clear.frame(height: 12).frame(maxWidth: .infinity).contentShape(Rectangle())
                 .overlay(alignment: .bottom) {
                     if h >= 52 || resizing || active {
-                        Capsule().fill(isNow ? .white.opacity(resizing ? 0.95 : 0.55) : color.opacity(resizing ? 0.9 : 0.45)).frame(width: resizing ? 30 : 20, height: 3).padding(.bottom, 3)
+                        Capsule().fill(isNow ? color.inkOnFill.opacity(resizing ? 0.95 : 0.55) : color.opacity(resizing ? 0.9 : 0.45)).frame(width: resizing ? 30 : 20, height: 3).padding(.bottom, 3)
                     }
                 }
                 .overlay {
@@ -786,30 +806,27 @@ private struct SubBlock: View {
 
     /// 札の見た目（名前・時刻・場所と、下地）
     private func face(_ g: SubItem, isEvent: Bool, color: Color, h: CGFloat, isNow: Bool, isPast: Bool, shape: RoundedRectangle) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+        let ink = color.inkOnFill
+        return HStack(alignment: .top, spacing: 0) {
             if isEvent && !isNow { Rectangle().fill(color.opacity(isPast ? 0.5 : 1)).frame(width: 3.5) }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     if !isEvent {
-                        Button(action: onToggle) {
-                            Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? .green : color)
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.done ? "済み" : "まだ")
+                        Image(systemName: item.done ? "checkmark.circle.fill" : "circle").foregroundStyle(item.done ? .green : color)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     Text(item.title).lineLimit(h > 40 ? 2 : 1).strikethrough(item.done)
-                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white) : isEvent ? AnyShapeStyle(color) : AnyShapeStyle(.primary))
+                        .foregroundStyle(isNow ? AnyShapeStyle(ink) : AnyShapeStyle(.primary))
                 }
                 .font(.caption.weight(.semibold))
                 if h > 26 || active || resizing {
                     Text("\(model.hm(base + EpochMs(g.startMin) * MINUTE))〜\(model.hm(base + EpochMs(g.endMin) * MINUTE))・\(g.minutes)分")
                         .font(.caption2).monospacedDigit()
-                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
                 }
                 if h > 44, let p = item.place, !p.isEmpty {
                     Label(p, systemImage: "mappin").labelStyle(CompactLabel()).font(.caption2).lineLimit(1)
-                        .foregroundStyle(isNow ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
                 }
             }
             .padding(.horizontal, 7).padding(.vertical, h > 22 ? 4 : 1)

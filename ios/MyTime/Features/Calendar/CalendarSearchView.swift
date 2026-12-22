@@ -98,7 +98,7 @@ struct CalendarSearchView: View {
                                         Spacer(minLength: 4)
                                         // いま・終了の札（一目で今どれか分かる）
                                         if h.ongoing {
-                                            Text("いま").font(.caption2.weight(.heavy)).foregroundStyle(.white)
+                                            Text("いま").font(.caption2.weight(.heavy)).foregroundStyle(h.color.inkOnFill)
                                                 .padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(h.color))
                                         } else if h.past && !h.task {
                                             Text("終了").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)

@@ -227,7 +227,9 @@ extension AppModel {
             var o = cur.extra?.objectValue ?? [:]
             o["travelMinutes"] = .number(Double(AppleMaps.withBuffer(m)))
             cur.extra = .object(o)
-            _ = perform(nil) { try repo.saveEvent(cur, isNew: false) }
+            // あとから補う移動時間で、直前の追加・変更の取り消しを消さない
+            let keep = toast
+            if perform(nil, { try repo.saveEvent(cur, isNew: false) }) { toast = keep }
         }
     }
 }

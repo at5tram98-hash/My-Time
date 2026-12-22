@@ -46,9 +46,26 @@ struct NightRoutine: Codable, Equatable {
         return nil
     }
 
-    /// 今日の夜をもう始めた（または終えた）か
-    func startedToday(now: EpochMs, time: DomainTime) -> Bool {
-        (active.map { time.isSameDay($0.startedAt, now) } ?? false) || history.contains { time.isSameDay($0.startedAt, now) }
+    /// 0時を過ぎてもこの時刻までは、前の日の夜の続きとして扱う（0:00 からの分）
+    static let lateUntil = 4 * 60
+
+    /// その時刻が、どの日の夜か。0時〜4時は前の日の夜。始める時刻を0時〜4時にしているときは、その日のまま
+    func nightDay(of at: EpochMs, time: DomainTime) -> EpochMs {
+        let day = time.startOfDay(at)
+        if let m = startMinute, m < Self.lateUntil { return day }
+        return time.minutesOfDay(at) < Self.lateUntil ? time.addDays(day, -1) : day
+    }
+
+    /// 今夜の分の最後の記録（中断も含む）
+    func lastTonight(now: EpochMs, time: DomainTime) -> MorningRun? {
+        let tonight = nightDay(of: now, time: time)
+        return history.first { nightDay(of: $0.startedAt, time: time) == tonight }
+    }
+
+    /// 今夜の準備を最後まで終えたか（中断した夜は数えない）
+    func finishedTonight(now: EpochMs, time: DomainTime) -> Bool {
+        let tonight = nightDay(of: now, time: time)
+        return history.contains { $0.cancelledAt == nil && nightDay(of: $0.startedAt, time: time) == tonight }
     }
 }
 
@@ -72,13 +89,19 @@ extension AppModel {
         let steps = r.enabledSteps
         guard !steps.isEmpty else { return }
         r.active = MorningRun(id: UUID().uuidString, startedAt: now, steps: steps)
+        let startedAt = r.active?.startedAt ?? now
         saveNight(r)
-        nightTaskAction(.start)
+        nightTaskAction(.start, startedAt: startedAt)
     }
 
-    /// カレンダーの「夜の準備」（その日の自動のタスク）を、夜の進み具合に合わせる
-    private func nightTaskAction(_ a: TaskAction) {
-        guard let t = tasks.first(where: { $0.isAutoNight && $0.plannedStart.map { time.isSameDay($0, now) } == true }) else { return }
+    /// その回の夜のタスク。0時を過ぎてから始めた分は、その日の夜ではなく前の日の夜のタスクを使う
+    private func nightTask(startedAt: EpochMs) -> MTTask? {
+        NightAuto.task(in: tasks, startedAt: night.nightDay(of: startedAt, time: time), time: time)
+    }
+
+    /// カレンダーの「夜の準備」（始めた夜の自動のタスク）を、夜の進み具合に合わせる。0時をまたいでも始めた夜の分を使う
+    private func nightTaskAction(_ a: TaskAction, startedAt: EpochMs) {
+        guard let t = nightTask(startedAt: startedAt) else { return }
         if a == .start && t.status != .notStarted { return }
         if a == .finish && t.isDone { return }
         if a == .finish && t.status == .notStarted { try? repo.taskAction(t.id, .start) }
@@ -88,7 +111,8 @@ extension AppModel {
     /// 7日分の夜を置く（曜日・始める時刻・見込みの長さから）。変えたら true
     func placeNights() -> Bool {
         let n = night
-        var changed = (try? repo.pruneStaleNights(before: now, time: time)) == true
+        // 0時を過ぎても、4時までは昨夜の分を片付けない（これから始める夜の分として残す）
+        var changed = (try? repo.pruneStaleNights(before: n.nightDay(of: now, time: time), time: time)) == true
         for offset in 0..<7 {
             let day = time.addDays(time.startOfDay(now), offset)
             if (try? repo.autoPlaceNight(day: day, startMinute: n.startMinute, weekdays: n.weekdays,
@@ -111,7 +135,7 @@ extension AppModel {
             r.active = run
         }
         saveNight(r)
-        if finished { nightTaskAction(.finish) }
+        if finished { nightTaskAction(.finish, startedAt: run.startedAt) }
     }
 
     func controlNight(_ action: (inout MorningRun) -> Void) {
@@ -130,5 +154,14 @@ extension AppModel {
         r.history = Array(r.history.prefix(30))
         r.active = nil
         saveNight(r)
+        // カレンダーのタスクも実行中のまま残さない。この夜に始めた分は開始を取り消し、それより前からの分は一時停止にする
+        guard let t = nightTask(startedAt: run.startedAt), t.status == .running else { return }
+        let actions = availableActions(t)
+        let startedHere = (t.actualStart ?? 0) >= run.startedAt
+        if startedHere && actions.contains(.undoStart) {
+            nightTaskAction(.undoStart, startedAt: run.startedAt)
+        } else if actions.contains(.pause) {
+            nightTaskAction(.pause, startedAt: run.startedAt)
+        }
     }
 }

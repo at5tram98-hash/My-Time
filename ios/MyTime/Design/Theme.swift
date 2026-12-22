@@ -66,3 +66,39 @@ extension Color {
         return self
     }
 }
+
+extension Color {
+    /// 塗りの上の文字・記号の色。塗りが明るい（相対輝度が0.36を超える：黄・オレンジ・緑・水色）ときは黒、ほかは白。
+    /// 小さな時刻や場所の文字まで読めるように、白が薄く見える色では早めに黒へ替える
+    /// ライト・ダークで変わる色は、その時の色で決める
+    var inkOnFill: Color {
+        let fill = UIColor(self)
+        return Color(UIColor { traits in
+            Color.relativeLuminance(fill.resolvedColor(with: traits)) > 0.36 ? .black : .white
+        })
+    }
+
+    /// 白い札の上で読める濃い色（同じ色を黒に寄せる）
+    var onWhite: Color {
+        if #available(iOS 18.0, *) { return mix(with: .black, by: 0.45) }
+        return Color.black.opacity(0.8)
+    }
+
+    /// 白い文字を載せる塗り。標準のオレンジ・茶・ティールは明るく、白い文字が読みにくいので少し深くする
+    static let orangeFill = Color(hex: "#C85200")
+    static let brownFill = Color(hex: "#7D6244")
+    static let tealFill = Color(hex: "#0B8088")
+
+    private static func relativeLuminance(_ color: UIColor) -> Double {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0 }
+        func linear(_ v: CGFloat) -> Double {
+            let x = Double(min(1, max(0, v)))
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        let red = 0.2126 * linear(r)
+        let green = 0.7152 * linear(g)
+        let blue = 0.0722 * linear(b)
+        return red + green + blue
+    }
+}

@@ -70,11 +70,32 @@ extension MyClockTarget {
     static let demoAt: EpochMs = EpochMs(Date().timeIntervalSince1970 * 1000) + 70_000
 }
 
+/// 時計の音・朝の声が終わったら、下げていたほかの音（音楽など）を元の大きさに戻す
+@MainActor
+enum DuckedAudio {
+    private static var waiting: Task<Void, Never>?
+
+    /// 鳴らす・話すたびに呼ぶ。続けて鳴る間は待ち、静かになってから1.5秒ほどで戻す
+    static func restoreWhenQuiet() {
+        waiting?.cancel()
+        waiting = Task { @MainActor in
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(1_500)) } catch { return }
+            } while MyClockSound.shared.isPlaying || MorningAssistant.shared.isSpeaking
+            // 音声案内が使っている間は触らない（案内の終わりに AudioCenter が閉じる）
+            guard !Task.isCancelled, !AudioCenter.sessionInUse else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+}
+
 /// 時計の音（無音スイッチでも鳴る .playback。ほかの音は少し下げる）
 @MainActor
 final class MyClockSound {
     static let shared = MyClockSound()
     private var players: [AVAudioPlayer] = []
+
+    var isPlaying: Bool { players.contains { $0.isPlaying } }
 
     func tick() { play(Self.tickData, volume: 0.7) }
     func chime() { play(Self.chimeData, volume: 1) }
@@ -88,6 +109,7 @@ final class MyClockSound {
         p.play()
         players.removeAll { !$0.isPlaying }
         players.append(p)
+        DuckedAudio.restoreWhenQuiet()
     }
 
     /// 短いカチッ（1.6kHz・35ms）

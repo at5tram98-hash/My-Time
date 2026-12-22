@@ -239,7 +239,8 @@ struct DayPlanView: View {
 
     /// 右上の＋：最後の計画のあと（なければ9時）に1時間
     private func addAtNextFreeHour(_ plan: DayPlan) {
-        let s = plan.items.map(\.end).max() ?? (day + 9 * HOUR)
+        // 夜遅くまで計画があっても、次の日にはみ出さない
+        let s = min(plan.items.map(\.end).max() ?? (day + 9 * HOUR), model.time.addDays(day, 1) - HOUR)
         editing = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: s, end: s + HOUR)
     }
 }
@@ -460,10 +461,16 @@ struct PlanBlock: View {
     @State private var picked = 0
 
     private func step(_ dy: CGFloat) -> EpochMs { EpochMs((dy / hourHeight * 60 / 15).rounded()) * 15 * MINUTE }
+    /// 動かす量（その日の0時〜24時の中だけ。はみ出すと時刻軸から消えて、つかめなくなる）
+    private func move(_ dy: CGFloat) -> EpochMs {
+        let day = model.time.startOfDay(item.start)
+        let low = day - item.start, high = max(0, model.time.addDays(day, 1) - item.end)
+        return min(high, max(low, step(dy)))
+    }
 
     var body: some View {
         let tint: Color = item.kind == .event ? Color(hex: model.calendar(item.calendarId)?.color ?? "#5E5CE6") : .accentColor
-        let dMove = step(moveDy), dResize = step(resizeDy)
+        let dMove = move(moveDy), dResize = step(resizeDy)
         let s = item.start + dMove, e = max(item.start + 15 * MINUTE, item.end + dMove + dResize)
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
@@ -475,12 +482,12 @@ struct PlanBlock: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .foregroundStyle(item.kind == .event ? Color.white : tint)
+        .foregroundStyle(item.kind == .event ? tint.inkOnFill : tint)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(item.kind == .event ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.14))))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tint.opacity(item.kind == .event ? 0 : 0.6), lineWidth: 1))
         .overlay(alignment: .bottom) {
             if editable {
-                Capsule().fill(item.kind == .event ? Color.white.opacity(0.8) : tint).frame(width: 26, height: 4).padding(.bottom, 3)
+                Capsule().fill(item.kind == .event ? tint.inkOnFill.opacity(0.8) : tint).frame(width: 26, height: 4).padding(.bottom, 3)
                     .frame(maxWidth: .infinity, minHeight: 14, alignment: .bottom)
                     .contentShape(Rectangle())
                     .overlay {
@@ -511,7 +518,7 @@ struct PlanBlock: View {
                 onChanged: editable ? { _, t in moveDy = t.height == 0 ? 0.0001 : t.height } : nil,
                 onEnded: editable ? { _, t in
                     moveDy = 0
-                    let delta = step(t.height)
+                    let delta = move(t.height)
                     guard delta != 0 else { return }
                     var c = item; c.start += delta; c.end += delta; onChange(c)
                 } : nil,

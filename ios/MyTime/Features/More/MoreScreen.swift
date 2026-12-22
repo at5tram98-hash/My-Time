@@ -77,7 +77,7 @@ struct MoreScreen: View {
                         row("種類ごとの設定", "square.stack.3d.up.fill", .blue, "授業・バイト・試験など種類ごとの見た目と既定")
                     }
                     NavigationLink { StudioListView() } label: {
-                        row("種類をつくる", "square.stack.3d.up.fill", .purple, model.studioTypes.isEmpty ? "項目と進み具合の計り方を自分で決める" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
+                        row("種類をつくる", "plus.square.fill.on.square.fill", .purple, model.studioTypes.isEmpty ? "項目と進み具合の計り方を自分で決める" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
                     }
                 }
 
@@ -115,7 +115,7 @@ struct MoreScreen: View {
                         row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ")
                     }
                     Toggle(isOn: $showSeconds.animation(Motion.pop)) {
-                        row("秒を表示", "clock.badge", .gray, "画面の上（時計の下）に小さく。iOS の時計そのものは変えられません")
+                        row("秒を表示", "clock.badge", .gray, "時計の下に小さく出します")
                     }
                     Picker(selection: Binding(get: { model.settings.theme }, set: { v in model.updateSettings { $0.theme = v } })) {
                         Text("自動").tag("system")
@@ -185,6 +185,8 @@ struct MoreScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                 .symbolEffect(.bounce, value: value)
+                // 記号ごとに高さが違うので、3枚の札の高さと文字の位置をそろえる
+                .frame(height: 20)
             Text(value).font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .contentTransition(.numericText())
             Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
@@ -237,7 +239,7 @@ struct MoreScreen: View {
     private func icon(_ symbol: String, _ tint: Color) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(tint.inkOnFill)
             .frame(width: 30, height: 30)
             .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
@@ -314,7 +316,7 @@ struct GestureGuideView: View {
             Item(symbol: "sparkles", title: "アシスタント", detail: "「明日10時から1時間 歯医者」のように書くだけ（カレンダーとタスクの ✦ から）"),
         ]),
         ("取り消し", [
-            Item(symbol: "arrow.uturn.backward", title: "下に出るお知らせの「取り消す」", detail: "移動・削除・完了などを元に戻せます（5秒間）"),
+            Item(symbol: "iphone.radiowaves.left.and.right", title: "iPhone を振る", detail: "直前の移動・削除・完了などを元に戻せます（朝の準備の画面では、次の工程へ進みます）"),
         ]),
     ]
 
@@ -363,9 +365,10 @@ struct ReviewDashboard: View {
         VStack(alignment: .leading, spacing: 12) {
             // 3つのグラフを横にめくる（カルーセル）
             TabView(selection: $page) {
-                barCard.tag(0)
-                donutCard(slices).tag(1)
-                ringCard(rate).tag(2)
+                // 見出しの上端を3枚でそろえる
+                barCard.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tag(0)
+                donutCard(slices).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tag(1)
+                ringCard(rate).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tag(2)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: 196)

@@ -123,6 +123,9 @@ final class SwiftDataStore: RecordStore {
         ((try? context.fetch(FetchDescriptor<StoredOutbox>(sortBy: [SortDescriptor(\.seq)]))) ?? []).compactMap { decode($0.json) }
     }
 
+    /// 件数だけを保存先で数える（synced は常に 0 なので、全件＝同期待ち）
+    func outboxCount() -> Int { (try? context.fetchCount(FetchDescriptor<StoredOutbox>())) ?? 0 }
+
     func settings() -> JSONValue? {
         var d = FetchDescriptor<StoredSettings>()
         d.fetchLimit = 1

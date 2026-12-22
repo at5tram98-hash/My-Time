@@ -44,7 +44,7 @@ struct PendingBadge: View {
         .font(.caption2.weight(.bold))
         .foregroundStyle(.white)
         .padding(.horizontal, compact ? 4 : 6).padding(.vertical, 2)
-        .background(Capsule().fill(Color.orange))
+        .background(Capsule().fill(Color.orangeFill))
         .fixedSize()
         .accessibilityLabel("調整中")
     }
@@ -167,7 +167,7 @@ struct ShiftPendingView: View {
             .font(.subheadline.weight(on ? .semibold : .regular))
             .padding(.horizontal, 12).frame(minHeight: 34)
             .foregroundStyle(on ? Color.white : Color.primary)
-            .background(Capsule().fill(on ? AnyShapeStyle(Color.orange.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground))))
+            .background(Capsule().fill(on ? AnyShapeStyle(Color.orangeFill.gradient) : AnyShapeStyle(Color(.secondarySystemGroupedBackground))))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -239,8 +239,8 @@ struct ShiftPendingView: View {
                 Button { if model.setShiftPending(ids, pending: true) > 0 { feedback += 1 } } label: {
                     Label("調整中にする", systemImage: "hourglass").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 48)
-                        .foregroundStyle(.white)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(enabled ? AnyShapeStyle(Color.orange.gradient) : AnyShapeStyle(Color.gray.opacity(0.35))))
+                        .foregroundStyle(enabled ? Color.white : Color.secondary)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(enabled ? AnyShapeStyle(Color.orangeFill.gradient) : AnyShapeStyle(Color(.tertiarySystemFill))))
                 }
                 Button { if model.setShiftPending(ids, pending: false) > 0 { feedback += 1 } } label: {
                     Label("決定にする", systemImage: "checkmark.circle").font(.headline)

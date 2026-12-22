@@ -16,6 +16,7 @@ final class MorningAssistant {
     static let shared = MorningAssistant()
     private let speech = AVSpeechSynthesizer()
     private var said: Set<String> = []
+    var isSpeaking: Bool { speech.isSpeaking }
 
     static let marks = [30, 20, 15, 10, 5, 3, 1]
 
@@ -66,6 +67,7 @@ final class MorningAssistant {
             u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
             u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
             speech.speak(u)
+            DuckedAudio.restoreWhenQuiet()
         }
     }
 

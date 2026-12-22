@@ -35,7 +35,8 @@ final class AppModel {
     /// Create Studio の種類（自分専用の種類）
     private(set) var studioTypes: [StudioType] = []
     private(set) var settings = AppSettings(json: nil)
-    private(set) var outboxPending = 0
+    /// 同期待ちの変更の件数（設定の画面を出すときだけ数える。読み直しのたびには数えない）
+    var outboxPending: Int { repo.store.outboxCount() }
     private(set) var wakeRule = WakeScheduleRule()
     /// 種類ごとのカレンダーへの出し方（normal / quiet / hidden）。設定を読み直すたびに作る
     private(set) var specDisplay: [SpecTypeId: String] = [:]
@@ -92,6 +93,7 @@ final class AppModel {
         archivedTasks = allTasks.filter(\.isArchived)
         events = allEvents.filter { !$0.isArchived }
         archivedEvents = allEvents.filter(\.isArchived)
+        spans = [:]
         calendars = repo.calendars()
         subtasks = repo.subtasks()
         employers = repo.employers()
@@ -104,7 +106,6 @@ final class AppModel {
             if let t = SpecTypeId(rawValue: k), let d = v["calendarDisplay"]?.stringValue, d != "normal" { disp[t] = d }
         }
         specDisplay = disp
-        outboxPending = repo.store.outbox().filter { $0["synced"]?.intValue == 0 }.count
     }
 
     // MARK: 朝の自動配置（予定・タスクと起床アラームで同じ計算を使う）
@@ -237,7 +238,7 @@ final class AppModel {
                                              unknownSteps: estimate.unknown, bufferMinutes: morning.bufferMinutes, time: time) != nil { changed = true }
             }
         } catch {
-            errorMessage = "朝の自動配置を保存できませんでした。\(error.localizedDescription)"
+            errorMessage = "朝の自動配置を保存できませんでした。\(Self.reason(error))"
             Diagnostics.failure("morning", error, context: "朝の自動配置")
         }
         return changed
@@ -295,14 +296,40 @@ final class AppModel {
             }
             return true
         } catch {
-            errorMessage = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            errorMessage = Self.reason(error)
             if !(error is RepositoryError) { Diagnostics.failure("save", error, context: "保存") }
             reload()
             return false
         }
     }
 
+    /// 画面に出す失敗の理由。保存先など iOS のエラーの文（英語の長い文）はそのまま出さない
+    static func reason(_ error: Error) -> String {
+        if !(type(of: error) is NSError.Type), let known = error as? CustomStringConvertible { return known.description }
+        return "保存できませんでした。もう一度お試しください。（\(Diagnostics.describe(error))）"
+    }
+
     // MARK: 読み取りの補助
+
+    private struct Span: Hashable {
+        var from: EpochMs
+        var to: EpochMs
+        var archived: Bool
+    }
+    /// 同じ期間の繰り返しの展開を、次に読み直すまで使い回す（1回の描画で同じ日を何度も展開していた）
+    @ObservationIgnored private var spans: [Span: [EventOccurrence]] = [:]
+
+    private func expanded(from: EpochMs, to: EpochMs, archived: Bool = false) -> [EventOccurrence] {
+        // 覚えた分を返すときも events を読む（読まないと、予定が変わっても画面が描き直されない）
+        let source = archived ? analysisEvents : events
+        let key = Span(from: from, to: to, archived: archived)
+        if let known = spans[key] { return known }
+        let all = expandAll(source, from: from, to: to, time: time)
+        // 今の時刻から始まる期間は毎回違うので、たまり続けないようにする
+        if spans.count >= 64 { spans.removeAll(keepingCapacity: true) }
+        spans[key] = all
+        return all
+    }
 
     func subtasks(of taskId: String) -> [MTSubtask] { subtasks.filter { $0.taskId == taskId } }
     func calendar(_ id: String?) -> MTCalendar? { calendars.first { $0.id == id } }
@@ -318,7 +345,7 @@ final class AppModel {
         let hidden = Set(calendars.filter { !$0.visible }.map(\.id))
         // 種類の設定で「出さない」にした種類は出さない
         let hiddenTypes = Set(specDisplay.filter { $0.value == "hidden" }.map(\.key))
-        let all = expandAll(includeArchived ? analysisEvents : events, from: from, to: to, time: time)
+        let all = expanded(from: from, to: to, archived: includeArchived)
             .filter { !hidden.contains($0.event.calendarId) && !($0.event.specType.map(hiddenTypes.contains) ?? false) }
         // 「表示と動き」で「ほかの人の予定を出さない」にしたとき
         let shown = Prefs.hideOthers ? all.filter { $0.event.calendarId == MTCalendar.selfId } : all
@@ -351,7 +378,7 @@ final class AppModel {
 
     func myEvents(from: EpochMs, to: EpochMs, includeStruck: Bool = false) -> [EventOccurrence] {
         let hiddenTypes = Set(specDisplay.filter { $0.value == "hidden" }.map(\.key))
-        let all = expandAll(events, from: from, to: to, time: time)
+        let all = expanded(from: from, to: to)
             .filter { $0.event.calendarId == MTCalendar.selfId && !($0.event.specType.map(hiddenTypes.contains) ?? false) }
         return includeStruck ? all : all.filter { !$0.isStruck }
     }

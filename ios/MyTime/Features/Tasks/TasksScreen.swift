@@ -364,9 +364,14 @@ struct TasksScreen: View {
                 // カレンダーの次の予定（押すとカレンダーのその時刻へ）
                 if let ev = model.myEvents(from: model.now, to: model.time.addDays(d0, 1)).filter({ !$0.event.allDay && $0.start > model.now }).min(by: { $0.start < $1.start }) {
                     Button { router.openCalendar(at: ev.start, model: model) } label: {
-                        Label("次の予定 \(model.hm(ev.start)) \(ev.title)", systemImage: "calendar")
+                        // 予定の色は記号だけに（黄色などの明るい色では文字が読めない）
+                        Label {
+                            Text("次の予定 \(model.hm(ev.start)) \(ev.title)").foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: "calendar").foregroundStyle(Color(hex: model.eventColor(ev.event)))
+                        }
                             .labelStyle(CompactLabel())
-                            .font(.caption.weight(.medium)).foregroundStyle(Color(hex: model.eventColor(ev.event)))
+                            .font(.caption.weight(.medium))
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
@@ -486,6 +491,7 @@ struct TasksScreen: View {
                 if !query.isEmpty {
                     Button { withAnimation(.snappy) { query = "" } } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            .frame(width: 36, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("検索の文字を消す")
@@ -503,7 +509,7 @@ struct TasksScreen: View {
                     .transition(.scale.combined(with: .opacity))
                 }
             }
-            .padding(.leading, 14).padding(.trailing, query.isEmpty ? 8 : 14).frame(height: 48)
+            .padding(.leading, 14).padding(.trailing, 8).frame(height: 48)
             .glass(Capsule(), interactive: true)
             // 入力中は検索欄が少しふくらむ
             .scaleEffect(quickFocused ? 1.02 : 1, anchor: .leading)

@@ -2,7 +2,7 @@ import SwiftUI
 import MyTimeCore
 
 /// 週の時刻軸。日の表示と同じ時刻軸を、日ごとの列にして並べる。
-/// 左右になぞると1日ずつ動き、週の端を越えると前後の週へ。ピンチで3日表示⇄7日表示。
+/// 左右になぞると指に付いて動き、離すと勢いのまま日の境目にそろう（動いている途中でもつかみ直せる）。ピンチで3日表示⇄7日表示。
 /// 予定・タスクをタップで開く、空いている所を長押しでその時刻に新しい予定。
 struct WeekTimeline: View {
     @Binding var selected: Date
@@ -13,16 +13,18 @@ struct WeekTimeline: View {
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.myTimeBeta) private var beta
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("calendar.weekVisible") private var visible = 3
     /// 一番左に見えている日（はじめは今日。週の区切りに関係なく、日をまたいで続けて流れる）
     @State private var leftDay: EpochMs?
     /// 前後にあらかじめ並べておく日数（指を離すまでに見える分）
     private let pad = 7
-    @State private var dragX: CGFloat = 0
+    /// 横のずれ。body では読まない（なぞる間、全部の列を計算し直さないように。読むのは WeekSlideOffset だけ）
+    @State private var slide = WeekSlide()
+    /// 日ごとの予定・タスクと並び（データが変わらない間は使い回す）
+    @State private var cache = DayCache()
     @State private var hourHeight: CGFloat = 52
     @State private var tick = 0
-    /// 最後に横へなぞった時刻（なぞった直後のタップで予定を開かない）
-    @State private var lastSwipe = Date.distantPast
     static let gutter: CGFloat = 44
 
     /// 並べる最初の日（一番左の日の pad 日前）
@@ -36,7 +38,7 @@ struct WeekTimeline: View {
         GeometryReader { geo in
             let w = max(1, geo.size.width - Self.gutter)
             let colW = w / CGFloat(visible)
-            let x = -CGFloat(pad) * colW + dragX
+            let x = -CGFloat(pad) * colW
             VStack(spacing: 0) {
                 header(colW: colW, width: w, x: x)
                 ScrollViewReader { proxy in
@@ -49,7 +51,7 @@ struct WeekTimeline: View {
                                         dayColumn(model.time.addDays(base, i), width: colW)
                                     }
                                 }
-                                .offset(x: x)
+                                .modifier(WeekSlideOffset(base: x, slide: slide))
                             }
                             .frame(width: w, height: hourHeight * 24, alignment: .topLeading)
                             .clipped()
@@ -82,33 +84,44 @@ struct WeekTimeline: View {
                     withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85)) { visible = next }
                 }
             )
+            // 「今日」や日付の選び直しで、見えていない日になったら、その日を一番左へ（その向きにすべって入る）
+            .onChange(of: selected) { _, d in
+                let sd = model.time.startOfDay(model.time.ms(d))
+                let l = leftDay ?? sd
+                guard sd < l || sd >= model.time.addDays(l, visible) else { return }
+                let days = Int((Double(sd - l) / Double(DAY)).rounded())
+                shift(to: sd, slideX: CGFloat(max(-pad, min(pad, days))) * colW)
+                slide.glide(velocity: 0, animated: !reduceMotion)
+            }
         }
         .sensoryFeedback(.selection, trigger: tick)
-        // 「今日」や日付の選び直しで、見えていない日になったら、その日を一番左へ
-        .onChange(of: selected) { _, d in
-            let sd = model.time.startOfDay(model.time.ms(d))
-            let l = leftDay ?? sd
-            if sd < l || sd >= model.time.addDays(l, visible) {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.9)) { leftDay = sd }
-            }
-        }
     }
 
-    /// 指を離したら、勢いに合わせて列の境目にそろえる（最大7日）。動き終わったら並べ直して、続けて流れるように
-    private func settle(dx: CGFloat, predicted: CGFloat, colW: CGFloat) {
-        let n = max(-pad, min(pad, Int((-(dx + predicted * 0.6) / colW).rounded())))
-        let anim: Animation? = reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.9)
-        withAnimation(anim, completionCriteria: .logicallyComplete) {
-            dragX = -CGFloat(n) * colW
-        } completion: {
-            var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) {
-                leftDay = model.time.addDays(leftDay ?? model.time.startOfDay(now), n)
-                dragX = 0
-            }
-            if let l = leftDay { selected = model.time.date(l) }
+    /// 横になぞっている間：列を指に付ける
+    private func pan(_ dx: CGFloat, colW: CGFloat) { slide.pan(dx, limit: CGFloat(pad) * colW) }
+
+    /// 指を離したら、勢いに合わせて列の境目にそろえる（最大7日）。
+    /// 並びは離した時点で進めておき、見た目のずれだけを 0 へ戻す（続けてなぞっても元の位置へ飛ばない）
+    private func settle(predicted: CGFloat, colW: CGFloat) {
+        slide.endPan()
+        let n = max(-pad, min(pad, Int((-(slide.x + predicted * 0.6) / colW).rounded())))
+        if n != 0 {
+            let day = model.time.addDays(leftDay ?? model.time.startOfDay(now), n)
+            shift(to: day, slideX: slide.x + CGFloat(n) * colW)
+            selected = model.time.date(day)
+            tick += 1
         }
-        if n != 0 { tick += 1 }
+        // predicted は 0.15 秒先までの移動量（PressDragRecognizer）
+        slide.glide(velocity: predicted / 0.15, animated: !reduceMotion)
+    }
+
+    /// 一番左の日を変え、同時に見た目の位置をずらしておく（この時点では画面は動かない）
+    private func shift(to day: EpochMs, slideX: CGFloat) {
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) {
+            leftDay = day
+            slide.place(slideX)
+        }
     }
 
     /// 今日を一番左へ（「今日」ボタン）
@@ -131,7 +144,7 @@ struct WeekTimeline: View {
                     let d = model.time.addDays(base, k)
                     let i = model.time.weekday(d)
                     let today = model.time.isSameDay(d, now)
-                    let allDay = model.visibleEvents(from: d, to: model.time.addDays(d, 1), includeStruck: true).filter(\.event.allDay)
+                    let allDay = dayData(d).allDay
                     Button { onOpenDay(d) } label: {
                         VStack(spacing: 2) {
                             HStack(spacing: 3) {
@@ -144,11 +157,12 @@ struct WeekTimeline: View {
                                     .background { if today { Capsule().fill(Color.red.gradient) } }
                             }
                             ForEach(allDay.prefix(visible == 3 ? 2 : 1), id: \.id) { o in
-                                Text(o.title).font(.system(size: 10, weight: .semibold)).lineLimit(1)
-                                    .foregroundStyle(Color(hex: model.eventColor(o.event)))
+                                let quiet = o.isStruck || model.dimOther(o.event.calendarId)
+                                Text(o.title).font(.system(size: 10, weight: .semibold)).lineLimit(1).strikethrough(o.isStruck)
+                                    .foregroundStyle(quiet ? Color.secondary : Color.primary)
                                     .padding(.horizontal, 4).padding(.vertical, 1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(Color(hex: model.eventColor(o.event)).opacity(0.16)))
+                                    .background(RoundedRectangle(cornerRadius: 4).fill(model.occurrenceColor(o).opacity(quiet ? 0.12 : tintOpacity)))
                             }
                         }
                         .padding(.horizontal, 2).padding(.vertical, 4)
@@ -166,7 +180,7 @@ struct WeekTimeline: View {
                     }
                 }
             }
-            .offset(x: x)
+            .modifier(WeekSlideOffset(base: x, slide: slide))
             .frame(width: width, alignment: .leading)
             .clipped()
         }
@@ -224,9 +238,35 @@ struct WeekTimeline: View {
         var actual = false
     }
 
-    private func items(_ d: EpochMs) -> [Item] {
+    private struct DayData {
+        var allDay: [EventOccurrence]
+        var items: [Item]
+        var placed: [String: PlacedItem]
+    }
+    /// 日ごとの覚え書き（変えても画面を描き直さない入れ物）
+    private final class DayCache {
+        var key = ""
+        var days: [EpochMs: DayData] = [:]
+    }
+
+    /// その日の中身と並び。読み直した番号・ほかの人の見せ方・いまの分が同じなら、前の結果を使う
+    private func dayData(_ d: EpochMs) -> DayData {
+        let key = "\(model.departureRevision)|\(beta)|\(Prefs.hideOthers)|\(Prefs.dimOthers)|\(Prefs.minimizeOthers)|\(now / MINUTE)"
+        if cache.key != key { cache.key = key; cache.days = [:] }
+        if let hit = cache.days[d] { return hit }
+        let events = model.visibleEvents(from: d, to: model.time.addDays(d, 1), includeStruck: true)
+        let list = items(d, events: events)
+        let timed = list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }
+        let laid = layoutDay(timed, day: d, minMinutes: beta ? 1 : 15, time: model.time)
+        let placed = Dictionary(laid.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let made = DayData(allDay: events.filter(\.event.allDay), items: list, placed: placed)
+        cache.days[d] = made
+        return made
+    }
+
+    private func items(_ d: EpochMs, events: [EventOccurrence]) -> [Item] {
         let d1 = model.time.addDays(d, 1)
-        var out: [Item] = model.visibleEvents(from: d, to: d1, includeStruck: true).filter { !$0.event.allDay && $0.start < d1 && $0.end > d }.map { o in
+        var out: [Item] = events.filter { !$0.event.allDay && $0.start < d1 && $0.end > d }.map { o in
             Item(id: "e:\(o.id)", title: o.title, start: max(o.start, d), end: min(o.end, d1), color: o.isStruck ? .gray : Color(hex: model.eventColor(o.event)), isEvent: true, done: o.isStruck, pending: isShiftPending(o.event), open: .event(o.id),
                  symbol: o.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? (model.calendar(o.event.calendarId)?.kind == .class ? "graduationcap.fill" : model.calendar(o.event.calendarId)?.kind == .job ? "briefcase.fill" : "calendar"),
                  sub: o.isStruck ? nil : (o.event.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) } ?? o.event.placeName),
@@ -259,8 +299,9 @@ struct WeekTimeline: View {
     }
 
     private func dayColumn(_ d: EpochMs, width: CGFloat) -> some View {
-        let list = items(d)
-        let placed = Dictionary(layoutDay(list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }, day: d, minMinutes: beta ? 1 : 15, time: model.time).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let data = dayData(d)
+        let list = data.items
+        let placed = data.placed
         let today = model.time.isSameDay(d, now)
         return ZStack(alignment: .topLeading) {
             // 空いている所：長押しでその時刻に新しい予定
@@ -277,11 +318,8 @@ struct WeekTimeline: View {
                             let s = d + EpochMs(m) * MINUTE
                             router.open(.editor(EditorSeed(kind: .event, start: s, end: s + HOUR)))
                         },
-                        onHorizontalPan: { dx in dragX = dx; lastSwipe = Date() },
-                        onHorizontalPanEnded: { dx, predicted in
-                            lastSwipe = Date()
-                            settle(dx: dx, predicted: predicted - dx, colW: width)
-                        }
+                        onHorizontalPan: { dx in pan(dx, colW: width) },
+                        onHorizontalPanEnded: { dx, predicted in settle(predicted: predicted - dx, colW: width) }
                     )
                 }
             // 日の境目の線はごく薄く（目立つ縦線にしない）
@@ -289,7 +327,9 @@ struct WeekTimeline: View {
             ForEach(list) { it in
                 if let p = placed[it.id] {
                     let cw = (width - 4) / CGFloat(p.columns)
-                    block(it, height: max(beta ? 2 : 20, CGFloat(p.height) / 60 * hourHeight - 2), width: cw - 2)
+                    block(it, height: max(beta ? 2 : 20, CGFloat(p.height) / 60 * hourHeight - 2), width: cw - 2, colW: width)
+                        // 前の日から続く札は、始まりの日の札だけを広がる元にする
+                        .modifier(WeekZoom(route: it.start >= d ? it.open : nil))
                         .offset(x: 2 + cw * CGFloat(p.column), y: CGFloat(p.top) / 60 * hourHeight + 1)
                 }
             }
@@ -320,18 +360,31 @@ struct WeekTimeline: View {
         .frame(width: width, height: hourHeight * 24, alignment: .topLeading)
     }
 
-    private func block(_ it: Item, height: CGFloat, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+    /// これからの予定の面の濃さ（暗い画面では文字が白なので、少し濃く）
+    private var tintOpacity: Double { colorScheme == .dark ? 0.5 : 0.32 }
+
+    private func block(_ it: Item, height: CGFloat, width: CGFloat, colW: CGFloat) -> some View {
+        // 文字はふつうの文字色で読みやすく、色は面と左の帯で見せる。終わった予定・済んだもの・ほかの人の予定だけ引っ込める
+        let past = it.isEvent && it.end <= now
+        let quiet = it.other || it.done || past
+        let ink: Color = it.actual ? it.color.inkOnFill : quiet ? .secondary : .primary
+        let symbolTint: Color = it.isEvent || it.actual || quiet ? ink : it.color
+        let fill: Double = it.other ? 0 : it.actual ? 0.8 : !it.isEvent ? (beta ? 0.06 : 0.12) : quiet ? 0.16 : tintOpacity
+        let barred = it.isEvent && !it.other
+        // 重なって細い列（約60pt未満）：記号と場所をやめ、名前を折り返して見せる
+        let slim = width < 60 && visible != 7
+        let lines = slim ? max(1, Int((height - 14) / 12)) : height > 44 ? 2 : 1
+        return VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 2) {
                     if it.pending { Image(systemName: "hourglass").font(.system(size: 8, weight: .bold)) }
-                    Image(systemName: !it.isEvent && it.done ? "checkmark.circle.fill" : it.symbol).font(.system(size: visible == 7 ? 6.5 : 8, weight: .bold))
-                    Text(it.title).tracking(-0.2).lineLimit(height > 44 ? 2 : 1).truncationMode(.tail).strikethrough(beta ? it.done && it.isEvent : it.done)
+                    if !(slim && it.isEvent) { Image(systemName: !it.isEvent && it.done ? "checkmark.circle.fill" : it.symbol).font(.system(size: visible == 7 ? 6.5 : 8, weight: .bold)).foregroundStyle(symbolTint) }
+                    Text(it.title).tracking(-0.2).lineLimit(lines).truncationMode(.tail).strikethrough(beta ? it.done && it.isEvent : it.done)
                 }
                 .font(.system(size: visible == 7 ? 8.5 : 10.5, weight: .semibold))
                 if height > 30 {
-                    Text(visible == 3 ? "\(model.hm(it.start))〜\(model.hm(it.end))" : model.hm(it.start)).font(.system(size: visible == 7 ? 7.5 : 9)).monospacedDigit().opacity(0.75).lineLimit(1)
+                    Text(visible == 3 && !slim ? "\(model.hm(it.start))〜\(model.hm(it.end))" : model.hm(it.start)).font(.system(size: visible == 7 ? 7.5 : 9)).monospacedDigit().opacity(0.75).lineLimit(1)
                 }
-                if height > 48, let sub = it.sub, !sub.isEmpty {
+                if height > 48, !slim, let sub = it.sub, !sub.isEmpty {
                     HStack(spacing: 2) {
                         Image(systemName: "mappin").font(.system(size: 6.5))
                         Text(sub).lineLimit(1).truncationMode(.tail)
@@ -339,17 +392,18 @@ struct WeekTimeline: View {
                     .font(.system(size: visible == 7 ? 7.5 : 8.5)).opacity(0.7)
                 }
             }
-            .padding(.leading, 4).padding(.trailing, 2).padding(.vertical, 3)
+            .padding(.leading, barred ? (slim ? 5 : 6) : 4).padding(.trailing, slim ? 1 : 2).padding(.vertical, 3)
             .frame(width: max(8, width), height: height, alignment: .topLeading)
-                        // 純正カレンダーと同じ：淡い色の札に、左の色の帯と同じ色の文字。ほかの人の予定は枠だけでうすく
-            .foregroundStyle(it.actual ? Color.white : it.other || it.done ? Color.secondary : it.isEvent ? it.color.deepened : it.color)
-            .background(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(it.other ? AnyShapeStyle(Color.clear) : AnyShapeStyle(it.color.opacity(it.actual ? 0.8 : it.isEvent ? 0.22 : beta ? 0.06 : 0.12)))
+            .foregroundStyle(ink)
+            .background {
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(it.color.opacity(fill))
+                    if barred { Rectangle().fill(it.color.opacity(quiet ? 0.5 : 1)).frame(width: 3) }
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(it.other ? Color(.separator) : it.isEvent || it.actual ? .clear : it.color.opacity(beta ? 0.6 : 0.45), style: StrokeStyle(lineWidth: 0.8, dash: it.other || (beta && !it.isEvent && !it.actual) ? [3, 2] : [])))
-            .opacity(it.done ? (beta ? 0.75 : 0.55) : it.other ? 0.7 : 1)
+            .opacity(it.done ? 0.75 : it.other ? 0.7 : 1)
             // 進行中の予定：予定の色のふちで「いま」を示す（日の表示の白いふちと同じ考え）
             .overlay {
                 if it.isEvent && !it.done && !it.other && it.start <= now && now < it.end {
@@ -372,9 +426,93 @@ struct WeekTimeline: View {
                 }
             }
         .contentShape(Rectangle())
-        .deliberateTap { if Date().timeIntervalSince(lastSwipe) > 0.4 { router.open(it.open) } }
+        // タップで開く・左右になぞると、空いている所と同じように列が動く（上下のスクロールは邪魔しない）
+        .overlay {
+            PressDragRecognizer(
+                onTap: { if Date().timeIntervalSince(slide.lastPan) > 0.4 { router.openZooming(it.open) } },
+                onHorizontalPan: { dx in pan(dx, colW: colW) },
+                onHorizontalPanEnded: { dx, predicted in settle(predicted: predicted - dx, colW: colW) }
+            )
+        }
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { router.open(it.open) }
         .accessibilityLabel("\(it.isEvent ? "予定" : "タスク") \(it.title)、\(model.hm(it.start))〜\(model.hm(it.end))")
     }
+}
+
+/// 押すとそのまま詳細へ広がる札
+private struct WeekZoom: ViewModifier {
+    var route: SheetRoute?
+    func body(content: Content) -> some View {
+        if let route { content.zoomSource(route, radius: 4) } else { content }
+    }
+}
+
+// MARK: 横のすべり
+
+/// 週の列の横のずれ。指の動きと、離したあとのばねを1つの値で動かす。
+/// いまの位置と速さをいつも持っているので、動いている途中でつかんでも、その場所から指に付いて動く
+@Observable
+final class WeekSlide {
+    private(set) var x: CGFloat = 0
+    /// 最後に横へなぞった時刻（なぞった直後のタップで予定を開かない）
+    @ObservationIgnored private(set) var lastPan = Date.distantPast
+    @ObservationIgnored private var panning = false
+    @ObservationIgnored private var origin: CGFloat = 0
+    @ObservationIgnored private var velocity: CGFloat = 0
+    @ObservationIgnored private var link: CADisplayLink?
+
+    deinit { link?.invalidate() }
+
+    /// なぞっている間。はじめの1回で、いまの見た目の位置を起点にする
+    func pan(_ dx: CGFloat, limit: CGFloat) {
+        if !panning { panning = true; stop(); origin = x }
+        lastPan = Date()
+        x = max(-limit, min(limit, origin + dx))
+    }
+
+    func endPan() { panning = false; lastPan = Date() }
+
+    /// 位置だけを置き直す（並べ直しと同時に使う）
+    func place(_ v: CGFloat) { x = v }
+
+    /// 0（列の境目）へ、離したときの速さを引きついで戻る
+    func glide(velocity v: CGFloat, animated: Bool) {
+        stop()
+        guard !panning else { return }
+        guard animated else { x = 0; return }
+        velocity = max(-4000, min(4000, v))
+        let ticker = SlideTicker { [weak self] dt in self?.step(dt) }
+        let l = CADisplayLink(target: ticker, selector: #selector(SlideTicker.tick(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    private func stop() { link?.invalidate(); link = nil; velocity = 0 }
+
+    /// ばね（周期0.42秒・減衰0.9）を細かく刻んで進める
+    private func step(_ dt: CGFloat) {
+        let omega = 2 * CGFloat.pi / 0.42
+        let h = min(dt, 1.0 / 30) / 4
+        var p = x, v = velocity
+        for _ in 0..<4 {
+            v += (-omega * omega * p - 2 * 0.9 * omega * v) * h
+            p += v * h
+        }
+        if abs(p) < 0.3 && abs(v) < 8 { stop(); x = 0 } else { velocity = v; x = p }
+    }
+}
+
+/// 画面の書き換えごとに呼ばれる受け口（CADisplayLink は相手をつかみ続けるので、WeekSlide とは分ける）
+private final class SlideTicker: NSObject {
+    private let onTick: (CGFloat) -> Void
+    init(onTick: @escaping (CGFloat) -> Void) { self.onTick = onTick }
+    @objc func tick(_ link: CADisplayLink) { onTick(CGFloat(link.targetTimestamp - link.timestamp)) }
+}
+
+/// 横のずれを付ける。ずれを読むのはここだけなので、動いている間に描き直すのは位置だけで済む
+private struct WeekSlideOffset: ViewModifier {
+    var base: CGFloat
+    var slide: WeekSlide
+    func body(content: Content) -> some View { content.offset(x: base + slide.x) }
 }

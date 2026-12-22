@@ -37,6 +37,12 @@ struct DayTimeline: View {
     /// ピンチで決めた時刻の間隔（次に開いたときも同じ）
     @AppStorage("calendar.hourHeight") private var savedHourHeight: Double = 56
     @State private var pinchBase: CGFloat?
+    /// ピンチしている間だけ true（途中で取り消されても必ず false に戻る）
+    @GestureState private var pinching = false
+    /// ピンチを始めたときに指の下にあった時刻（0時から何時間か）と、画面の中の指の高さ
+    @State private var pinchHold: PinchHold?
+    /// 中身の上端の位置（スクロールで毎フレーム変わるので、描き直しを起こさない入れ物に）
+    @State private var scrollTrack = ScrollTrack()
     @State private var pinchLimit = 0
     /// ほかの人の細い帯を押したときの中身
     @State private var peek: EventOccurrence?
@@ -51,6 +57,9 @@ struct DayTimeline: View {
     /// 繰り返しの1回を変えるときの確認待ち
     @State private var pendingOccurrence: PendingOccurrence?
     @State private var confirmDelete: Block?
+
+    private struct PinchHold { var hours: CGFloat; var y: CGFloat }
+    private final class ScrollTrack { var top: CGFloat = 0 }
 
     struct Creating: Equatable {
         var lane: Int
@@ -116,6 +125,14 @@ struct DayTimeline: View {
             ScrollView(.vertical) {
                 ZStack(alignment: .topLeading) {
                     grid
+                    // ピンチの間だけ、画面の上端に来るべき所に置く目印（ここへ合わせると、指の下の時刻が動かない）
+                    if let hold = pinchHold {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(width: 1, height: max(0, hold.hours * hourHeight - hold.y))
+                            Color.clear.frame(width: 1, height: 1).id("pinchTop")
+                        }
+                        .allowsHitTesting(false)
+                    }
                     GeometryReader { geo in
                         let width = geo.size.width - Self.gutter
                         ZStack(alignment: .topLeading) {
@@ -146,7 +163,7 @@ struct DayTimeline: View {
                                     }
                                     .frame(width: max(40, laneWidth(0, width) - 6))
                                     .offset(x: Self.gutter + laneX(0, width) + 3,
-                                            y: CGFloat(model.time.minutesOfDay(g.0) + Int((g.1 - g.0) / MINUTE) / 2) / 60 * hourHeight - 11)
+                                            y: CGFloat(model.time.minutesOfDay(g.0) + Int((g.1 - g.0) / MINUTE) / 2) / 60 * hourHeight - 20)
                                     .transition(.scale(scale: 0.9).combined(with: .opacity))
                                 }
                             }
@@ -159,9 +176,11 @@ struct DayTimeline: View {
                                     onTap: { open(b) },
                                     // 動かさずに長押し：小さなカード（中身・ずらす・開始・複製・削除。そこからさらに詳しく）
                                     onMenu: { if b.tomorrow { open(b) } else { menuFor = b } },
-                                    onDragging: { dragging = $0 }
+                                    onDragging: { dragging = $0 },
+                                    onSwipeDay: onSwipeDay
                                 )
                                 .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
+                                .modifier(BlockZoom(block: b))
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
                                 // 日を開いたとき、朝から順に札がふわっと出る（ベータだけ。日をめくるたびに出直すとちらつく）
                                 .modifier(BetaAppear(enabled: beta, delay: min(0.25, Double(b.placed.top) / 1440 * 0.35)))
@@ -183,7 +202,7 @@ struct DayTimeline: View {
                                 let leave = b.start - EpochMs(b.travel ?? 0) * MINUTE
                                 if model.time.isSameDay(leave, day) {
                                     DepartureMark(leave: leave, minutes: b.travel ?? 0, tint: b.color) { open(b) }
-                                        .offset(x: max(0, Self.gutter - 40), y: CGFloat(model.time.minutesOfDay(leave)) / 60 * hourHeight - 9)
+                                        .offset(x: 1, y: CGFloat(model.time.minutesOfDay(leave)) / 60 * hourHeight - 9)
                                 }
                             }
                             // チェックポイント：予定のレーンにオレンジの固定の線
@@ -206,7 +225,9 @@ struct DayTimeline: View {
                     }
                 }
                 .frame(height: hourHeight * 24 + 8)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("dayScroll")).minY } action: { scrollTrack.top = $0 }
             }
+            .coordinateSpace(name: "dayScroll")
             .guardsTaps()
             .dockTabBarOnScroll()
             .modifier(HeaderFoldTracker(enabled: !beta))
@@ -225,7 +246,7 @@ struct DayTimeline: View {
                 deleteButtons(b)
             }
             // 長押しで作る・動かす間だけスクロールを止める（ふだんは上下になぞってスクロールできる）
-            .scrollDisabled(creating != nil || dragging)
+            .scrollDisabled(creating != nil || dragging || pinching)
             .onAppear {
                 if !beta { hourHeight = CGFloat(min(150, max(28, savedHourHeight))) }
                 // ほかの画面から「この時刻を見る」で来たとき
@@ -255,19 +276,31 @@ struct DayTimeline: View {
             }
             .simultaneousGesture(
                 MagnifyGesture()
+                    .updating($pinching) { _, on, _ in on = true }
                     .onChanged { v in
                         let base = pinchBase ?? hourHeight
-                        pinchBase = base
+                        if pinchBase == nil {
+                            pinchBase = base
+                            let y = v.startLocation.y
+                            pinchHold = PinchHold(hours: (y - scrollTrack.top) / base, y: y)
+                        }
                         let raw = base * v.magnification
                         // 端（いちばん広い・狭い）に来たら軽く知らせる
                         if (raw >= 150 || raw <= 28) && hourHeight > 28 && hourHeight < 150 { pinchLimit += 1 }
                         hourHeight = min(150, max(28, raw))
                     }
-                    .onEnded { _ in
-                        pinchBase = nil
-                        if !beta { savedHourHeight = Double(hourHeight) }
-                    }
+                    .onEnded { _ in endPinch() }
             )
+            // 間隔が変わるたびに、指の下の時刻が指の下に残るように送る（1フレームごとに指に付いて動く）
+            .onChange(of: hourHeight) { _, _ in
+                guard pinchHold != nil else { return }
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { proxy.scrollTo("pinchTop", anchor: .top) }
+            }
+            // 離したとき・取り消されたとき
+            .onChange(of: pinching) { _, on in
+                if !on { endPinch() }
+            }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: createFeedback)
         .sensoryFeedback(.impact(weight: .light), trigger: pinchLimit)
@@ -279,6 +312,12 @@ struct DayTimeline: View {
         } message: { p in
             Text("\(model.hm(p.start))〜\(model.hm(p.end))に\(p.verb)します。ほかの回は変わりません。")
         }
+    }
+
+    private func endPinch() {
+        guard pinchBase != nil else { return }
+        pinchBase = nil; pinchHold = nil
+        if !beta { savedHourHeight = Double(hourHeight) }
     }
 
     // MARK: 背景（時刻の目盛り・現在線）
@@ -408,7 +447,7 @@ struct DayTimeline: View {
                     },
                     onEnded: { _, _ in finishCreating() },
                     onCancelled: { creating = nil },
-                    onSwipe: onSwipeDay.map { f in { n in f(n) } }
+                    onSwipe: onSwipeDay.map { f in { n in if creating == nil { f(n) } } }
                 )
             }
             .accessibilityElement()
@@ -429,7 +468,8 @@ struct DayTimeline: View {
         let cur = !moved ? anchor + 60 : (m <= anchor ? min(m, anchor - Int(Self.snap)) : max(m, anchor + Int(Self.snap)))
         let next = Creating(lane: creating?.lane ?? lane, anchorMin: anchor, curMin: max(0, min(24 * 60, cur)))
         if creating == nil { createFeedback += 1 }
-        if creating?.curMin != next.curMin { createSnap += 1 }
+        // 始めた瞬間は上の1回だけ（目盛りの触覚は、なぞって動いたときに）
+        if let c = creating, c.curMin != next.curMin { createSnap += 1 }
         if reduceMotion { creating = next } else { withAnimation(.interactiveSpring()) { creating = next } }
     }
 
@@ -540,10 +580,12 @@ struct DayTimeline: View {
             if t.kind == .do && !beta {
                 // 前の札（予定の時間に1枚。遅れていれば今まで伸ばす）
                 if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
-                    let end = delayInfo(t, now: now).delayed ? max(e, now) : e
+                    // 伸ばすのは、実行中か、予定が今日のものだけ（きのうの未着手の札が、いまの時刻まで伸びて画面を埋めないように）
+                    let delayed = delayInfo(t, now: now).delayed
+                    let end = delayed && (t.status == .running || model.time.isSameDay(s, now)) ? max(e, now) : e
                     let id = "task:\(t.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: bag != nil ? "\(t.title) → 持ち物チェック" : t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayInfo(t, now: now).delayed)
+                        Block(id: id, kind: .task, refId: t.id, title: bag != nil ? "\(t.title) → 持ち物チェック" : t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayed)
                     })
                 }
             } else if t.kind == .do {
@@ -662,45 +704,48 @@ struct DayTimeline: View {
     private func open(_ b: Block) {
         if b.tomorrow { onPlanTap?(b.refId); return }
         switch b.kind {
-        case .event: router.open(.event(b.refId))
+        case .event: router.openZooming(.event(b.refId))
         case .session where b.refId == "morning:":
             router.openTasks(model.morning.active != nil ? .morningRun : .morning)
-        case .task, .check, .session: router.open(.task(b.refId))
+        case .task, .check: router.openZooming(.task(b.refId))
+        case .session: router.open(.task(b.refId))
         }
     }
 
-    private func move(_ b: Block, to newStart: EpochMs) {
+    /// 保存したら true（繰り返しの確認待ち・失敗は false。札は元の位置へ戻る）
+    @discardableResult
+    private func move(_ b: Block, to newStart: EpochMs) -> Bool {
         let len = b.plannedEnd - b.start
         switch b.kind {
         case .event:
             if parseOccurrenceId(b.refId) != nil {
                 pendingOccurrence = PendingOccurrence(block: b, start: newStart, end: newStart + len, verb: "移動")
-                return
+                return false
             }
             let old = b.start
-            model.perform("\(model.hm(newStart))に移動しました", undo: { try model.repo.moveEvent(b.refId, newStart: old) }) { try model.repo.moveEvent(b.refId, newStart: newStart) }
+            return model.perform("\(model.hm(newStart))に移動しました", undo: { try model.repo.moveEvent(b.refId, newStart: old) }) { try model.repo.moveEvent(b.refId, newStart: newStart) }
         case .task:
             let old = b.start
-            model.perform("\(model.hm(newStart))に移動しました", undo: { try model.repo.moveTask(b.refId, newStart: old) }) { try model.repo.moveTask(b.refId, newStart: newStart) }
+            return model.perform("\(model.hm(newStart))に移動しました", undo: { try model.repo.moveTask(b.refId, newStart: old) }) { try model.repo.moveTask(b.refId, newStart: newStart) }
         case .check, .session:
-            break
+            return false
         }
     }
 
-    private func resize(_ b: Block, start: EpochMs, end: EpochMs) {
+    private func resize(_ b: Block, start: EpochMs, end: EpochMs) -> Bool {
         let msg = "\(model.hm(start))〜\(model.hm(end))にしました"
         let oldStart = b.start, oldEnd = b.plannedEnd
         switch b.kind {
         case .event:
             if parseOccurrenceId(b.refId) != nil {
                 pendingOccurrence = PendingOccurrence(block: b, start: start, end: end, verb: "変更")
-                return
+                return false
             }
-            model.perform(msg, undo: { try model.repo.resizeEvent(b.refId, start: oldStart, end: oldEnd) }) { try model.repo.resizeEvent(b.refId, start: start, end: end) }
+            return model.perform(msg, undo: { try model.repo.resizeEvent(b.refId, start: oldStart, end: oldEnd) }) { try model.repo.resizeEvent(b.refId, start: start, end: end) }
         case .task:
-            model.perform(msg, undo: { try model.repo.resizeTask(b.refId, start: oldStart, end: oldEnd) }) { try model.repo.resizeTask(b.refId, start: start, end: end) }
+            return model.perform(msg, undo: { try model.repo.resizeTask(b.refId, start: oldStart, end: oldEnd) }) { try model.repo.resizeTask(b.refId, start: start, end: end) }
         case .check, .session:
-            break
+            return false
         }
     }
 
@@ -738,16 +783,16 @@ struct DayTimeline: View {
                 // 中身（見出し）
                 Section {
                     HStack(alignment: .top, spacing: 14) {
-                        Image(systemName: b.symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                        Image(systemName: b.symbol).font(.title3.weight(.semibold)).foregroundStyle(b.color.inkOnFill)
                             .frame(width: 44, height: 44)
                             .background(b.color.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(b.title).font(.title3.weight(.bold)).lineLimit(2)
                             Text("\(model.time.dayLabel(b.start)) \(model.hm(b.start))〜\(model.hm(b.end))・\(durationText(minutes))")
                                 .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                            Text(kindText).font(.caption.weight(.semibold)).foregroundStyle(b.color)
+                            Text(kindText).font(.caption.weight(.semibold)).foregroundStyle(.primary)
                                 .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(b.color.opacity(0.14), in: Capsule())
+                                .background(b.color.opacity(0.22), in: Capsule())
                         }
                         Spacer(minLength: 0)
                     }
@@ -896,8 +941,11 @@ struct DayTimeline: View {
         let len = b.end - b.start
         var copy = MTEvent.make(title: src.title, calendarId: src.calendarId, start: b.end, end: b.end + len, now: model.now, id: model.repo.newId())
         copy.notes = src.notes
-        copy.extra = src.extra
+        // 中止の印・TimeTree の情報・「済み」は引き継がず、授業の情報は引き継ぐ（詳細の複製と同じ）
+        copy.extra = src.extraForCopy(total: max(1, Int(len / MINUTE)), newId: model.repo.newId)
         copy.employerId = src.employerId
+        copy.classInfo = src.classInfo
+        copy.hideAfterEnd = src.hideAfterEnd
         let newId = copy.id
         model.perform("複製しました（\(model.hm(copy.start))〜）", undo: { try model.repo.deleteEvent(newId) }) { try model.repo.saveEvent(copy, isNew: true) }
     }
@@ -912,12 +960,15 @@ struct TimelineBlock: View {
     var hourHeight: CGFloat
     /// 仮の位置が他と重なるか（重なっても保存はできる。赤い枠で知らせるだけ）
     var conflicts: (EpochMs, EpochMs) -> Bool
-    var onMove: (EpochMs) -> Void
-    var onResize: (EpochMs, EpochMs) -> Void
+    /// 保存したら true を返す（false なら札はばねで元の位置へ戻る）
+    var onMove: (EpochMs) -> Bool
+    var onResize: (EpochMs, EpochMs) -> Bool
     var onTap: () -> Void
     var onMenu: () -> Void
     /// 長押しで動かし始めた／終えた（親がスクロールを止める）
     var onDragging: (Bool) -> Void = { _ in }
+    /// 札の上から左右になぞっても日を変える（-1：次の日へ、1：前の日へ）
+    var onSwipeDay: ((Int) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -931,6 +982,10 @@ struct TimelineBlock: View {
     @State private var drag = DragInfo()
     @State private var pickedUp = 0
     @State private var snapped = 0
+    /// 目盛りをまたいだ回数（離して 0 に戻すときは鳴らさない）
+    @State private var snapTick = 0
+    /// 持ち上がった見た目（少し大きく・影）。位置とは別にして、離したら置いた場所でふわっと下ろす
+    @State private var lifted = false
     /// 長押しが始まった時刻（長押しのあとに離したときは、タップとして詳細を開かない）
     @State private var lastPress = Date.distantPast
     /// 札の幅（重なって細くなったときは、名前を「…」だけにせず記号と時刻だけにする）
@@ -964,12 +1019,12 @@ struct TimelineBlock: View {
             // 読み上げのダブルタップで開く
             .accessibilityAction { onTap() }
             .accessibilityAction(named: "操作メニュー") { onMenu() }
-            .accessibilityAction(named: "15分遅らせる") { if block.movable { onMove(block.start + 15 * MINUTE) } }
-            .accessibilityAction(named: "15分早める") { if block.movable { onMove(block.start - 15 * MINUTE) } }
-            .accessibilityAction(named: "終了を15分延ばす") { if block.movable { onResize(block.start, block.plannedEnd + 15 * MINUTE) } }
+            .accessibilityAction(named: "15分遅らせる") { if block.movable { _ = onMove(block.start + 15 * MINUTE) } }
+            .accessibilityAction(named: "15分早める") { if block.movable { _ = onMove(block.start - 15 * MINUTE) } }
+            .accessibilityAction(named: "終了を15分延ばす") { if block.movable { _ = onResize(block.start, block.plannedEnd + 15 * MINUTE) } }
             .accessibilityAction(named: "終了を15分縮める") {
                 guard block.movable, block.plannedEnd - block.start > 15 * MINUTE else { return }
-                onResize(block.start, block.plannedEnd - 15 * MINUTE)
+                _ = onResize(block.start, block.plannedEnd - 15 * MINUTE)
             }
     }
 
@@ -1029,25 +1084,36 @@ struct TimelineBlock: View {
         // 取り消した予定は計画と同じく灰色（塗らずに枠だけ）
         // ほかの人の予定は塗らずに、うすい枠だけ（自分の予定より目立たせない）
         let filled = (block.kind == .event || block.actual) && !block.tomorrow && !block.struck && !(block.person != nil && Prefs.dimOthers)
-        let filledInk = beta ? block.color.betaTimelineInk(in: colorScheme) : .white
-        let fg: Color = block.tomorrow || block.struck ? .secondary : filled ? filledInk : .primary
-        let sub: Color = block.tomorrow || block.struck ? Color.secondary.opacity(0.8) : filled ? filledInk.opacity(0.85) : .secondary
+        let filledInk: Color = beta ? block.color.betaTimelineInk(in: colorScheme) : block.color.inkOnFill
+        // 終わった予定は面が淡いので、白い文字ではなくふつうの文字色に
+        let fadedFill = filled && block.faded
+        let gray = block.tomorrow || block.struck
+        let fg: Color = gray ? .secondary : fadedFill ? .primary : filled ? filledInk : .primary
+        let sub: Color = gray ? Color.secondary.opacity(0.8) : fadedFill ? Color.primary.opacity(0.7) : filled ? filledInk.opacity(0.85) : .secondary
+        let symbolTint: Color = block.tomorrow ? .secondary : fadedFill ? Color.primary.opacity(0.7) : filled ? filledInk
+            : block.running ? .green : block.late ? .red : block.color
         // 取り消した予定・横に並んで細い札は、名前と時刻だけ（場所などは出さない）
         let metaRows = block.struck || block.placed.columns > 1 ? 0 : max(0, Int((h - 36) / 15))
         // 短い札（30分未満などで高さが足りない）は、名前と時刻を1行にまとめて、文字を小さく詰める
         let compact = h < 32 && !drag.active
         // 横に並んで細い札（約50pt未満）：名前は入らないので、記号と開始の時刻だけを縦に
         let narrow = cardWidth > 0 && cardWidth < 50 && !drag.active
+        // 3つ以上並んだ札（約90pt未満）：記号をやめて名前に幅をゆずり、時刻は始まりだけにする
+        let slim = !narrow && cardWidth > 0 && cardWidth < 90 && block.placed.columns > 1 && !drag.active
+        // 右上の人のしるしの分だけ、題名の行の右を空ける
+        let badgeRoom: CGFloat = block.person != nil && h >= 22 && !narrow ? (h >= 40 ? 16 : 12) : 0
         let content = HStack(alignment: compact ? .center : .top, spacing: 0) {
             if !filled && block.kind != .check {
                 Rectangle().fill(block.tomorrow || block.struck ? Color.gray.opacity(0.5) : block.late ? Color.red : block.color).frame(width: 4)
             }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Image(systemName: statusSymbol).imageScale(.small)
-                        .foregroundStyle(block.tomorrow ? Color.secondary : filled ? filledInk : block.running ? Color.green : block.late ? Color.red : block.color)
+                    if !(slim && block.kind == .event) {
+                        Image(systemName: statusSymbol).imageScale(.small)
+                            .foregroundStyle(symbolTint)
+                    }
                     if !narrow {
-                        Text(block.title).lineLimit(h > 60 ? 2 : 1)
+                        Text(block.title).lineLimit(slim ? max(1, Int((h - 18) / 16)) : h > 60 ? 2 : 1)
                             .strikethrough((block.faded && block.kind != .event && !block.actual) || block.struck)
                             .layoutPriority(1)
                     }
@@ -1064,8 +1130,9 @@ struct TimelineBlock: View {
                     if block.pending { PendingBadge(compact: h < 40) }
                 }
                 .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
-                if narrow && !compact {
-                    Text(model.hm(block.start)).font(.system(size: 9, weight: .medium)).monospacedDigit()
+                .padding(.trailing, badgeRoom)
+                if (narrow || slim) && !compact {
+                    Text(model.hm(block.start)).font(.system(size: narrow ? 9 : 11, weight: .medium)).monospacedDigit()
                         .foregroundStyle(block.late ? Color.red : sub).lineLimit(1).minimumScaleFactor(0.7)
                 } else if !compact {
                     Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : "") + runningLeft)
@@ -1087,7 +1154,7 @@ struct TimelineBlock: View {
                     }
                 }
                 if clash {
-                    Label("重なり", systemImage: "exclamationmark.triangle.fill").font(.caption2.weight(.bold)).foregroundStyle(filled ? .white : .red)
+                    Label("重なり", systemImage: "exclamationmark.triangle.fill").font(.caption2.weight(.bold)).foregroundStyle(filled && !fadedFill ? filledInk : Color.red)
                 }
             }
             .padding(.horizontal, narrow ? 3 : 6).padding(.vertical, compact ? 0 : 3)
@@ -1113,8 +1180,8 @@ struct TimelineBlock: View {
             if clash { shape.strokeBorder(Color.red, lineWidth: 2) }
             else if block.plannedOutline { shape.strokeBorder(block.color.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if block.running { shape.strokeBorder(Color.green, lineWidth: 2) }
-            // 進行中の予定：白いふちで「いま」をはっきり
-            else if ongoing && filled { shape.strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5) }
+            // 進行中の予定：文字と同じ色（白・明るい札は黒）のふちで「いま」をはっきり
+            else if ongoing && filled { shape.strokeBorder(filledInk.opacity(0.85), lineWidth: 1.5) }
             else if block.tomorrow { shape.strokeBorder(Color.gray.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             else if !filled { shape.strokeBorder(Color(.separator).opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: block.kind == .session ? [3, 2] : [])) }
         }
@@ -1123,7 +1190,7 @@ struct TimelineBlock: View {
         // 進行中の予定：右下に「いま」の札
         .overlay(alignment: .bottomTrailing) {
             if ongoing && filled && h >= 40 {
-                Text("いま").font(.system(size: 10, weight: .heavy)).foregroundStyle(block.color.deepened)
+                Text("いま").font(.system(size: 10, weight: .heavy)).foregroundStyle(block.color.onWhite)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(.white))
                     .padding(5)
@@ -1147,15 +1214,16 @@ struct TimelineBlock: View {
         // 短い札には端のつまみを付けない（つまみが札を覆って押せなくなる）
         .overlay(alignment: .top) { if block.movable && !compact { handle(.top) } }
         .overlay(alignment: .bottom) { if block.movable && !compact { handle(.bottom) } }
-        .scaleEffect(drag.active && drag.edge == nil && !reduceMotion ? 1.03 : 1)
-        .shadow(color: .black.opacity(drag.active ? 0.18 : 0), radius: 8, y: 4)
+        .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
+        .shadow(color: .black.opacity(lifted || drag.active ? 0.18 : 0), radius: 8, y: 4)
+        .animation(reduceMotion ? nil : Motion.pop, value: lifted)
         .offset(y: drag.active && drag.edge == nil ? topShift : 0)
         .zIndex(drag.active ? 10 : 0)
         .animation(reduceMotion ? nil : Motion.pop, value: drag.active)
         .contentShape(shape)
         .onChange(of: drag.active) { _, a in onDragging(a) }
         .sensoryFeedback(.impact(weight: .medium), trigger: pickedUp)
-        .sensoryFeedback(.selection, trigger: snapped)
+        .sensoryFeedback(.selection, trigger: snapTick)
     }
 
     /// 実行中のタスクは、終わりまでの残りを添える
@@ -1225,37 +1293,69 @@ struct TimelineBlock: View {
                 lastPress = Date()
                 pickedUp += 1
                 drag = DragInfo(active: block.movable || edge == nil, edge: block.movable ? edge : nil, dy: 0)
+                lifted = edge == nil
             },
             onChanged: { _, t in
                 lastPress = Date()
                 guard block.movable else { return }
                 drag.dy = t.height
                 let m = Int((t.height / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded())
-                if m != snapped { snapped = m }
+                if m != snapped { snapped = m; snapTick += 1 }
             },
             onEnded: { _, t in
                 lastPress = Date()
-                defer { snapped = 0; drag = DragInfo() }
+                snapped = 0
                 let dy = t.height
                 let m = Int((dy / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded()) * Int(DayTimeline.snap)
                 // 動かさずに離した：メニュー
                 if abs(dy) < 6 || m == 0 || !block.movable {
+                    drag = DragInfo(); lifted = false
                     if abs(dy) < 6 { onMenu() }
                     return
                 }
                 let delta = EpochMs(m) * MINUTE
                 let snap = DayTimeline.snap * MINUTE
-                switch edge {
-                case nil: onMove(block.start + delta)
-                case .bottom: onResize(block.start, max(block.start + snap, ((block.plannedEnd + delta) / snap) * snap))
-                case .top: onResize(min(block.plannedEnd - snap, ((block.start + delta + snap / 2) / snap) * snap), block.plannedEnd)
+                // 保存できたら、札の新しい位置とずらしの解除を同じ描画でまとめる（移動先からさらに飛んで見えないように）
+                var still = Transaction(); still.disablesAnimations = true
+                let saved = withTransaction(still) { () -> Bool in
+                    let ok: Bool
+                    switch edge {
+                    case nil: ok = onMove(block.start + delta)
+                    case .bottom: ok = onResize(block.start, max(block.start + snap, ((block.plannedEnd + delta) / snap) * snap))
+                    case .top: ok = onResize(min(block.plannedEnd - snap, ((block.start + delta + snap / 2) / snap) * snap), block.plannedEnd)
+                    }
+                    if ok { drag = DragInfo() }
+                    return ok
+                }
+                if saved {
+                    // 置いた場所で、持ち上がりだけをふわっと下ろす
+                    DispatchQueue.main.async { lifted = false }
+                } else {
+                    // 繰り返しの確認待ちなど：ばねで元の位置へ
+                    drag = DragInfo(); lifted = false
                 }
             },
-            onCancelled: { drag = DragInfo(); snapped = 0 }
+            onCancelled: { drag = DragInfo(); lifted = false; snapped = 0 },
+            // つかんで動かしている間は、日をめくらない
+            onSwipe: onSwipeDay.map { f in { n in if !drag.active { f(n) } } },
+            // 札そのものが指に付いて動くので、移動量は画面の座標で測る
+            windowTranslation: true
         )
     }
 }
 
+
+/// 押すとそのまま詳細へ広がる札（計画の灰色の札と、親を開く作業枠は除く）
+private struct BlockZoom: ViewModifier {
+    var block: DayTimeline.Block
+    func body(content: Content) -> some View {
+        switch block.kind {
+        case .event where !block.tomorrow: content.zoomSource(.event(block.refId), radius: 7)
+        case .task where !block.tomorrow, .check where !block.tomorrow: content.zoomSource(.task(block.refId), radius: 7)
+        default: content
+        }
+    }
+}
 
 /// 出発の時刻のしるし（時刻と ◆ だけ。押すとその予定を開く）
 struct DepartureMark: View {
@@ -1266,12 +1366,13 @@ struct DepartureMark: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 3) {
-            Text(model.hm(leave)).font(.caption2.weight(.bold)).monospacedDigit()
-            Text("◆").font(.system(size: 9, weight: .bold))
+        HStack(spacing: 1.5) {
+            // 時刻の列に収める（右の札の名前に重ならないように、印は小さく先に置く）
+            Text("◆").font(.system(size: 6, weight: .bold))
+            Text(model.hm(leave)).font(.system(size: 10.5, weight: .bold)).monospacedDigit()
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 5).padding(.vertical, 1)
+        .foregroundStyle(tint.inkOnFill)
+        .padding(.horizontal, 3.5).padding(.vertical, 1.5)
         .background(Capsule().fill(tint))
         .fixedSize()
         .frame(height: 18)
@@ -1297,9 +1398,11 @@ struct FreeGapChip: View {
                 Text("空き " + (minutes >= 60 ? (minutes % 60 == 0 ? "\(minutes / 60)時間" : "\(minutes / 60)時間\(minutes % 60)分") : "\(minutes)分"))
                     .font(.caption2.weight(.medium)).monospacedDigit()
             }
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity).frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.secondary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+            // 見た目は細いまま、押せる高さは40ptに
+            .padding(.vertical, 9)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())

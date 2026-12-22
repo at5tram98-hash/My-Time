@@ -189,23 +189,6 @@ struct BelongingsView: View {
             } header: {
                 if checkContext == nil { whichPicker.textCase(nil).padding(.horizontal, -16) }
             }
-            if let lastChange, lastChange.context == context,
-               model.belongingsBook.checks[context.id]?.updatedAt == lastChange.updatedAt {
-              Section {
-                    Button {
-                        if model.checkBelongings([lastChange.id], on: lastChange.wasChecked, context: context,
-                                                 expectedUpdatedAt: lastChange.updatedAt, autoComplete: true) {
-                            self.lastChange = nil
-                            feedback += 1
-                        }
-                    } label: {
-                        Label("「\(lastChange.name)」を元に戻す", systemImage: "arrow.uturn.backward")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .accessibilityIdentifier("belongings.undo")
-              }
-            }
-
             if all.isEmpty {
                 Section {
                     VStack(spacing: 10) {
@@ -248,6 +231,7 @@ struct BelongingsView: View {
             }
         }
         .listSectionSpacing(.compact)
+        .safeAreaInset(edge: .bottom) { undoBar(context) }
         .environment(\.defaultMinListRowHeight, 38)
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("belongings.center")
@@ -310,6 +294,31 @@ struct BelongingsView: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: which)
     }
 
+    /// 直前の1つを戻す。一覧の中に行を足すと押すたびに下がずれるので、画面の下に浮かべる
+    @ViewBuilder
+    private func undoBar(_ context: BelongingsCheckContext) -> some View {
+        if let lastChange, lastChange.context == context,
+           model.belongingsBook.checks[context.id]?.updatedAt == lastChange.updatedAt {
+            Button {
+                if model.checkBelongings([lastChange.id], on: lastChange.wasChecked, context: context,
+                                         expectedUpdatedAt: lastChange.updatedAt, autoComplete: true) {
+                    self.lastChange = nil
+                    feedback += 1
+                }
+            } label: {
+                Label("「\(lastChange.name)」を元に戻す", systemImage: "arrow.uturn.backward")
+                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .padding(.horizontal, 18).frame(minHeight: 44)
+                    .glass(Capsule(), interactive: true)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 24).padding(.bottom, 8)
+            .transition(.opacity)
+            .accessibilityIdentifier("belongings.undo")
+        }
+    }
+
     // MARK: 上の大きなカード
 
     /// 輪で進み具合・あと何個・次に使う予定。まとめて確認のボタンもここ
@@ -357,13 +366,13 @@ struct BelongingsView: View {
             }
             if left > 0 && total > 1 {
                 Button {
-                    if model.checkAllBelongings(context) { lastChange = nil; feedback += 1; celebrate += 1 }
+                    if model.checkAllBelongings(context) { lastChange = nil; celebrate += 1 }
                 } label: {
                     Label("すべて確認（\(left)個）", systemImage: "checkmark")
                         .font(.subheadline.weight(.bold)).foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent).tint(.brown).buttonBorderShape(.capsule)
+                .buttonStyle(.borderedProminent).tint(.brownFill).buttonBorderShape(.capsule)
                 .accessibilityIdentifier("belongings.checkAll")
             } else if done {
                 HStack {
@@ -483,7 +492,7 @@ struct BelongingsView: View {
         let allDone = !group.items.isEmpty && group.done == group.items.count
         return HStack(spacing: 10) {
             Image(systemName: group.symbol)
-                .font(.footnote.weight(.bold)).foregroundStyle(.white)
+                .font(.footnote.weight(.bold)).foregroundStyle(group.tint.inkOnFill)
                 .frame(width: 26, height: 26)
                 .background(group.tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
@@ -593,7 +602,8 @@ struct BelongingsView: View {
             if let updated = model.belongingsBook.checks[current.id]?.updatedAt {
                 lastChange = .init(id: item.id, name: item.name, wasChecked: item.done, updatedAt: updated, context: current)
             }
-            feedback += 1
+            // 最後の1つでそろったときだけ、完了の手ごたえにする（ほかは軽い手ごたえ）
+            if checked && model.belongingsBook.checks[current.id]?.completedAt != nil { celebrate += 1 } else { feedback += 1 }
         }
     }
 }

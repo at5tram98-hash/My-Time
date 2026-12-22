@@ -88,6 +88,55 @@ enum V4PreviewData {
         model.reload()
     }
 
+    /// 予定の多い1か月：色・重なり・終日・日をまたぐ予定・繰り返し・長い題名・いろいろな状態のタスク（見た目の確認用）
+    @MainActor
+    static func installBusy(in model: AppModel) throws {
+        let now = model.now, repo = model.repo, today = model.time.startOfDay(now)
+        func day(_ d: Int) -> EpochMs { model.time.addDays(today, d) }
+        func at(_ d: Int, _ h: Double) -> EpochMs { day(d) + EpochMs(h * Double(HOUR)) }
+        func add(_ id: String, _ title: String, _ d: Int, _ from: Double, _ to: Double, _ color: String, spec: String? = nil, place: String? = nil, room: String? = nil, allDay: Bool = false, weekly: Bool = false) throws {
+            var e = MTEvent.make(title: title, calendarId: MTCalendar.selfId, start: at(d, from), end: at(d, to), now: now, id: "busy-" + id)
+            var x: [String: JSONValue] = ["color": .string(color)]
+            if let spec { x["spec"] = .object(["type": .string(spec), "details": .object([:])]) }
+            if allDay { x["allDay"] = .bool(true) }
+            if let place { x["place"] = .object(["name": .string(place)]) }
+            e.extra = .object(x)
+            if let room { e.classInfo = .object(["room": .string(room)]) }
+            if weekly { e.recurrence = .init(freq: .weekly) }
+            try repo.saveEvent(e, isNew: true)
+        }
+        try repo.store.transaction {
+            for d in [-7, 0] {
+                try add("c1\(d)", "マクロ経済学", d - 1, 10.75, 12.25, "#B44DE1", spec: "class", room: "5406")
+                try add("c2\(d)", "企業経済論Ｂ", d - 1, 13.25, 14.75, "#0A84FF", spec: "class", room: "6301")
+            }
+            try add("c3", "経済数学Ｂ", 0, 10.75, 12.25, "#34C759", spec: "class", room: "6301", weekly: true)
+            try add("lunch", "友だちとランチ", 0, 12.5, 13.5, "#FFCC00", place: "四条河原町")
+            try add("over", "ゼミのグループ発表の打ち合わせ（オンライン）", 0, 13, 14.5, "#FF9F0A")
+            try add("dent", "歯医者", 0, 13.25, 14, "#FF453A", place: "北大路")
+            try add("shift", "GU 勤務", 0, 18.5, 22, "#FF9F0A", spec: "shift", place: "イオン京都洛南")
+            try add("late", "夜行バスで東京へ", 2, 23, 31, "#5E5CE6", place: "京都駅八条口")
+            try add("all1", "冬休み", 1, 0, 24 * 5, "#64D2FF", allDay: true)
+            try add("all2", "母の誕生日", 0, 0, 24, "#FF375F", allDay: true)
+            try add("present", "発表・登壇", 1, 9, 10, "#FFCC00")
+            try add("short", "電話", 1, 11, 11.25, "#AC8E68")
+            try add("yest", "映画を見る", -1, 18, 20.5, "#FF375F", place: "MOVIX京都")
+            for d in [3, 6, 9, 12, 15] { try add("m\(d)", ["買い物", "美容院", "自動車学校", "飲み会", "面談"][d / 3 - 1], d, 15, 17, ["#34C759", "#FF375F", "#0A84FF", "#FF9F0A", "#B44DE1"][d / 3 - 1]) }
+            func task(_ id: String, _ title: String, start: EpochMs?, minutes: Int = 60, due: EpochMs? = nil, _ actions: [TaskAction] = []) throws {
+                var t = MTTask.make(title: title, now: now, id: "busy-t-" + id)
+                t.plannedStart = start; t.plannedEnd = start.map { $0 + EpochMs(minutes) * MINUTE }; t.assignment = due.map { .object(["due": .number(Double($0))]) }; t.estimateMinutes = minutes
+                for (i, a) in actions.enumerated() { t = try applyTaskAction(t, a, at: now - EpochMs(20 - i * 5) * MINUTE).task }
+                try repo.saveTask(t, isNew: true)
+            }
+            try task("run", "統計のレポートを書く", start: now - 20 * MINUTE, [.start])
+            try task("late", "図書館の本を返す", start: at(-1, 16), minutes: 30, due: at(-1, 20))
+            try task("due", "ドイツ語の課題を提出する", start: at(0, 16), due: at(0, 23))
+            try task("long", "海外研修の申込書を書いて、保護者のサインをもらい、学生課へ出す", start: at(0, 17), minutes: 45)
+            try task("none", "引っ越しの見積もりを比べる", start: nil)
+        }
+        model.reload()
+    }
+
     @MainActor
     static func installBeta(in model: AppModel) throws {
         let tomorrow = model.time.addDays(model.time.startOfDay(model.now), 1)

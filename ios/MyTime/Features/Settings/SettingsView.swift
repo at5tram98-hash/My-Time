@@ -227,6 +227,8 @@ struct NotificationPolicyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var policy = NotificationPolicy()
+    /// 開いたときの内容（自分で変えたかどうかを見る）
+    @State private var original = NotificationPolicy()
     @State private var authorization: UNAuthorizationStatus?
     @State private var scheduledCount = 0
     @State private var nextDate: Date?
@@ -349,11 +351,18 @@ struct NotificationPolicyView: View {
         .task {
             if !loaded {
                 policy = model.notificationPolicy
+                original = policy
                 loaded = true
             }
             await refreshStatus()
         }
         .refreshable { await refreshStatus() }
+        // 戻るだけでも変更を残す（上の「通知」はその場で効くのに、下の切り替えだけ黙って消えないように）
+        .onDisappear {
+            guard loaded, policy != original, policy != model.notificationPolicy,
+                  !(policy.quietHoursEnabled && policy.quietStartHour == policy.quietEndHour) else { return }
+            if model.saveNotificationPolicy(policy) { original = policy }
+        }
     }
 
     private func hourPicker(_ title: String, value: Binding<Int>) -> some View {

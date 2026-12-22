@@ -18,6 +18,8 @@ final class ChatGPTLiveConnection {
     private static let resultsKey = "iosChatGPTLiveResults"
     private var token = ChatGPTLiveConnection.loadToken()
     private var sent: JSONValue?
+    /// 直前に作った同期の中身（予定が変わっていない間は作り直さない）
+    @ObservationIgnored private var built: (revision: Int, day: EpochMs, at: Date, value: JSONValue)?
     private var running = false
     private var active = false
     private var loop: Task<Void, Never>?
@@ -171,7 +173,7 @@ final class ChatGPTLiveConnection {
             // Bound one check so background time remains available for the next iOS refresh.
             for round in 0...3 {
                 guard token == generation, !Task.isCancelled else { return false }
-                let snapshot = makeSnapshot(model)
+                let snapshot = currentSnapshot(model)
                 let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
                 let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
                 guard token == generation, !Task.isCancelled else { return false }
@@ -319,6 +321,17 @@ final class ChatGPTLiveConnection {
     private static func loadActivity() -> [Activity] {
         guard let d = UserDefaults.standard.data(forKey: "chatgpt.activity") else { return [] }
         return (try? JSONDecoder().decode([Activity].self, from: d)) ?? []
+    }
+
+    /// 前面では15秒ごとに確かめる。そのたびに4か月分を展開して照合の値を計算すると、操作中に引っかかるため、
+    /// 読み直しも日付の変わり目も無ければ前の中身を使う（念のため2分ごとに作り直す）
+    private func currentSnapshot(_ model: AppModel) -> JSONValue {
+        let day = model.time.startOfDay(model.now), at = Date()
+        if let built, built.revision == model.departureRevision, built.day == day,
+           (0..<120).contains(at.timeIntervalSince(built.at)) { return built.value }
+        let value = makeSnapshot(model)
+        built = (model.departureRevision, day, at, value)
+        return value
     }
 
     private func makeSnapshot(_ model: AppModel) -> JSONValue {

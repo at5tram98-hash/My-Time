@@ -52,7 +52,7 @@ struct CalendarScreen: View {
                     }
                     if !beta && mode == "day" && !showYear {
                         // 純正と同じ上の形：週の帯 → 日付の行 → 今日なら「いま・次」の1行
-                        CalendarDayHeader(selected: $selected, now: now, showToday: showTodayFocus)
+                        CalendarDayHeader(selected: Binding(get: { selected }, set: { go(to: $0) }), now: now, showToday: showTodayFocus)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     if !beta && mode == "list" && !showYear {
@@ -79,9 +79,7 @@ struct CalendarScreen: View {
                                 let isThisMonth = model.time.calendar.isDate(m, equalTo: Date(), toGranularity: .month)
                                 visibleMonth = isThisMonth ? Date() : m
                                 selected = isThisMonth ? Date() : m
-                                zoomingOut = false
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) { showYear = false }
-                                todayTick += 0
+                                steer(.spring(response: 0.45, dampingFraction: 0.86)) { showYear = false }
                             }
                             .transition(beta ? .asymmetric(insertion: .scale(scale: 1.15).combined(with: .opacity), removal: .scale(scale: 1.15).combined(with: .opacity)) : zoomTransition(level: 3))
                         } else {
@@ -143,13 +141,13 @@ struct CalendarScreen: View {
             .sheet(isPresented: $searching) { CalendarSearchView().environment(model).environment(router) }
             .sheet(isPresented: $pickingDate) {
                 JumpToDateSheet(initial: selected) { d in
-                    zoomingOut = false
-                    withAnimation(reduceMotion ? nil : Motion.sheet) {
+                    aim(at: d)
+                    steer(Motion.sheet) {
                         showYear = false
                         selected = d
                         visibleMonth = d
+                        todayTick += 1
                     }
-                    todayTick += 1
                 }
                 .environment(model)
             }
@@ -169,17 +167,19 @@ struct CalendarScreen: View {
             } message: { Text("追加する内容は、予定・タスクのレーンに入れられます。") }
             .onChange(of: router.calendarDayRequest) { _, requested in
                 guard let requested else { return }
-                zoomingOut = false
-                withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86)) {
+                // タスクから「カレンダーで見る」：その時刻まで送る
+                let time = router.calendarTimeRequest
+                router.calendarDayRequest = nil
+                router.calendarTimeRequest = nil
+                aim(at: model.time.date(requested))
+                steer(.spring(response: 0.45, dampingFraction: 0.86)) {
                     selected = model.time.date(requested)
                     showYear = false; mode = "day"
+                    todayTick += 1
+                    // 日と同じ描画で渡す（先に渡すと、消えていく前の日の方が動いてしまう）
+                    if let time { jump = CalendarTimeJump(minute: max(0, model.time.minutesOfDay(time) - 30)) }
                 }
-                todayTick += 1
-                router.calendarDayRequest = nil
-                // タスクから「カレンダーで見る」：その時刻まで送る
-                if let t = router.calendarTimeRequest {
-                    jump = CalendarTimeJump(minute: max(0, model.time.minutesOfDay(t) - 30))
-                    router.calendarTimeRequest = nil
+                if time != nil {
                     // 1回送ったら忘れる（あとで日をめくったときに、毎回その時刻へ飛ばないように）
                     if !beta { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { jump = nil } }
                 }
@@ -197,11 +197,14 @@ struct CalendarScreen: View {
                 let today = model.time.startOfDay(model.time.ms(Date()))
                 let shown = model.time.startOfDay(model.time.ms(selected))
                 guard shown == model.time.addDays(today, -1) else { return }
-                withAnimation(reduceMotion ? nil : Motion.sheet) {
-                    selected = Date()
-                    if model.time.calendar.isDate(visibleMonth, equalTo: model.time.date(shown), toGranularity: .month) { visibleMonth = Date() }
+                aim(at: Date())
+                DispatchQueue.main.async {
+                    withAnimation(reduceMotion ? nil : Motion.sheet) {
+                        selected = Date()
+                        if model.time.calendar.isDate(visibleMonth, equalTo: model.time.date(shown), toGranularity: .month) { visibleMonth = Date() }
+                        todayTick += 1
+                    }
                 }
-                todayTick += 1
             }
         }
     }
@@ -566,14 +569,33 @@ struct CalendarScreen: View {
     }
 
     private func goToday() {
-        zoomingOut = false
         router.calendarHeaderFolded = false
-        withAnimation(reduceMotion ? nil : Motion.sheet) {
+        aim(at: Date())
+        steer(Motion.sheet) {
             showYear = false
             selected = Date()
             visibleMonth = Date()
+            todayTick += 1
         }
-        todayTick += 1
+    }
+
+    /// 内へ動く表示の切り替え。向きと起点を先に描き直してから動かす（消える側の動きも新しい向きにするため）
+    private func steer(from anchor: UnitPoint = .center, _ animation: Animation, _ change: @escaping () -> Void) {
+        zoomingOut = false
+        zoomAnchor = anchor
+        DispatchQueue.main.async { withAnimation(reduceMotion ? nil : animation) { change() } }
+    }
+
+    /// 日をめくる向きを、いまの日との前後で決める（先の日は右から、前の日は左から入る）
+    private func aim(at date: Date) {
+        let from = model.time.startOfDay(model.time.ms(selected)), to = model.time.startOfDay(model.time.ms(date))
+        if from != to { swipeEdge = to < from ? .leading : .trailing }
+    }
+
+    /// 日の表示で別の日へ（週の帯・左右のスワイプ）
+    private func go(to date: Date) {
+        aim(at: date)
+        DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.sheet) { selected = date } }
     }
 
     private func title(_ day: EpochMs) -> String {
@@ -588,10 +610,8 @@ struct CalendarScreen: View {
 
     /// 週・月から日の表示へ（月からは、タップした所から広がる）
     private func open(_ d: EpochMs, from anchor: UnitPoint) {
-        zoomingOut = false
-        zoomAnchor = anchor
         selected = model.time.date(d)
-        withAnimation(reduceMotion ? nil : beta ? .smooth(duration: 0.25) : .spring(response: 0.48, dampingFraction: 0.82)) { mode = "day" }
+        steer(from: anchor, beta ? .smooth(duration: 0.25) : .spring(response: 0.48, dampingFraction: 0.82)) { mode = "day" }
     }
 
     /// 終日の予定（ガラスの札）
@@ -605,7 +625,8 @@ struct CalendarScreen: View {
                         ForEach(allDay.prefix(allDay.count > 2 ? 1 : 2)) { o in
                             Button { router.open(.event(o.id)) } label: {
                                 HStack(spacing: 5) {
-                                    if o.isStruck { Circle().fill(Color.gray).frame(width: 7, height: 7) }
+                                    // 自分の予定は色の点、ほかの人の予定は人のしるし（一覧とそろえる）
+                                    if o.isStruck || !model.isOtherPerson(o.event.calendarId) { Circle().fill(model.occurrenceColor(o)).frame(width: 8, height: 8) }
                                     else { PersonAvatar(calendar: model.calendar(o.event.calendarId), size: 14) }
                                     Text(o.title).strikethrough(o.isStruck).font(.caption.weight(.semibold)).lineLimit(beta ? 2 : 1)
                                         .frame(maxWidth: beta ? 175 : nil, alignment: .leading)
@@ -665,8 +686,7 @@ struct CalendarScreen: View {
                             if plan?.isApproved == true { planNotice = true }
                             else { editingPlan = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: s, end: e) }
                         }, onPlanTap: { id in editingPlan = plan?.items.first { $0.id == id } }, onSwipeDay: { n in
-                swipeEdge = n < 0 ? .trailing : .leading
-                withAnimation(reduceMotion ? nil : Motion.sheet) { selected = model.time.calendar.date(byAdding: .day, value: n < 0 ? 1 : -1, to: selected) ?? selected }
+                go(to: model.time.calendar.date(byAdding: .day, value: n < 0 ? 1 : -1, to: selected) ?? selected)
             })
             }
             .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: router.calendarHeaderFolded)
@@ -814,14 +834,21 @@ struct AgendaList: View {
         case .event(let o):
             Button { router.open(.event(o.id)) } label: {
                 HStack(spacing: 10) {
-                    // 人のしるし（取り消した予定は灰色）
+                    // ほかの人の予定には人のしるし（取り消した予定は灰色）
                     // ほかの人の予定は小さく・うすく（自分の予定を目立たせる）
                     let other = model.dimOther(o.event.calendarId)
-                    PersonAvatar(calendar: model.calendar(o.event.calendarId), size: other ? 18 : 24)
-                        .saturation(o.isStruck || other ? 0.2 : 1).opacity(o.isStruck ? 0.5 : other ? 0.6 : 1)
-                        .frame(width: 24)
                     // 終わった予定は少し引っ込める（純正と同じ）
                     let past = !o.event.allDay && o.end <= now
+                    if model.isOtherPerson(o.event.calendarId) {
+                        PersonAvatar(calendar: model.calendar(o.event.calendarId), size: other ? 18 : 24)
+                            .saturation(o.isStruck || other ? 0.2 : 1).opacity(o.isStruck ? 0.5 : other ? 0.6 : 1)
+                            .frame(width: 24)
+                    } else {
+                        // 自分の予定は、日・週・月と同じ色の帯で見分ける（同じ人のしるしを全部の行に並べない）
+                        Capsule().fill(o.isStruck ? Color.secondary : model.occurrenceColor(o))
+                            .frame(width: 4, height: 34).opacity(o.isStruck || past ? 0.45 : 1)
+                            .frame(width: 24)
+                    }
                     let live = !o.event.allDay && o.start <= now && o.end > now && !o.isStruck
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -838,7 +865,7 @@ struct AgendaList: View {
                             Text(o.event.allDay ? "終日" : "\(model.hm(o.start))〜\(model.hm(o.end))").monospacedDigit()
                             // 長さ（1時間30分 など）
                             if !o.event.allDay, o.end > o.start { Text(lateText(Int((o.end - o.start) / MINUTE))).monospacedDigit().foregroundStyle(.tertiary) }
-                            if let p = o.event.placeName, !p.isEmpty { Label(p, systemImage: "mappin").lineLimit(1) }
+                            if let p = o.event.placeName, !p.isEmpty { Label(p, systemImage: "mappin").labelStyle(CompactLabel()).lineLimit(1) }
                             if o.event.recurrence != nil { Image(systemName: "repeat").accessibilityLabel("繰り返し") }
                             if isShiftPending(o.event) { PendingBadge() }
                         }

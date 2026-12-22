@@ -56,7 +56,7 @@ struct MorningHomeView: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 50)
                         .foregroundStyle(.white)
-                        .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(Color.orangeFill.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityIdentifier("morning.start")
@@ -734,6 +734,8 @@ struct MorningRunView: View {
     @State private var finished: MorningRun?
     @State private var belongingsRun: MorningRun?
     @State private var confirmPause = false
+    /// なぞっている指に、工程の名前が少しついてくる
+    @GestureState(resetTransaction: Transaction(animation: Motion.pop)) private var drag: CGFloat = 0
 
     var body: some View {
         Group {
@@ -879,7 +881,7 @@ struct MorningRunView: View {
                     Label(run.next == nil ? "準備を完了" : "このステップを完了", systemImage: "checkmark")
                         .frame(maxWidth: .infinity, minHeight: 28)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(.orange)
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(.orangeFill)
                 .accessibilityIdentifier("morning.completeStep")
                 HStack {
                     Button("戻る", systemImage: "chevron.backward") {
@@ -933,6 +935,7 @@ struct MorningRunView: View {
                         Text("目安 \(formatSeconds(estimate))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                .offset(x: RunSwipe.offset(drag, canGoBack: run.index > 0))
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
                 }
@@ -964,7 +967,7 @@ struct MorningRunView: View {
             Text(run.isPaused ? "止めている間は数えません" : "左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Text("準備の経過 \(clock(run.elapsed(now: now)))").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-            RunControls(run: run, now: now, tint: .orange, finishTitle: "準備を完了", primaryID: "morning.completeStep",
+            RunControls(run: run, now: now, tint: .orange, finishTitle: "準備を完了", primaryID: "morning.completeStep", fill: .orangeFill,
                         onComplete: { completeCurrent(run) },
                         onBack: { if model.controlMorning(runID: run.id, index: run.index, action: .back) { feedback += 1 } },
                         onTogglePause: { _ = model.controlMorning(runID: run.id, index: run.index, action: run.isPaused ? .resume : .pause) },
@@ -973,7 +976,9 @@ struct MorningRunView: View {
         .padding()
         // 画面のどこでも：左へなぞると完了、右へなぞると前の工程へ
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 40).onEnded { v in
+        .gesture(DragGesture(minimumDistance: 40).updating($drag) { v, s, _ in
+            s = run.isPaused ? 0 : RunSwipe.horizontal(v.translation)
+        }.onEnded { v in
             // 止めているときはなぞっても進めない（再開を押してから）
             guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
             if v.translation.width < 0 { completeCurrent(run) }
@@ -1173,7 +1178,7 @@ struct MorningTodayHero: View {
                 .contentTransition(.symbolEffect(.replace))
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .foregroundStyle(.white)
-                .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(Color.orangeFill.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(PressableStyle())
     }
@@ -1183,7 +1188,11 @@ struct MorningTodayHero: View {
     private func slackLine(plan: MorningPlan, finish: EpochMs, now: EpochMs, running: Bool) -> some View {
         let slack = Int((plan.end - finish) / MINUTE)
         let untilStart = Int((plan.start - now) / MINUTE)
-        if !running && untilStart > 90 {
+        if !running && now >= plan.leaveAt {
+            // 出発の時刻も過ぎた日中・夜に「12時間おくれそう」と赤く出さない
+            Label("今日の出発の目安 \(model.hm(plan.leaveAt)) は過ぎました", systemImage: "clock")
+                .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+        } else if !running && untilStart > 90 {
             Label("準備の予定 \(model.hm(plan.start))〜\(model.hm(plan.end))・開始まで約\(Self.span(untilStart))",
                   systemImage: "clock")
                 .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)

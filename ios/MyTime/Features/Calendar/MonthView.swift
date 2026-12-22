@@ -18,6 +18,7 @@ struct MonthView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     /// 1週の行の高さ（ピンチで連続して変わる）
     @AppStorage("calendar.monthRowHeight2") private var rowHeight: Double = 128
     @AppStorage(Prefs.monthShowRoutine) private var showRoutine = false
@@ -31,6 +32,8 @@ struct MonthView: View {
     static let minRow: Double = 48, maxRow: Double = 280
     @State private var copyDay: EpochMs?
     @State private var shownOffset = 0
+    /// 画面の一番上に実際にある月（上の大きな見出しと重なるので、その月の名前だけ見えなくする）
+    @State private var topOffset = 0
     /// 自分でスクロールして見出しを変えたとき（外から変えたときと区別する）
     @State private var settingFromScroll = false
 
@@ -80,8 +83,10 @@ struct MonthView: View {
                 .refreshable { await model.refreshAll() }
                 // 一番上に見えている月を見出しへ
                 .onPreferenceChange(MonthTopKey.self) { tops in
-                    guard let m = tops.filter({ $0.value <= 60 }).max(by: { $0.value < $1.value })?.key ?? tops.min(by: { $0.value < $1.value })?.key,
-                          m != shownOffset else { return }
+                    guard let m = tops.filter({ $0.value <= 60 }).max(by: { $0.value < $1.value })?.key ?? tops.min(by: { $0.value < $1.value })?.key else { return }
+                    if m != topOffset { topOffset = m }
+                    // 「今日」などでアプリが動かしている間は、通りすぎる月を見出しに出さない
+                    guard m != shownOffset, Date() >= cache.quietUntil else { return }
                     shownOffset = m
                     settingFromScroll = true
                     visibleMonth = monthStart(m)
@@ -90,10 +95,13 @@ struct MonthView: View {
                     scrollToWeek(model.time.ms(selected), proxy: proxy, animated: false)
                     visibleMonth = monthStart(monthOffset(model.time.ms(selected)))
                 }
-                .onChange(of: todayTick) { _, _ in scrollToWeek(model.now, proxy: proxy, animated: true) }
+                // 「今日」・日付の指定：選んだ日のある週へ
+                .onChange(of: todayTick) { _, _ in scrollToWeek(model.time.ms(selected), proxy: proxy, animated: true) }
                 // 年の表示で月を選んだとき：その月へ
                 .onChange(of: visibleMonth) { _, m in
                     if settingFromScroll { settingFromScroll = false; return }
+                    // 「今日」と同時に変わったときは、週へ送る動き（上）だけにする
+                    if cache.tick != todayTick { return }
                     let off = monthOffset(model.time.ms(m))
                     guard off != shownOffset else { return }
                     shownOffset = off
@@ -184,15 +192,25 @@ struct MonthView: View {
         let m = max(range.lowerBound, min(range.upperBound, cal.dateComponents([.month], from: monthStart(0), to: model.time.date(day)).month ?? 0))
         let first = model.time.ms(monthStart(m))
         let w = (model.time.weekday(first) + cal.component(.day, from: model.time.date(day)) - 1) / 7
-        // 遅延表示なので、まず月へ。描かれてから週へ寄せる
-        if animated { withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(m, anchor: .top) } } else { proxy.scrollTo(m, anchor: .top) }
-        // 今日の週を画面の上から3割ほどの所へ（前の週も少し見えて、先の週が多く見える、ちょうどいい位置）
-        // 行が高いと、最初の1回では週がまだ描かれていないことがある：少し待ってもう1回
+        let key = "w\(m)-\(w)"
+        // その週を画面の上から3割ほどの所へ（前の週も少し見えて、先の週が多く見える、ちょうどいい位置）
+        let spot = UnitPoint(x: 0.5, y: 0.3)
+        let motion: Animation? = animated && !reduceMotion ? .snappy : nil
+        shownOffset = m
+        cache.tick = todayTick
+        cache.quietUntil = Date().addingTimeInterval(animated ? 0.7 : 0.4)
+        // 週がもう描かれていれば、そこへ1回だけ動かす。まだなら、動かさずに月へ移り、描かれてから週へ寄せる
+        let ready = animated && cache.weekTops[key] != nil
+        if ready { withAnimation(motion) { proxy.scrollTo(key, anchor: spot) } } else { proxy.scrollTo(m, anchor: .top) }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(animated ? 350 : 60))
-            withAnimation(reduceMotion || !animated ? nil : .snappy) { proxy.scrollTo("w\(m)-\(w)", anchor: UnitPoint(x: 0.5, y: 0.3)) }
-            try? await Task.sleep(for: .milliseconds(180))
-            proxy.scrollTo("w\(m)-\(w)", anchor: UnitPoint(x: 0.5, y: 0.3))
+            if !ready {
+                try? await Task.sleep(for: .milliseconds(60))
+                withAnimation(motion) { proxy.scrollTo(key, anchor: spot) }
+            }
+            // 行が高いと、1回では届かないことがある：動き終わってから確かめ、週が見えていないときだけ直す
+            try? await Task.sleep(for: .milliseconds(animated ? 600 : 180))
+            if animated, let top = cache.weekTops[key], top > -CGFloat(row) / 2, top < cache.viewHeight - CGFloat(row) / 2 { return }
+            proxy.scrollTo(key, anchor: spot)
         }
     }
 
@@ -208,17 +226,15 @@ struct MonthView: View {
         let last = model.time.addDays(first, days)
         let byDay = items(offset, first: first, last: last)
         return VStack(alignment: .leading, spacing: 0) {
-            // 月の名前（今の月は赤）。いちばん上の月は上の大きな見出しと重なるので出さない
-            if offset != shownOffset || offset == range.lowerBound {
-                Text(cal.component(.month, from: start) == 1 ? start.formatted(.dateTime.year().month(.wide)) : start.formatted(.dateTime.month(.wide)))
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(isCurrent ? Color.red : Color.primary)
-                    .padding(.leading, 16)
-                    .padding(.top, 18).padding(.bottom, 6)
-                    .accessibilityAddTraits(.isHeader)
-            } else {
-                Color.clear.frame(height: 6)
-            }
+            // 月の名前（今の月は赤）。いちばん上の月は上の大きな見出しと重なるので見せない
+            // （高さはいつも同じにする。月の境目で行が跳ねたり、見出しの判定が行き来したりしないように）
+            Text(cal.component(.month, from: start) == 1 ? start.formatted(.dateTime.year().month(.wide)) : start.formatted(.dateTime.month(.wide)))
+                .font(.title3.weight(.bold))
+                .foregroundStyle(isCurrent ? Color.red : Color.primary)
+                .padding(.leading, 16)
+                .padding(.top, 18).padding(.bottom, 6)
+                .opacity(offset == topOffset && offset != range.lowerBound ? 0 : 1)
+                .accessibilityAddTraits(.isHeader)
             ForEach(0..<weeks, id: \.self) { w in
                 HStack(spacing: 0) {
                     ForEach(0..<7, id: \.self) { i in
@@ -341,8 +357,8 @@ struct MonthView: View {
                 }
             if lv >= 1 {
                 VStack(spacing: 1.5) {
-                    // 過ぎた日の札はうすく（今日から先が目に入りやすい）
-                    ForEach(shown) { it in chip(it, level: lv).opacity(past ? 0.55 : 1) }
+                    // 終わった予定・過ぎた日の札はうすく（これからの予定が目に入りやすい）
+                    ForEach(shown) { it in chip(it, level: lv, past: past, day: d) }
                     if hidden > 0 {
                         Text("+\(hidden)").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 4)
@@ -433,18 +449,21 @@ struct MonthView: View {
     }
 
     @ViewBuilder
-    private func chip(_ it: CellItem, level: Int) -> some View {
+    private func chip(_ it: CellItem, level: Int, past: Bool, day: EpochMs) -> some View {
         switch it {
-        case .event(let o): eventChip(o, level: level)
-        case .task(let t, let at): taskChip(t, at: at)
+        case .event(let o): eventChip(o, level: level, ended: past || o.end <= model.now, day: day)
+        case .task(let t, let at): taskChip(t, at: at).opacity(past ? 0.6 : 1)
         }
     }
 
     /// 予定の札（純正と同じ）：時刻のある予定は淡い色の角丸に名前（2行まで）と時刻、終日は丸い札。
     /// ほかの人（みお）の予定は目立たせない：色を付けず、灰色の細い札に小さな人の点だけ
-    private func eventChip(_ o: EventOccurrence, level: Int) -> some View {
+    /// 文字はふつうの文字色で読みやすく、色は面で見せる。終わった予定だけ、文字も面も薄くする
+    private func eventChip(_ o: EventOccurrence, level: Int, ended: Bool, day: EpochMs) -> some View {
         let c = model.occurrenceColor(o)
         let other = model.dimOther(o.event.calendarId)
+        let ink: Color = other || o.isStruck || ended ? .secondary : .primary
+        let fill: Double = ended ? 0.16 : colorScheme == .dark ? 0.48 : 0.3
         let compact = o.event.allDay || other || o.isStruck || level < 2
         let room = o.event.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) }
         let sub = room ?? o.event.placeName
@@ -460,13 +479,13 @@ struct MonthView: View {
                         .lineLimit(1).truncationMode(.tail)
                         .strikethrough(o.isStruck)
                 }
-                .foregroundStyle(other || o.isStruck ? Color.secondary : o.event.allDay ? Color.primary : c)
+                .foregroundStyle(ink)
                 .padding(.leading, 3).padding(.trailing, 2)
                 .frame(maxWidth: .infinity, minHeight: 15, maxHeight: 15, alignment: .leading)
                 .background {
                     if other || o.isStruck { Color.clear }
                     else if o.event.allDay { Capsule().fill(Color(.tertiarySystemFill)) }
-                    else { RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(c.opacity(0.18)) }
+                    else { RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(c.opacity(fill)) }
                 }
                 .opacity(other ? 0.75 : 1)
                 .clipped()
@@ -478,17 +497,17 @@ struct MonthView: View {
                         Text(o.title).font(.system(size: 10, weight: .semibold)).tracking(-0.2)
                             .lineLimit(1).truncationMode(.tail)
                     }
-                    Text(model.hm(o.start)).font(.system(size: 9, weight: .regular)).monospacedDigit().opacity(0.75)
+                    Text(chipTime(o, on: day)).font(.system(size: 9, weight: .regular)).monospacedDigit().opacity(0.75)
                         .lineLimit(1)
                     if level >= 3, let sub, !sub.isEmpty {
                         Text(sub).font(.system(size: 8.5)).lineLimit(1).truncationMode(.tail).opacity(0.65)
                     }
                 }
-                .foregroundStyle(c.deepened)
+                .foregroundStyle(ink)
                 .padding(.leading, 3).padding(.trailing, 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .frame(height: level >= 3 ? 38 : 28)
-                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(c.opacity(0.2)))
+                .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(c.opacity(fill)))
                 // 進行中の予定は、予定の色のふち（日・週・検索の「いま」とそろえる）
                 .overlay {
                     if !other && !o.isStruck && o.start <= model.now && model.now < o.end {
@@ -504,6 +523,12 @@ struct MonthView: View {
         .accessibilityAction { router.open(.event(o.id)) }
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel((o.isStruck ? "取り消し、" : "") + (other ? "\(model.calendar(o.event.calendarId)?.name ?? "")の予定、" : "") + "\(o.title)、\(o.event.allDay ? "終日" : model.hm(o.start))")
+    }
+
+    /// 札の時刻。前の日から続く予定は、始まりではなく終わる時刻（「〜7:00」）を出す
+    private func chipTime(_ o: EventOccurrence, on day: EpochMs) -> String {
+        guard o.start < day else { return model.hm(o.start) }
+        return o.end > model.time.addDays(day, 1) ? "続き" : "〜" + model.hm(o.end)
     }
 
     /// タスクの札（純正のリマインダーと同じ、丸と名前）
@@ -534,6 +559,9 @@ final class MonthCache {
     /// 週の上端の位置（スクロールの中の座標）
     var weekTops: [String: CGFloat] = [:]
     var viewHeight: CGFloat = 0
+    /// 「今日」などで最後に動かした回数（todayTick）と、その動きが終わるころの時刻
+    var tick = 0
+    var quietUntil = Date.distantPast
     /// ピンチを始めた週・指の位置・週の中の指の割合
     var pinchWeek: String?
     var pinchY: CGFloat = 0
@@ -658,9 +686,10 @@ struct CopyToDaysSheet: View {
                     let shift = t - model.time.startOfDay(o.start)
                     var e = MTEvent.make(title: o.title, calendarId: o.event.calendarId, start: o.start + shift, end: o.end + shift, now: model.now, id: model.repo.newId())
                     e.notes = o.event.notes
-                    e.extra = o.event.extra
+                    e.extra = o.event.extraForCopy(total: max(1, Int((o.end - o.start) / MINUTE)), newId: model.repo.newId)
                     e.employerId = o.event.employerId
                     e.classInfo = o.event.classInfo
+                    e.hideAfterEnd = o.event.hideAfterEnd
                     try model.repo.saveEvent(e, isNew: true)
                     made.append(e.id)
                 }

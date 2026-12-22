@@ -19,6 +19,8 @@ struct EventDetailView: View {
     /// 「…」の「準備を追加」で入力欄を出す
     @State private var addingPrep = false
     @State private var deleted = 0
+    /// 削除して閉じるまでの間に見せておく予定（閉じる途中で「見つかりません」に変わらないように）
+    @State private var leaving: MTEvent?
     @State private var copyOccurrence: EventOccurrence?
     /// 繰り返しの予定の取り消しで「この回のみ／すべての回」を選ぶ
     @State private var askStrike = false
@@ -28,7 +30,7 @@ struct EventDetailView: View {
         let parsed = parseOccurrenceId(occurrenceId)
         let masterId = parsed?.masterId ?? occurrenceId
         NavigationStack {
-            if let master = model.events.first(where: { $0.id == masterId }) {
+            if let master = model.events.first(where: { $0.id == masterId }) ?? leaving {
                 let ex = parsed.flatMap { p in master.exceptions.first { $0.originalStart == p.originalStart } }
                 let displayed = master.applyingOccurrence(ex)
                 let ev = master
@@ -44,16 +46,18 @@ struct EventDetailView: View {
                         // 純正カレンダーと同じ、時刻の目盛りに予定を置いたプレビュー。押すと5分ごとの詳細スケジュール
                         // 取り消した予定は、見出し・操作・基本の情報だけ（プレビュー・場所・持ち物などは出さない）
                         let struckNow = isStruck(ev, parsed)
+                        // 詳細スケジュールの「済み」は、繰り返しの予定では回ごと
+                        let subKey: EpochMs? = ev.recurrence == nil ? nil : parsed?.originalStart ?? ev.start
                         if !displayed.allDay && end > start && !struckNow {
                             Section {
                                 NavigationLink {
-                                    SubScheduleView(eventId: ev.id, start: start, end: end)
+                                    SubScheduleView(eventId: ev.id, originalStart: subKey, start: start, end: end)
                                 } label: {
-                                    EventDayPreview(event: displayed, start: start, end: end, tint: tint, struck: isStruck(ev, parsed))
+                                    EventDayPreview(event: displayed, originalStart: subKey, start: start, end: end, tint: tint, struck: isStruck(ev, parsed))
                                 }
                                 .buttonStyle(.plain)
                             } footer: {
-                                let n = SubSchedule.items(ev.extra)
+                                let n = SubSchedule.items(of: ev, originalStart: subKey)
                                 if let c = SubSchedule.current(n, minute: Int((now - start) / MINUTE)) {
                                     Text("いま：\(c.title)（\(model.hm(start + EpochMs(c.endMin) * MINUTE))まで）")
                                 }
@@ -242,7 +246,8 @@ struct EventDetailView: View {
                     }
                     Button(ev.recurrence == nil ? "削除" : "すべての回を削除", role: .destructive) {
                         let snapshot = ev
-                        if model.perform("削除しました", undo: { try model.repo.saveEvent(snapshot, isNew: true) }, { try model.repo.deleteEvent(ev.id) }) { close() }
+                        leaving = ev
+                        if model.perform("削除しました", undo: { try model.repo.saveEvent(snapshot, isNew: true) }, { try model.repo.deleteEvent(ev.id) }) { close() } else { leaving = nil }
                     }
                     Button("キャンセル", role: .cancel) {}
                 } message: {
@@ -554,7 +559,8 @@ struct EventDetailView: View {
     private func duplicate(_ ev: MTEvent, start: EpochMs, end: EpochMs) {
         var copy = MTEvent.make(title: ev.title, calendarId: ev.calendarId, start: end, end: end + (end - start), now: model.now, id: model.repo.newId())
         copy.notes = ev.notes
-        copy.extra = ev.extra
+        // 中止の印・TimeTree の情報・詳細スケジュールの「済み」は引き継がない
+        copy.extra = ev.extraForCopy(total: max(1, Int((end - start) / MINUTE)), newId: model.repo.newId)
         copy.employerId = ev.employerId
         // 授業の教室・科目、終わったら隠す設定も引き継ぐ（複製すると授業の情報が消えていた）
         copy.classInfo = ev.classInfo

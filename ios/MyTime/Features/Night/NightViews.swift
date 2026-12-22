@@ -61,7 +61,10 @@ struct NightHomeView: View {
                         HStack(spacing: 12) {
                             Image(systemName: s.enabled ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(s.enabled ? Color.indigo : .secondary).font(.title3)
+                                // 押せる範囲だけ44ptに広げる（見た目の位置と行の高さは変えない）
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
                                 .onTapGesture { toggle(s) }
+                                .padding(.horizontal, -10).padding(.vertical, -8)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(s.name).foregroundStyle(s.enabled ? .primary : .secondary)
                                 Text(s.group).font(.caption).foregroundStyle(.secondary)
@@ -107,7 +110,7 @@ struct NightHomeView: View {
     /// 朝の「今朝の準備」と同じ形（輪・工程の粒・大きなボタン）。色だけ夜の藍
     private func hero(_ n: NightRoutine) -> some View {
         let run = n.active
-        let done = n.startedToday(now: model.now, time: model.time) && run == nil
+        let done = n.finishedTonight(now: model.now, time: model.time) && run == nil
         let steps = run?.steps ?? n.enabledSteps
         let idx = run?.index ?? 0
         return VStack(alignment: .leading, spacing: 14) {
@@ -189,7 +192,11 @@ private struct NightStepEditor: View {
             .navigationTitle("工程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("保存") { onSave(step); dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    // 名前が空のままだと一覧の行が見えなくなるので、保存できないようにする
+                    Button("保存") { onSave(step); dismiss() }
+                        .disabled(step.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         }
     }
@@ -201,8 +208,13 @@ struct NightRunView: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var feedback = 0
     @State private var confirmStop = false
+    /// この画面が出ている間だけ true（遅れて動く処理が、閉じたあとにタブバーを隠さないように）
+    @State private var onScreen = false
+    /// なぞっている指に、工程の名前が少しついてくる
+    @GestureState(resetTransaction: Transaction(animation: Motion.pop)) private var drag: CGFloat = 0
 
     var body: some View {
         Group {
@@ -225,18 +237,35 @@ struct NightRunView: View {
             }
         }
         .confirmationDialog("夜の準備をやめますか？", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("やめる（記録は中断として残す）", role: .destructive) { model.cancelNight() }
+            Button("やめる（記録は中断として残す）", role: .destructive) { model.cancelNight(); dismiss() }
             Button("続ける", role: .cancel) {}
         }
         .sensoryFeedback(.success, trigger: feedback)
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = model.night.lockPhone && model.night.active != nil
-            // 実行中は下のタブを隠して、工程だけに集中する（画面の切り替えで出し直されるので少し後で）
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { withAnimation(DockTabBar.motion) { router.tabBarHidden = true } }
+            onScreen = true
+            keepAwake()
+            hideTabBar()
         }
+        // 終えたら画面を自動で消せるように戻す（「おやすみなさい」のまま一晩つけっぱなしにしない）
+        .onChange(of: model.night.active?.id) { _, _ in keepAwake() }
+        // アプリに戻るとタブバーが出し直されるので、もう一度隠す
+        .onChange(of: scenePhase) { _, phase in if phase == .active && onScreen { hideTabBar() } }
         .onDisappear {
+            onScreen = false
             UIApplication.shared.isIdleTimerDisabled = false
             withAnimation(DockTabBar.motion) { router.tabBarHidden = false }
+        }
+    }
+
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = model.night.lockPhone && model.night.active != nil
+    }
+
+    /// 実行中は下のタブを隠して、工程だけに集中する（画面の切り替えで出し直されるので少し後で）
+    private func hideTabBar() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            guard onScreen else { return }
+            withAnimation(DockTabBar.motion) { router.tabBarHidden = true }
         }
     }
 
@@ -260,9 +289,14 @@ struct NightRunView: View {
                         .foregroundStyle(run.isPaused ? .secondary : .primary)
                     if let m = cur.plannedMinutes { Text("目安 \(m)分").font(.caption).foregroundStyle(.secondary) }
                 }
+                .offset(x: RunSwipe.offset(drag, canGoBack: run.index > 0))
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
                 }
+            }
+            if run.needsReview(now: now) {
+                Label("前回から時間が空いています。続けるか、右上からやめてください", systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote).foregroundStyle(.orange)
             }
             Spacer(minLength: 0)
             Text(run.isPaused ? "止めている間は数えません" : "左へなぞると完了・右へなぞると前の工程").font(.footnote).foregroundStyle(.secondary)
@@ -275,7 +309,9 @@ struct NightRunView: View {
         }
         .padding()
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 40).onEnded { v in
+        .gesture(DragGesture(minimumDistance: 40).updating($drag) { v, s, _ in
+            s = run.isPaused ? 0 : RunSwipe.horizontal(v.translation)
+        }.onEnded { v in
             guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
             if v.translation.width < 0 { complete() } else if run.index > 0 { model.controlNight { $0.back(now: model.now) } }
         })
@@ -311,10 +347,13 @@ struct NightRunView: View {
 
     private var done: some View {
         VStack(spacing: 14) {
-            Image(systemName: "moon.zzz.fill").font(.system(size: 56)).foregroundStyle(.indigo)
+            // 0時をまたいで終えても、今夜の分の記録を出す。やめた夜は「中断しました」
+            let last = model.night.lastTonight(now: model.now, time: model.time)
+            let stopped = last?.cancelledAt != nil
+            Image(systemName: stopped ? "moon.fill" : "moon.zzz.fill").font(.system(size: 56)).foregroundStyle(.indigo)
                 .symbolEffect(.bounce, value: feedback)
-            Text("おやすみなさい").font(.title.weight(.bold))
-            if let last = model.night.history.first, model.time.isSameDay(last.startedAt, model.now) {
+            Text(stopped ? "夜の準備を中断しました" : "おやすみなさい").font(.title.weight(.bold))
+            if let last, !stopped {
                 Text("\(Int(last.elapsed(now: model.now) / MINUTE))分で\(last.measuredCount)工程").font(.headline).foregroundStyle(.secondary).monospacedDigit()
             }
             Button("閉じる") { dismiss() }.font(.headline).padding(.top, 6)
@@ -325,7 +364,7 @@ struct NightRunView: View {
 
     private func clock(_ ms: EpochMs) -> String {
         let s = Int(ms / 1000)
-        return String(format: "%d:%02d", s / 60, s % 60)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
 }
 

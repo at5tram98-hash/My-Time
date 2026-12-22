@@ -104,7 +104,8 @@ struct LifeTaskRows: View {
                             .background(Capsule().fill(tint.opacity(0.14)))
                     }
                 }
-                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                // いつも2行分の高さを取り、4枚の札の高さと上端をそろえる
+                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(12)
@@ -137,7 +138,7 @@ struct LifeTaskRows: View {
 
     private func nightLine(_ n: NightRoutine) -> String {
         if let r = n.active, let c = r.current { return "進行中 \(r.index + 1)/\(r.steps.count)・\(c.name)" }
-        if n.startedToday(now: model.now, time: model.time) { return "今夜は済みました・\(n.enabledSteps.count)工程" }
+        if n.finishedTonight(now: model.now, time: model.time) { return "今夜は済みました・\(n.enabledSteps.count)工程" }
         if let at = n.nextStart(after: model.now, time: model.time) {
             let t = model.time
             let d = t.isSameDay(at, model.now) ? "今夜" : t.isSameDay(at, t.addDays(model.now, 1)) ? "明日の夜" : t.dayLabel(at)

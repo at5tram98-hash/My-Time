@@ -14,12 +14,10 @@ struct DockTabBar: ViewModifier {
 
     func body(content: Content) -> some View {
         // タブバーそのものを下へすべらせる（画面の配置は変えないので、中身がガタつかない）。
-        // UIKit のタブバーが見つからないときだけ、SwiftUI の表示・非表示に切り替える
-        if TabBarSlider.available {
-            content
-        } else {
-            content.toolbar(hidden ? .hidden : .visible, for: .tabBar)
-        }
+        // UIKit のタブバーが見つからないときだけ、SwiftUI の表示・非表示に切り替える。
+        // ここを if で分けてはいけない：起動直後はタブバーがまだ見つからず、最初のスクロールで枝が入れ替わって
+        // 画面が丸ごと作り直され、いちばん上へ戻ってしまう
+        content.toolbar(hidden && !TabBarSlider.available ? .hidden : .automatic, for: .tabBar)
     }
 }
 
@@ -48,9 +46,11 @@ enum TabBarSlider {
         guard let bar = tabBar else { return }
         let drop = bar.bounds.height + (bar.window?.safeAreaInsets.bottom ?? 0) + 24
         let target = hidden ? CGAffineTransform(translationX: 0, y: drop) : .identity
-        guard bar.transform != target else { return }
+        // 「視差効果を減らす」では位置を変えずに消すので、位置だけでなく濃さと操作の可否も見る
+        let alpha: CGFloat = hidden ? 0 : 1
+        guard bar.transform != target || bar.alpha != alpha || bar.isUserInteractionEnabled == hidden else { return }
         if reduceMotion {
-            UIView.animate(withDuration: 0.2) { bar.alpha = hidden ? 0 : 1; bar.transform = .identity }
+            UIView.animate(withDuration: 0.2) { bar.alpha = alpha; bar.transform = .identity }
             bar.isUserInteractionEnabled = !hidden
             return
         }

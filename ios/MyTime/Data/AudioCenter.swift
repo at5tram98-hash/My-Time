@@ -36,7 +36,9 @@ final class AudioCenter: NSObject {
     @ObservationIgnored private var tasks: [MTTask] = []
     @ObservationIgnored private var queue = AudioGuidanceQueue()
     @ObservationIgnored private var utteranceID: ObjectIdentifier?
-    @ObservationIgnored private var ownsSession = false
+    @ObservationIgnored private var ownsSession = false { didSet { Self.sessionInUse = ownsSession } }
+    /// 音声案内が音のセッションを使っている間（My Clock などが途中で閉じて案内を切らないように見る）
+    private(set) static var sessionInUse = false
     /// 画面を閉じたあとも案内を続けている（無音の音でアプリを起こしたまま）
     private(set) var isBackgroundGuiding = false
     @ObservationIgnored private var keepAlive: AVAudioPlayer?

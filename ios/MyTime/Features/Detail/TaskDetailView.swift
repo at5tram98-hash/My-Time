@@ -14,11 +14,13 @@ struct TaskDetailView: View {
     @State private var confirmDelete = false
     @State private var feedback = 0
     @State private var editActualStart = false
+    /// 削除して閉じるまでの間に見せておくタスク（閉じる途中で「見つかりません」に変わらないように）
+    @State private var leaving: MTTask?
     @FocusState private var subFocused: Bool
 
     var body: some View {
         NavigationStack {
-            if let task = model.tasks.first(where: { $0.id == taskId }) {
+            if let task = model.tasks.first(where: { $0.id == taskId }) ?? leaving {
                 // 秒を出すのは作業中だけ（それ以外は画面全体を毎秒書き換えない。ボタンや日付の選択が途切れないように）
                 // 朝・清掃は種類ごとの詳細（進み具合や作業時間は出さない）
                 Group {
@@ -69,6 +71,7 @@ struct TaskDetailView: View {
                 .alert(task.kind == .check ? "この確認を削除しますか？" : "このタスクを削除しますか？", isPresented: $confirmDelete) {
                     Button("削除", role: .destructive) {
                         let snapshot = task
+                        leaving = task
                         if model.perform("削除しました", undo: {
                             try model.repo.restoreDeletedTask(snapshot)
                         }, { try model.repo.deleteTask(task.id) }) {
@@ -79,7 +82,7 @@ struct TaskDetailView: View {
                                 model.saveMorning(m)
                             }
                             dismiss()
-                        }
+                        } else { leaving = nil }
                     }
                     Button("キャンセル", role: .cancel) {}
                 } message: {
@@ -272,7 +275,8 @@ struct TaskDetailView: View {
                         }
                         Slider(value: Binding(get: { scrub ?? progress.value ?? 0 }, set: { scrub = $0 }), in: 0...1, step: 0.05) { editing in
                             if !editing, let v = scrub {
-                                model.perform("実績を\(Int((v * 100).rounded()))%にしました") { try model.repo.recordProgress(task.id, value: v) }
+                                let before = task
+                                model.perform("実績を\(Int((v * 100).rounded()))%にしました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.recordProgress(task.id, value: v) }
                                 scrub = nil
                             }
                         }
@@ -280,7 +284,10 @@ struct TaskDetailView: View {
                         .accessibilityLabel("実績")
                     }
                     if (progress.value ?? 0) >= 1 && task.status != .done {
-                        Button { model.perform("完了しました") { try model.repo.completeFromProgress(task.id) } } label: {
+                        Button {
+                            let before = task
+                            model.perform("完了しました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.completeFromProgress(task.id) }
+                        } label: {
                             Label("完了にする", systemImage: "checkmark.seal.fill")
                         }
                     }
@@ -301,7 +308,7 @@ struct TaskDetailView: View {
                     var d = d
                     // 試験の日を変えたら締切もそろえる
                     if spec.isExamLike, let at = d["examAt"] ?? d["mockDate"] ?? d["examDate"] { d["dueAt"] = at }
-                    t.extra = withSpecDetails(t.extra, d)
+                    t.extra = withSpecDetails(t.extra, d, type: spec)
                     _ = model.perform(nil, undo: { try model.repo.saveTask(task, isNew: false) }) { try model.repo.saveTask(t, isNew: false) }
                 }
             }
@@ -345,7 +352,7 @@ struct TaskDetailView: View {
                 Section {
                     ForEach(subs, id: \.id) { s in
                         Button {
-                            model.perform { try model.repo.toggleSubtask(s.id) }
+                            model.perform(nil, undo: { try model.repo.toggleSubtask(s.id) }) { try model.repo.toggleSubtask(s.id) }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: s.done ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(s.done ? Color.green : .secondary)
@@ -647,9 +654,9 @@ struct TaskRow: View {
                 Button {
                     feedback += 1
                     if task.isDone {
-                        model.perform("未完了に戻しました", undo: { try model.repo.taskAction(task.id, .finish) }) { try model.repo.taskAction(task.id, .undoFinish) }
+                        reopen()
                     } else {
-                        model.perform("完了しました", undo: { try model.repo.taskAction(task.id, .undoFinish) }) { try model.repo.taskAction(task.id, .finish) }
+                        complete()
                     }
                 } label: {
                     ProgressRing(value: scrub ?? actual, ideal: nil, symbol: IconMap.symbol(task.icon), tint: task.isDone ? .green : .doTask, size: 32, running: task.status == .running, done: task.isDone)
@@ -732,7 +739,11 @@ struct TaskRow: View {
         .alert("完了にしますか？", isPresented: $confirmComplete) {
             Button("完了にする") {
                 feedback += 1
-                model.perform("完了しました", undo: { try model.repo.taskAction(task.id, .undoFinish) }) {
+                // 取り消したら、実績の％と状態もなぞる前に戻す（朝は朝の準備とつながるので、専用の取り消し）
+                let before = task
+                let undo: () throws -> Void = before.specType == .morning
+                    ? { try model.repo.taskAction(before.id, .undoFinish) } : { try model.repo.saveTask(before, isNew: false) }
+                model.perform("完了しました", undo: undo) {
                     try model.repo.recordProgress(task.id, value: 1)
                     try model.repo.completeFromProgress(task.id)
                 }
@@ -745,6 +756,40 @@ struct TaskRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "実績を10%進める") { if canScrub { record(min(1, (actual ?? 0) + 0.1)) } }
         .accessibilityAction(named: "実績を10%戻す") { if canScrub { record(max(0, (actual ?? 0) - 0.1)) } }
+    }
+
+    /// 完了にする。まだ始めていないタスクは、開始してから完了にする（朝は専用の決まりで未着手からも完了できる）
+    private func complete() {
+        let id = task.id
+        let before = model.repo.task(id) ?? task
+        guard before.status == .notStarted, before.specType != .morning else {
+            model.perform("完了しました", undo: { try model.repo.taskAction(id, .undoFinish) }) { try model.repo.taskAction(id, .finish) }
+            return
+        }
+        model.perform("完了しました", undo: { try model.repo.saveTask(before, isNew: false) }) {
+            try model.repo.store.transaction {
+                try model.repo.taskAction(id, .start)
+                try model.repo.taskAction(id, .finish)
+            }
+        }
+    }
+
+    /// 未完了に戻す。輪で押してすぐ完了にしただけ（作業時間が0）のタスクは、「一時停止」ではなく未着手へ戻す
+    private func reopen() {
+        let before = model.repo.task(task.id) ?? task
+        // 開始と完了は続けて記録するので、数ミリ秒のずれは0とみなす
+        let worked = before.intervals.contains { ($0.end ?? .max) - $0.start >= 1000 }
+        guard before.status == .done, before.specType != .morning, before.manualProgress == nil, !worked else {
+            model.perform("未完了に戻しました", undo: { try model.repo.taskAction(before.id, .finish) }) { try model.repo.taskAction(before.id, .undoFinish) }
+            return
+        }
+        var t = before
+        t.status = .notStarted
+        t.intervals = []
+        t.actualStart = nil
+        t.actualEnd = nil
+        let value = t
+        model.perform("未完了に戻しました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.saveTask(value, isNew: false) }
     }
 
     /// 長押し（0.35秒）→ 横にずらす。右で増え、左で減る。100%で離すと完了の確認
@@ -770,7 +815,8 @@ struct TaskRow: View {
     }
 
     private func record(_ v: Double) {
-        model.perform("実績を\(Int((v * 100).rounded()))%にしました") { try model.repo.recordProgress(task.id, value: v) }
+        let before = task
+        model.perform("実績を\(Int((v * 100).rounded()))%にしました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.recordProgress(before.id, value: v) }
     }
 
     private struct Chip { var text: String; var symbol: String; var tint: Color }
@@ -785,7 +831,9 @@ struct TaskRow: View {
         }
         let subs = model.subtasks(of: task.id)
         if !subs.isEmpty { out.append(Chip(text: "\(subs.filter(\.done).count)/\(subs.count)", symbol: "checklist", tint: .secondary)) }
-        if let m = task.estimateMinutes, !task.isDone { out.append(Chip(text: m < 60 ? "\(m)分" : "\(m / 60)時間\(m % 60 == 0 ? "" : "\(m % 60)分")", symbol: "hourglass", tint: .teal)) }
+        // 見積は、予定の時間の長さと同じなら出さない（「16:00〜17:00」の横の「1時間」は同じことの繰り返し）
+        let planned = task.plannedStart.flatMap { s in task.plannedEnd.map { Int(($0 - s) / MINUTE) } }
+        if let m = task.estimateMinutes, m != planned, !task.isDone { out.append(Chip(text: m < 60 ? "\(m)分" : "\(m / 60)時間\(m % 60 == 0 ? "" : "\(m % 60)分")", symbol: "hourglass", tint: .teal)) }
         if let c = task.category, !c.isEmpty { out.append(Chip(text: c, symbol: "tray.fill", tint: .brown)) }
         return Array(out.prefix(3))
     }

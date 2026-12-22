@@ -121,6 +121,8 @@ struct EditorSeed: Hashable {
     var spec: SpecTypeId?
     /// 新しく作るときの名前（タスクの入力欄から「詳しく」で開いたとき）
     var title: String? = nil
+    /// アシスタントで読み取った内容（締切・所要時間・終日・種類の項目・勤務先・準備・作業枠を引き継ぐ）
+    var candidate: Candidate? = nil
 }
 
 @MainActor
@@ -204,6 +206,8 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var router = Router()
+    /// 押した札から詳細のシートへ広がる動きを結ぶ
+    @Namespace private var zoomSpace
     @State private var audio = AudioCenter()
     @AppStorage("navigation.lastTab") private var lastTab = "calendar"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -385,8 +389,10 @@ struct RootView: View {
                 model.autoStartDueTasks()
             }
         }
-        .sheet(item: router.level(0)) { _ in
+        .environment(\.zoomNamespace, zoomSpace)
+        .sheet(item: router.level(0), onDismiss: { ZoomSheet.source = nil }) { _ in
             SheetHost(level: 0)
+                .zoomTarget(in: zoomSpace)
                 .environment(model)
                 .environment(router)
         }
@@ -422,12 +428,15 @@ struct RootView: View {
             }, onSnooze: {
                 PhoneLock.snooze(t.id, now: model.now)
                 lockTarget = nil
+                // 休む間の催促を予約から外す
+                model.scheduleNotifications()
             })
             .environment(model)
         }
         .fullScreenCover(item: $ringing) { t in
             AlarmView(task: t, onStarted: { router.taskStarted($0, model: model) }) { ringing = nil }
                 .environment(model)
+                .environment(router)
         }
         // 操作のあとに画面下へ知らせは出さない。取り消しは iPhone を振る（純正アプリと同じ「シェイクで取り消す」）
         // VoiceOver の操作からも元に戻せる（振らなくてよい）
@@ -479,6 +488,14 @@ struct RootView: View {
             router.tab = .calendar; router.open(.event(id))
             if let p = PlaceValue(e.extra?["place"]) ?? e.placeName.map({ PlaceValue(name: $0) }) {
                 Task { await AppleMaps.openDirections(to: p) }
+            }
+        case "meeting":
+            // ロック画面の「参加」：オンラインの会議を開く（アプリでは予定の詳細を出しておく）
+            let master = parseOccurrenceId(id)?.masterId ?? id
+            guard validId, let e = model.events.first(where: { $0.id == master }) else { return fallback() }
+            router.tab = .calendar; router.open(.event(id))
+            if let text = e.extra?["meetingUrl"]?.stringValue, let link = URL(string: text), link.scheme == "https" {
+                UIApplication.shared.open(link)
             }
         case "morning": router.openTasks(model.morning.active != nil ? .morningRun : .morning)
         case "belongings": router.openTasks(.belongings)

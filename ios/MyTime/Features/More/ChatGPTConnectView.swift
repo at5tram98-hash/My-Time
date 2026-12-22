@@ -152,7 +152,7 @@ struct ChatGPTTransferView: View {
             }
             .tint(.green)
         } footer: {
-            Text("反映したあとは、iPhone を振るか画面下の「取り消す」で元に戻せます。My Time を開いていない間も、iOS が許す範囲で取り込みます。")
+            Text("反映したあとは、iPhone を振ると元に戻せます。My Time を開いていない間も、iOS が許す範囲で取り込みます。")
         }
 
         // 反映を待っている・反映できなかった依頼

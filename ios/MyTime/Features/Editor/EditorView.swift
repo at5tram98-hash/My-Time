@@ -49,6 +49,17 @@ struct EditorView: View {
     @State private var place: PlaceValue?
     @State private var travel: Int?
     @State private var notifies: [Int] = []
+    /// 開いたときの通知（触っていなければ保存しない。既定の分数をあとで変えても、そのまま付いてくるように）
+    @State private var initialNotifies: [Int] = []
+    /// 開いたときの種類・勤務先（読み込みで入った値では、場所と移動時間を補わない）
+    @State private var loadedSpec: SpecTypeId?
+    @State private var loadedEmployer: String?
+    /// 読み込む前の仮の開始（読み込みで日付が変わっただけのときを見分ける）
+    @State private var placeholderStart: Date?
+    /// 終日にする前の時刻（終日をやめたら戻す）
+    @State private var timedRange: DateInterval?
+    /// 種類の既定で入れた長さ（自分で決めた長さは変えない）
+    @State private var autoMinutes = 60
     @State private var meetingUrl = ""
     @State private var links: [LinkItem] = []
     @State private var color: String?
@@ -149,6 +160,8 @@ struct EditorView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in withAnimation(.snappy) { keyboardUp = false } }
             .onAppear(perform: load)
             .onChange(of: title) { _, t in autoDetect(t) }
+            // 曜日を1つだけ選んだ毎週の予定は、日付を動かしたらその曜日に合わせる（選んだ日に予定が出ないのを防ぐ）
+            .onChange(of: start) { old, new in followWeekday(from: old, to: new) }
             // 時刻を決めたら「かかる時間」を開始〜終了の長さにする
             .onChange(of: hasTime) { _, on in
                 if on && kind == .task && hasEstimate { end = start.addingTimeInterval(TimeInterval(estimate * 60)) }
@@ -166,8 +179,9 @@ struct EditorView: View {
             }
             // 授業は学校の場所を最初から入れる（アカウントに学校の住所があるとき）
             // 授業は学校、シフトは勤務先の場所と移動時間を最初から入れる
-            .onChange(of: spec) { _, _ in fillDefaultPlace() }
-            .onChange(of: employerId) { _, _ in fillDefaultPlace() }
+            // 前からある予定は、開いただけでは補わない（外した場所が、何も変えずに保存しただけで戻ってしまうため）
+            .onChange(of: spec) { _, new in if isNew || new != loadedSpec { fillDefaultPlace() } }
+            .onChange(of: employerId) { _, new in if isNew || new != loadedEmployer { fillDefaultPlace() } }
             // 変更があるときは、下になぞって閉じない（キャンセルから確かめる）
             .interactiveDismissDisabled(hasChanges)
             .sensoryFeedback(.success, trigger: saved)
@@ -191,7 +205,7 @@ struct EditorView: View {
                     let at = model.time.ms(start)
                     router.replace(.checkpoint(Checkpoint(id: model.repo.newId(), title: title, at: at)))
                 } else {
-                    withAnimation(.snappy) { kind = v == 0 ? .task : .event }
+                    withAnimation(.snappy) { switchKind(v == 0 ? .task : .event) }
                 }
             })) {
                 Text("タスク").tag(0)
@@ -324,7 +338,7 @@ struct EditorView: View {
         studioId = t?.id
         guard let t else { return }
         spec = nil
-        if isNew { kind = t.target == "calendar" ? .event : .task }
+        if isNew { switchKind(t.target == "calendar" ? .event : .task) }
         if color == nil { color = t.color }
         if kind == .task { icon = t.icon }
     }
@@ -355,7 +369,7 @@ struct EditorView: View {
 
         Section {
             if kind == .event {
-                Toggle(isOn: $allDay.animation()) { rowLabel("終日", "sun.max.fill", .orange) }
+                Toggle(isOn: allDayBinding.animation()) { rowLabel("終日", "sun.max.fill", .orange) }
             } else if !isCheck {
                 // 日付と時刻は別々のスイッチ（日付だけ・時刻だけ〈今日〉・両方）
                 Toggle(isOn: $hasDate.animation()) {
@@ -372,7 +386,7 @@ struct EditorView: View {
             }
             if showsTime { dateTimeRows }
             if kind == .task && isCheck {
-                DatePicker(selection: $start) { rowLabel("確認日時", "checkmark.circle.fill", .green) }
+                DatePicker(selection: startKeepingLength) { rowLabel("確認日時", "checkmark.circle.fill", .green) }
             }
         } footer: {
             if let c = ScheduleConflicts.summary(conflicts, time: model.time) {
@@ -384,6 +398,8 @@ struct EditorView: View {
                 Text("その日の「今日」に入ります（時間軸には置きません）")
             } else if end <= start && showsTime {
                 Text("終了は開始より後にしてください。").foregroundStyle(.red)
+            } else if !isNew && kind == .event && event.recurrence != nil {
+                Text("最初の回の日時です。変更はすべての回に反映します。")
             }
         }
 
@@ -882,11 +898,63 @@ struct EditorView: View {
         })
     }
 
+    /// 終日の切り替え。1日に収まる長さなら、夜に日付をまたいでいても始まりの日だけの終日にする。やめたら元の時刻に戻す
+    private var allDayBinding: Binding<Bool> {
+        Binding(get: { allDay }, set: { on in
+            guard on != allDay else { return }
+            allDay = on
+            let day = model.time.startOfDay(model.time.ms(start))
+            if on {
+                timedRange = end > start ? DateInterval(start: start, end: end) : nil
+                let short = end.timeIntervalSince(start) <= 86400
+                let last = model.time.addDays(day, 1) - MINUTE
+                end = short ? model.time.date(max(last, model.time.ms(start))) : allDayEnd(start: model.time.ms(start), end: model.time.ms(end))
+            } else if let r = timedRange {
+                start = model.time.date(day + EpochMs(model.time.minutesOfDay(model.time.ms(r.start))) * MINUTE)
+                end = start.addingTimeInterval(r.duration)
+            } else {
+                // はじめから終日だった予定は、9時からの1時間に
+                start = model.time.date(day + 9 * HOUR)
+                end = start.addingTimeInterval(3600)
+            }
+        })
+    }
+
+    /// 予定とタスクの切り替え（通知は既定の分数が違うので、触っていなければ合わせる）
+    private func switchKind(_ k: EditorSeed.Kind) {
+        guard k != kind else { return }
+        let untouched = !notifiesChanged
+        kind = k
+        if untouched { notifies = defaultNotifies; initialNotifies = notifies }
+        // タイトルから決めた種類は、切り替えた方（アイコン・確認かどうか）に合わせて決め直す
+        if isNew, !specPicked, autoSpec != nil, spec == autoSpec {
+            spec = nil; autoSpec = nil
+            autoDetect(title)
+        }
+    }
+
     private func shiftDay(_ n: Int) {
         let cal = Calendar.current
         start = cal.date(byAdding: .day, value: n, to: start) ?? start
         end = cal.date(byAdding: .day, value: n, to: end) ?? end
     }
+
+    private func followWeekday(from old: Date, to new: Date) {
+        guard loaded, old != placeholderStart, let r = rule else { return }
+        let from = model.time.weekday(model.time.ms(old)), to = model.time.weekday(model.time.ms(new))
+        let next = r.followingStart(from: from, to: to)
+        if next != r { rule = next }
+    }
+
+    /// 終日の予定の終わり（次の日の0時）を、画面では最後の日の23:59として扱う（保存のときに次の日の0時へ戻す）
+    private func allDayEnd(start s: EpochMs, end e: EpochMs) -> Date { model.time.date(max(s, e - MINUTE)) }
+
+    /// 自分で選んでいないときの通知（前もってと、ちょうど）
+    private var defaultNotifies: [Int] {
+        let before = kind == .task ? model.notificationPolicy.taskMinutes : model.notifyMinutesBefore
+        return Array(Set([0, before])).sorted()
+    }
+    private var notifiesChanged: Bool { notifies.sorted() != initialNotifies.sorted() }
 
     private func hm(_ d: Date) -> String { model.hm(model.time.ms(d)) }
 
@@ -923,6 +991,8 @@ struct EditorView: View {
         let d = detectSpec(t).flatMap { SPEC_BY_ID[$0] }
         // 前に自動で決めたものだけを入れ替える（読み込み時の種類は残す）
         guard spec == nil || spec == autoSpec else { return }
+        // 決まった種類が同じなら何もしない（1文字ごとに、選んだアイコン・長さ・確認の切り替えを既定へ戻さない）
+        guard d?.id != autoSpec else { return }
         withAnimation(.snappy) {
             autoSpec = d?.id
             spec = d?.id
@@ -931,7 +1001,12 @@ struct EditorView: View {
         if kind == .task { autoStart = d.map { model.specSetting($0.id).autoStart } ?? false }
         if let d, d.isEvent == (kind == .event) {
             if kind == .task { isCheck = d.isCheck }
-            if let m = model.specSetting(d.id).defaultMinutes { end = start.addingTimeInterval(TimeInterval(m * 60)) }
+            // なぞって決めた長さは変えない
+            let now = Int(end.timeIntervalSince(start) / 60)
+            if let m = model.specSetting(d.id).defaultMinutes, now == autoMinutes {
+                end = start.addingTimeInterval(TimeInterval(m * 60))
+                autoMinutes = m
+            }
         }
     }
 
@@ -940,7 +1015,7 @@ struct EditorView: View {
         spec = d.id
         guard isNew else { return }
         // 「大学の授業」はレポート・課題などのタスクにも使う（タスクのまま選んだら変えない）
-        if d.id != .class || kind != .task { kind = d.isEvent ? .event : .task }
+        if d.id != .class || kind != .task { switchKind(d.isEvent ? .event : .task) }
         isCheck = d.isCheck
         // 試験系は「試験の日」を専用の項目で入れる（締切と2つにしない）
         if d.id == .assignment || d.id == .payment { hasDeadline = true }
@@ -1064,7 +1139,7 @@ struct EditorView: View {
         travel = extra?["travelMinutes"]?.intValue.map(Int.init)
         meetingUrl = extra?["meetingUrl"]?.stringValue ?? ""
         // 入れていない予定・タスクは既定（ちょうどと5分前）として見せる（保存しても既定のまま）
-        notifies = extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) } ?? (model.notificationsEnabled ? Array(Set([0, model.notifyMinutesBefore])).sorted() : [])
+        notifies = extra?["notifies"]?.arrayValue?.compactMap { $0.intValue.map(Int.init) } ?? defaultNotifies
         links = extra?["urls"]?.arrayValue?.compactMap { v in
             guard let u = v["url"]?.stringValue else { return nil }
             return LinkItem(id: v["id"]?.stringValue ?? UUID().uuidString, title: v["title"]?.stringValue ?? "", url: u)
@@ -1094,6 +1169,9 @@ struct EditorView: View {
     private func load() {
         guard !loaded else { return }
         defer { DispatchQueue.main.async { initialSignature = signature } }
+        // どの分岐で入れても、開いたときの通知を控える
+        defer { initialNotifies = notifies; loadedSpec = spec; loadedEmployer = employerId }
+        placeholderStart = start
         loaded = true
         kind = seed.kind
         let now = model.now
@@ -1108,8 +1186,12 @@ struct EditorView: View {
             title = t.title; notes = t.notes; spec = t.specType; isCheck = t.kind == .check
             flagged = t.flagged; icon = IconMap.symbol(t.icon) != "circle" ? t.icon : "book"
             category = t.category ?? ""; taskCalendarId = t.calendarId
-            if let c = t.checkAt { start = model.time.date(c) }
-            if let s = t.plannedStart, let e = t.plannedEnd { start = model.time.date(s); end = model.time.date(e); hasTime = true; hasDate = true }
+            if let c = t.checkAt { start = model.time.date(c); end = model.time.date(c + HOUR) }
+            if let s = t.plannedStart {
+                // 終わりのない記録は、見積（なければ1時間）の長さで開く（時刻なしとして開くと、保存で開始が消える）
+                let e = t.plannedEnd ?? s + EpochMs(t.estimateMinutes ?? 60) * MINUTE
+                start = model.time.date(s); end = model.time.date(e); hasTime = true; hasDate = true
+            }
             else if let d = t.onDay { let s0 = d + 9 * HOUR; start = model.time.date(s0); end = model.time.date(s0 + HOUR); hasTime = false; hasDate = true }
             else { hasTime = false; hasDate = false }
             if let d = t.deadline { hasDeadline = true; deadline = model.time.date(d) }
@@ -1119,13 +1201,14 @@ struct EditorView: View {
         } else if let id = seed.eventId, let e = model.events.first(where: { $0.id == id }) {
             isNew = false; kind = .event; event = e
             title = e.title; notes = e.notes; spec = e.specType; calendarId = e.calendarId
-            start = model.time.date(e.start); end = model.time.date(e.end); allDay = e.allDay
+            start = model.time.date(e.start); end = e.allDay ? allDayEnd(start: e.start, end: e.end) : model.time.date(e.end); allDay = e.allDay
             rule = e.recurrence; hideAfterEnd = e.hideAfterEnd
             employerId = e.employerId
             shiftPending = isShiftPending(e)
             subjectName = e.classInfo?["subjectName"]?.stringValue ?? ""
             room = e.classInfo?["room"]?.stringValue ?? ""
             loadCommon(e.extra)
+            if room.isEmpty { room = details["room"]?.stringValue ?? "" }
             // 取り込んだ授業（種類なし）は「大学授業」として小テストなどを入れられるように
             if spec == nil && e.classInfo != nil {
                 spec = .class
@@ -1135,8 +1218,34 @@ struct EditorView: View {
             titleFocused = true
             calendarId = model.calendars.first?.id ?? "cal-general"
             // 通知の既定：開始ちょうどと5分前（すべての予定・タスク）
-            if model.notificationsEnabled { notifies = Array(Set([0, model.notifyMinutesBefore])).sorted() }
+            notifies = defaultNotifies
+            if let c = seed.candidate { fill(from: c) }
             if spec != nil { fillDefaultPlace() }
+        }
+    }
+
+    /// アシスタントで読み取った内容を入れる（そのまま「追加」したときと同じ中身になるように）
+    private func fill(from c: Candidate) {
+        details = c.details
+        employerId = c.employerId
+        if let due = c.due { hasDeadline = true; deadline = model.time.date(due) }
+        if let m = c.estimateMinutes { hasEstimate = true; estimate = m }
+        if kind == .event {
+            guard c.allDay, let s = c.start, let e = c.end else { return }
+            allDay = true
+            end = allDayEnd(start: s, end: e)
+            return
+        }
+        if let s = c.spec {
+            icon = model.specSymbol(s)
+            if let d = SPEC_BY_ID[s] { isCheck = d.isCheck && !d.isEvent }
+        }
+        guard c.start == nil else { return }
+        if isCheck {
+            // 確認の時刻は1つだけ。締切があればその時刻に
+            if let due = c.due { start = model.time.date(due); end = model.time.date(due + HOUR) }
+        } else {
+            hasTime = false; hasDate = false
         }
     }
 
@@ -1149,8 +1258,8 @@ struct EditorView: View {
         extra["travelMinutes"] = travel.map { .number(Double($0)) }
         let url = meetingUrl.trimmingCharacters(in: .whitespaces)
         extra["meetingUrl"] = url.isEmpty ? nil : .string(url)
-        // 「通知なし」も残す（空なら既定の「5分前とちょうど」に戻さない）
-        extra["notifies"] = .array(notifies.sorted().map { .number(Double($0)) })
+        // 変えたときだけ書く（触っていなければ前のまま。無ければ既定に任せる）。「通知なし」も空の並びで残す
+        if notifiesChanged { extra["notifies"] = .array(notifies.sorted().map { .number(Double($0)) }) }
         let ls = links.filter { !$0.url.trimmingCharacters(in: .whitespaces).isEmpty }
         extra["urls"] = ls.isEmpty ? nil : .array(ls.map { .object(["id": .string($0.id), "title": .string($0.title), "url": .string($0.url.trimmingCharacters(in: .whitespaces))]) })
         extra["spec"] = specJSON(extra["spec"], dueAt: dueAt)
@@ -1169,7 +1278,15 @@ struct EditorView: View {
         return extra.isEmpty ? (old == nil ? nil : .object([:])) : .object(extra)
     }
 
+    /// 試験の種類で「試験の日」を入れる項目
+    private func examDay(_ details: [String: JSONValue]) -> EpochMs? {
+        let key = spec == .language ? "mockDate" : spec == .certification ? "examDate" : "examAt"
+        return details[key]?.intValue
+    }
+
     private func save() {
+        // 保存して閉じている間の2回目（改行と「追加」・連打）では、もう1件作らない
+        guard !closing else { return }
         error = nil
         // 授業・バイトで入れた移動時間は、ほかの授業・同じバイト先のシフトにも引き継ぐ
         if kind == .event { Prefs.rememberTravel(minutes: travel, isClass: spec == .class, employerId: employerId) }
@@ -1178,6 +1295,10 @@ struct EditorView: View {
         // 入力が足りないときは、その欄へ移って知らせる（閉じない・入力は消さない）
         guard !name.isEmpty else { page = .basic; error = "タイトルを入力してください"; titleFocused = true; return }
         if showsTime && !(kind == .event && allDay) && end <= start { page = .basic; error = "終了は開始より後にしてください"; return }
+        // 終わる日より後に始まる繰り返しは、1回も出ない（カレンダーから消えたように見える）
+        if kind == .event, let until = rule?.until, until < model.time.ms(start) {
+            page = .basic; error = "繰り返しの終わる日が、始まる日より前です"; return
+        }
         if !meetingUrl.isEmpty && !validURL(meetingUrl) { page = .option; error = "会議の URL は https:// から始めてください"; return }
         if let st = studioType, let miss = st.visibleFields.first(where: { $0.required && studioValues[$0.id] == nil }) {
             page = .special; error = "「\(miss.label)」を入力してください"; return
@@ -1208,15 +1329,49 @@ struct EditorView: View {
                 e.classInfo = .object(ci)
             }
             e.extra = mergeExtra(e.extra, dueAt: nil)
+            // 種類の項目にも教室が入っている授業は、そちらも同じにする（詳細とロック画面はこちらを先に見る）
+            if isClassKind, var d = e.extra?["spec"]?["details"]?.objectValue, d["room"] != nil {
+                d["room"] = .string(compactRoom(room))
+                e.extra = withSpecDetails(e.extra, d)
+            }
+            // 繰り返しの始まりを変えたら、個別に削除・移動・中止した回を新しい時刻の回へ結び直す
+            let rekey = before.flatMap { OccurrenceRekey(from: $0, to: e, time: model.time) }
+            if let rekey { e = rekey.applied(to: e) }
+            let restore = before.flatMap { OccurrenceRekey(from: e, to: $0, time: model.time) }
+            let value = e
+            // アシスタントが読み取った準備も一緒に作る（時刻を動かした分だけ準備もずらす）
+            let read = isNew && !allDay ? seed.candidate : nil
+            let prep = read?.entity == .event ? read?.prep ?? [] : []
+            let prepShift = read?.start.map { value.start - $0 } ?? 0
+            var prepIds: [String] = []
             // 保存は振って元に戻せる（追加は消す、変更は開く前の内容へ）
             let newId = e.id
             // 時刻・移動時間を変えた予定の日は、朝の準備を新しい出発に合わせて置き直す（まだ始めていない自動の朝だけ）
             let moved = !e.allDay && (before.map { $0.start != e.start || $0.extra?["travelMinutes"] != e.extra?["travelMinutes"] } ?? true)
-            ok = model.perform(isNew ? "「\(name)」を追加しました" : "変更を保存しました", undo: {
-                if let before { try model.repo.saveEvent(before, isNew: false) } else { try model.repo.deleteEvent(newId) }
+            // 手で動かしてあった朝の準備は、取り消したら元の時刻へ戻す
+            let mornings: [MTTask] = !moved ? [] : model.repo.tasks().filter { t in
+                guard t.isAutoMorning, t.status == .notStarted, !MorningAuto.canReposition(t), let s = t.plannedStart else { return false }
+                return model.time.isSameDay(s, value.start)
+            }
+            let added = prep.isEmpty ? "「\(name)」を追加しました" : "「\(name)」と準備\(prep.count)件を追加しました"
+            ok = model.perform(isNew ? added : "変更を保存しました", undo: {
+                try model.repo.store.transaction {
+                    for m in mornings where model.repo.task(m.id)?.status == .notStarted { try model.repo.saveTask(m, isNew: false) }
+                    guard let before else {
+                        for id in prepIds { try model.repo.deleteTask(id) }
+                        try model.repo.deleteEvent(newId)
+                        return
+                    }
+                    if let restore { try model.repo.moveOccurrenceBelongings(eventId: newId, by: restore) }
+                    try model.repo.saveEvent(before, isNew: false)
+                }
             }) {
-                try model.repo.saveEvent(e, isNew: isNew, belongings: bring)
-                if moved { try model.repo.releaseAutoMorning(day: e.start, time: model.time) }
+                try model.repo.store.transaction {
+                    try model.repo.saveEvent(value, isNew: isNew, belongings: bring)
+                    if let rekey { try model.repo.moveOccurrenceBelongings(eventId: newId, by: rekey) }
+                    prepIds = try model.repo.addPrep(prep, eventId: newId, shift: prepShift)
+                    if moved { try model.repo.releaseAutoMorning(day: value.start, time: model.time) }
+                }
             }
             // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる（閉じてから）
             if ok, place != nil, travel == nil { let id = e.id; DispatchQueue.main.async { model.fillTravel(eventId: id) } }
@@ -1232,7 +1387,7 @@ struct EditorView: View {
             t.category = category.isEmpty ? nil : category
             t.calendarId = taskCalendarId
             // 前もっての通知（「ちょうど」は開始の時刻にいつも知らせる）
-            t.notifyMinutesBefore = notifies.filter { $0 > 0 }.max() ?? (notifies.isEmpty ? nil : 0)
+            if notifiesChanged { t.notifyMinutesBefore = notifies.filter { $0 > 0 }.max() ?? (notifies.isEmpty ? nil : 0) }
             if isCheck {
                 t.checkAt = model.time.ms(start); t.plannedStart = nil; t.plannedEnd = nil
             } else if hasTime {
@@ -1249,15 +1404,34 @@ struct EditorView: View {
             let onDay: EpochMs? = !isCheck && !hasTime && hasDate ? model.time.startOfDay(model.time.ms(start)) : nil
             // 時刻を決めたタスクは開始〜終了がすべて（見積は持たない）
             t.estimateMinutes = hasEstimate && !isCheck && !hasTime ? estimate : nil
-            t.extra = mergeExtra(t.extra, dueAt: hasDeadline && spec != nil ? model.time.ms(deadline) : nil)
+            var dueAt: EpochMs? = hasDeadline && spec != nil ? model.time.ms(deadline) : nil
+            // 試験の日を変えたら締切もそろえる（詳細の画面で変えたときと同じ）
+            if spec?.isExamLike == true {
+                let day = examDay(details)
+                if day != examDay(t.extra?["spec"]?["details"]?.objectValue ?? [:]) { dueAt = day }
+            }
+            t.extra = mergeExtra(t.extra, dueAt: dueAt)
             if onDay != nil || t.extra?["onDay"] != nil {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
             }
             if !hasDeadline, t.assignment != nil, var a = t.assignment?.objectValue { a["deadline"] = .null; t.assignment = .object(a) }
             let newId = t.id
-            ok = model.perform(isNew ? "「\(name)」を追加しました" : "変更を保存しました", undo: {
+            // アシスタントが読み取った作業枠も一緒に作る（締切を早めたら、その後の枠は作らない。時刻を決めたら作らない）
+            var sessions: [CandidateChild] = []
+            if isNew, !isCheck, !hasTime, hasDeadline, let c = seed.candidate, c.entity == .task {
+                let limit = model.time.ms(deadline)
+                sessions = c.sessions.filter { $0.end <= limit }
+            }
+            let slots = sessions, value = t
+            let added = slots.isEmpty ? "「\(name)」を追加しました" : "「\(name)」と作業枠\(slots.count)件を追加しました"
+            ok = model.perform(isNew ? added : "変更を保存しました", undo: {
                 if let before { try model.repo.saveTask(before, isNew: false) } else { try model.repo.deleteTask(newId) }
-            }) { try model.repo.saveTask(t, isNew: isNew, belongings: bring) }
+            }) {
+                try model.repo.store.transaction {
+                    try model.repo.saveTask(value, isNew: isNew, belongings: bring)
+                    try model.repo.addSessions(slots, taskId: newId)
+                }
+            }
         }
         if ok {
             saved += 1

@@ -64,6 +64,7 @@ struct PagedWeekStrip: View {
             }
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $page)
+            .modifier(PageSettled(page: page) { pickPage() })
             .frame(height: 46)
             // めくる位置が決まるまでは出さない（はじめに別の週が一瞬見えるのを防ぐ）
             .opacity(page == nil ? 0 : 1)
@@ -78,15 +79,19 @@ struct PagedWeekStrip: View {
             let w = weekIndex(of: d, thisWeek: thisWeek)
             if w != page { withAnimation(reduceMotion ? nil : .smooth(duration: 0.32)) { page = w } }
         }
-        // めくり終えたら、その週の同じ曜日を選ぶ
-        .onChange(of: page) { _, w in
-            guard let w, w != weekIndex(of: day, thisWeek: thisWeek) else { return }
-            let target = model.time.addDays(model.time.addDays(thisWeek, w * 7), model.time.weekday(day))
-            withAnimation(reduceMotion ? nil : .snappy) { selected = model.time.date(target) }
-        }
         .sensoryFeedback(.selection, trigger: day)
         .accessibilityAction(named: "前の週") { selected = model.time.date(model.time.addDays(day, -7)) }
         .accessibilityAction(named: "次の週") { selected = model.time.date(model.time.addDays(day, 7)) }
+    }
+
+    /// めくり終えたら、その週の同じ曜日を選ぶ（指を付けたままの途中では変えない）
+    private func pickPage() {
+        guard let w = page else { return }
+        let day = model.time.startOfDay(model.time.ms(selected))
+        let thisWeek = anchor ?? weekStart(model.time.startOfDay(now))
+        guard w != weekIndex(of: day, thisWeek: thisWeek) else { return }
+        let target = model.time.addDays(model.time.addDays(thisWeek, w * 7), model.time.weekday(day))
+        withAnimation(reduceMotion ? nil : .snappy) { selected = model.time.date(target) }
     }
 
     private func weekStart(_ d: EpochMs) -> EpochMs { model.time.addDays(d, -model.time.weekday(d)) }
@@ -141,5 +146,24 @@ struct PagedWeekStrip: View {
 
     private func hasItems(_ d: EpochMs) -> Bool {
         !model.visibleEvents(from: d, to: model.time.addDays(d, 1)).isEmpty
+    }
+}
+
+/// 横のスクロールが止まったときだけ知らせる。iOS 17 は止まったことが分からないので、位置が変わってから少し待つ
+private struct PageSettled: ViewModifier {
+    var page: Int?
+    var action: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                // 止まったのと同時に変わる位置も読めるよう、次の描画で
+                if phase == .idle { DispatchQueue.main.async { action() } }
+            }
+        } else {
+            content.task(id: page) {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled { action() }
+            }
+        }
     }
 }

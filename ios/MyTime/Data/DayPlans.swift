@@ -108,7 +108,7 @@ extension AppModel {
             reload()
             return true
         } catch {
-            errorMessage = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            errorMessage = Self.reason(error)
             reload()
             return false
         }
