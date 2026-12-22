@@ -5,7 +5,7 @@ import Foundation
 /// - 保存は「受け取った JSON をそのまま」持つ。iOS 版がまだ知らない項目も消さずに残す（Web 版との往復で情報を失わない）。
 /// - `canonical` は Web 版 `canonicalJson()` と同じ文字列を作る（キーを UTF-16 順に並べ、undefined は出さない）。
 ///   移行ファイルのチェックサム（SHA-256）をこの文字列で計算するため、1文字でも違えば検証に失敗する。
-public enum JSONValue: Equatable, Sendable {
+public enum JSONValue: Hashable, Sendable {
     case null
     case bool(Bool)
     case number(Double)

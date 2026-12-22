@@ -98,4 +98,38 @@ final class NotificationPolicyTests: XCTestCase {
         XCTAssertFalse(policy.allows(n("event0:abc"), ordinaryEnabled: true, time: .current))
         XCTAssertTrue(policy.allows(n("cp0:cp1@100"), ordinaryEnabled: false, time: .current))
     }
+
+    func testExtraLeadsKeepKindAndLink() {
+        XCTAssertEqual(notice("event-10:class@123", 12).kind, .event)
+        XCTAssertEqual(notice("event-10:class@123", 12).link(), "mytime://event/class@123")
+        XCTAssertEqual(notice("check-60:abc", 12).kind, .check)
+        XCTAssertEqual(notice("check-60:abc", 12).link(), "mytime://task/abc")
+        XCTAssertEqual(notice("task-reminder:abc@120.upcoming-10", 12).link(), "mytime://task/abc")
+        XCTAssertEqual(notice("task-reminder:abc@120.upcoming-10", 12).kind, .taskStart)
+    }
+
+    func testBelongingsAndLockLinksOpenTheirOwnScreens() {
+        for id in ["bring:day:1", "bring-eve:day:1", "bring-leave:day:1"] {
+            XCTAssertEqual(notice(id, 12).link(), "mytime://belongings", id)
+        }
+        XCTAssertEqual(notice("lock:morning:123-0", 12).link(), "mytime://morning")
+        XCTAssertEqual(notice("lock:night:123-3", 12).link(), "mytime://night")
+        XCTAssertEqual(notice("lock:night-run:a-b-3", 12).link(), "mytime://night")
+        XCTAssertEqual(notice("lock:task:a-b@123-14", 12).link(), "mytime://task/a-b")
+        XCTAssertEqual(notice("lock:event:a-b@123-1", 12).link(), "mytime://event/a-b@123")
+    }
+
+    func testDistantLockNagsDoNotPushOutNearNotices() {
+        let start = time.at(day: now, hour: 6)
+        func n(_ id: String, _ at: EpochMs, alarm: Bool = false) -> NoticeCandidate {
+            NoticeCandidate(id: id, title: "t", body: "", at: at, alarm: alarm)
+        }
+        let far = n("lock:morning:2-0", start + 25 * HOUR, alarm: true)
+        let near = n("lock:morning:1-0", start + HOUR, alarm: true)
+        let wake = n("morning:wake-1", start + 25 * HOUR, alarm: true)
+        let event = n("event:a", start + 5 * HOUR)
+        let result = NoticeCandidate.select([far, near, wake, event], policy: .init(), enabled: true, now: start,
+                                            through: start + 7 * DAY, limit: 3, time: time)
+        XCTAssertEqual(result.chosen.map(\.id), [near.id, wake.id, event.id])
+    }
 }

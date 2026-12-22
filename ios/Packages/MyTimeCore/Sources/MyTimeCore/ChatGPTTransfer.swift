@@ -301,6 +301,10 @@ public enum ChatGPTTransfer {
                         throw RepositoryError("指定した種類が見つかりません")
                     }
                     var next = try updated(kind, id, current, patch, now, calendars)
+                    var weekdayFollowed = false
+                    if kind == .event, let current {
+                        (next, weekdayFollowed) = movingSeries(from: current, to: next, ruleGiven: patch["recurrence"] != nil)
+                    }
                     var before = current
                     var childUpdates: [JSONValue]?
                     var morningAction: TaskAction?
@@ -323,7 +327,9 @@ public enum ChatGPTTransfer {
                         }
                         next = try taskOperations(task, patch: patch, subtasks: childrenAfter, at: now)
                     }
-                    let fields = patch.keys.map { $0 == "taskAction" ? "status" : $0 }.sorted()
+                    var fields = patch.keys.map { $0 == "taskAction" ? "status" : $0 }
+                    if weekdayFollowed { fields.append("recurrence") }
+                    fields.sort()
                     return Change(kind: kind, action: action, id: id, before: before, after: next, changedFields: fields,
                                   affectsSeries: affectsSeries, relatedTasks: related, subtaskUpdates: childUpdates,
                                   morningTaskAction: morningAction, taskBeforeMorningAction: beforeMorningAction, morningRevision: morningRevision)
@@ -424,6 +430,23 @@ public enum ChatGPTTransfer {
             guard next["at"]?.intValue != nil else { throw RepositoryError("チェックポイントの時刻を指定してください") }
         }
         return next
+    }
+
+    /// 繰り返し全体の始まりを変えたとき、編集画面と同じ決まりで、曜日と個別に変えた回を新しい始まりに合わせる。
+    /// 曜日を合わせたら followed が true（確認画面に「繰り返し」の変更も出す）
+    private static func movingSeries(from current: JSONValue, to next: JSONValue, ruleGiven: Bool) -> (value: JSONValue, followed: Bool) {
+        let old = MTEvent(json: current)
+        var event = MTEvent(json: next)
+        guard old.start != event.start, let rule = event.recurrence else { return (next, false) }
+        var followed = false
+        if !ruleGiven {
+            let time = DomainTime.current
+            let moved = rule.followingStart(from: time.weekday(old.start), to: time.weekday(event.start))
+            followed = moved != rule
+            event.recurrence = moved
+        }
+        if let rekey = OccurrenceRekey(from: old, to: event) { event = rekey.applied(to: event) }
+        return (event.json, followed)
     }
 
     private static func validate(_ key: String, _ value: JSONValue, _ calendars: Set<String>, kind: Kind) throws {
@@ -740,8 +763,41 @@ public enum ChatGPTTransfer {
         var points = settings.raw[checkpointsKey]?.arrayValue ?? []
         let previous = points.first { $0["id"]?.stringValue == id }
         points.removeAll { $0["id"]?.stringValue == id }
-        if let value { points.append(previous?.merging(value) ?? value) }
+        if let value {
+            var next = previous?.merging(value) ?? value
+            // 個別に変えた回を呼び出し側が指定していなければ、新しい時刻の回へ結び直す
+            if let previous, value[checkpointOverrides] == nil || value[checkpointOverrides] == previous[checkpointOverrides] {
+                next = movingOverrides(from: previous, to: next)
+            }
+            points.append(next)
+        }
         settings.raw = settings.raw.merging(.object([checkpointsKey: .array(points)]))
+    }
+
+    /// 繰り返しのチェックポイントの時刻を変えたとき、個別に削除・変更した回を新しい時刻の回へ移す
+    private static func movingOverrides(from old: JSONValue, to new: JSONValue) -> JSONValue {
+        guard let overrides = old[checkpointOverrides]?.objectValue, !overrides.isEmpty,
+              let from = old["at"]?.intValue, let to = new["at"]?.intValue, from != to,
+              let rule = old["repeat"]?.stringValue, rule == new["repeat"]?.stringValue else { return new }
+        let time = DomainTime.current
+        let first = time.date(time.startOfDay(from)), last = time.date(time.startOfDay(to))
+        let days = time.calendar.dateComponents([.day], from: first, to: last).day ?? 0
+        // 毎週は曜日が動いた分だけ日付も動かす。毎日・平日は日付を保つ
+        let shift = rule == "weekly" ? days % 7 : 0
+        var kept: [String: JSONValue] = [:]
+        var moved: [String: JSONValue] = [:]
+        for (key, value) in overrides {
+            guard let original = EpochMs(key),
+                  checkpointStart(old, day: time.startOfDay(original), time: time) == original,
+                  let start = checkpointStart(new, day: time.addDays(time.startOfDay(original), shift), time: time) else {
+                kept[key] = value
+                continue
+            }
+            // 時刻を変えていない回（名前だけ変えた回など）は、新しい時刻に合わせる
+            let sameTime = value["at"]?.intValue == original
+            moved[String(start)] = sameTime ? value.merging(.object(["at": start.json])) : value
+        }
+        return new.merging(.object([checkpointOverrides: .object(kept.merging(moved) { _, x in x })]))
     }
 
     private static func write(_ change: Change, _ repo: Repository, at appliedAt: EpochMs) throws {
@@ -795,6 +851,10 @@ public enum ChatGPTTransfer {
                 previousExtra: change.before?["extra"], nextExtra: event.extra, source: "event:\(event.id)") {
                 try repo.saveEvent(event, isNew: change.before == nil, belongings: items)
             } else { try repo.saveEvent(event, isNew: change.before == nil) }
+            // 繰り返しの始まりを変えたら、回ごとの持ち物の確認も新しい回へ移す
+            if let before = change.before, let rekey = OccurrenceRekey(from: MTEvent(json: before), to: event) {
+                try repo.moveOccurrenceBelongings(eventId: event.id, by: rekey)
+            }
         case (.event, .none): try repo.deleteEvent(change.id)
         case (.task, .some(let value)):
             var record = (change.taskBeforeMorningAction ?? value).objectValue ?? [:]

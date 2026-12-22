@@ -304,6 +304,37 @@ extension Repository {
         var event = value; event.extra = belongingsExtra(value.extra, ids: book.links["event:\(value.id)"] ?? [], book: book)
         try store.transaction { try saveEvent(event, isNew: isNew); try putBelongings(book) }
     }
+    /// 繰り返しの予定の時刻・日付を変えたとき、回ごとの持ち物の確認と「今回だけ」の持ち物も新しい回へ移す
+    public func moveOccurrenceBelongings(eventId: String, by rekey: OccurrenceRekey) throws {
+        var book = try belongingsSnapshot()
+        let prefix = "event:\(eventId):", oncePrefix = "once:" + prefix
+        var checks: [(BelongingsCheckSession, EpochMs, EpochMs)] = []
+        for (id, check) in book.checks where id.hasPrefix(prefix) {
+            guard let from = EpochMs(id.dropFirst(prefix.count)), let to = rekey.key(from), to != from else { continue }
+            checks.append((check, from, to))
+        }
+        var once: [(String, String, [String])] = []
+        for (id, items) in book.links where id.hasPrefix(oncePrefix) {
+            guard let from = EpochMs(id.dropFirst(oncePrefix.count)), let to = rekey.key(from), to != from else { continue }
+            once.append((id, oncePrefix + String(to), items))
+        }
+        guard !checks.isEmpty || !once.isEmpty else { return }
+        // 移す先が別の回の元の場所でもよいよう、先に全部はずしてから入れる
+        for (_, from, _) in checks { book.checks[prefix + String(from)] = nil }
+        for (from, _, _) in once { book.links[from] = nil }
+        for (check, from, to) in checks {
+            var x = check
+            x.context.id = prefix + String(to)
+            x.context.occurrenceKey = String(to)
+            if x.context.at == from { x.context.at = to }
+            let oldSource = BelongingsBook.occurrenceSource(masterID: eventId, key: String(from))
+            let newSource = BelongingsBook.occurrenceSource(masterID: eventId, key: String(to))
+            x.context.sourceKeys = x.context.sourceKeys?.map { $0 == oldSource ? newSource : $0 }
+            book.checks[x.context.id] = x
+        }
+        for (_, to, items) in once { book.links[to] = items }
+        try store.transaction { try putBelongings(book) }
+    }
     /// Legacy clients supply names. Reuse only references already owned/inherited by this
     /// source, consuming each once; never match against the global catalog by name.
     public func legacyBelongingsSelection(_ names: [String], source: String, inheriting inheritedSource: String? = nil) throws -> [BelongingItem] {

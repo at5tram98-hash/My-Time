@@ -124,4 +124,22 @@ final class TaskExperienceTests: XCTestCase {
         let kinds = taskStartReminders([a], now: base, leadMinutes: 5).map(\.kind)
         XCTAssertEqual(kinds, [.upcoming, .atStart])
     }
+
+    func testChosenNoticesOverrideTheDefault() {
+        var task = MTTask.make(title: "課題", now: base, id: "task")
+        let start = base + 3 * DAY
+        task.plannedStart = start
+        // いくつ選んでも、選んだ分だけ届く（1日前も2時間前に縮めない）
+        task.extra = .object(["notifies": .array([.number(0), .number(10), .number(1440), .number(10)])])
+        let all = taskStartReminders([task], now: base, leadMinutes: 5)
+        XCTAssertEqual(all.map(\.at), [start - DAY, start - 10 * MINUTE, start, start + 5 * MINUTE])
+        XCTAssertEqual(all.map(\.kind), [.upcoming, .upcoming, .atStart, .missingStart])
+        XCTAssertEqual(Set(all.map(\.id)).count, 4)
+        // 「ちょうど」を外したら、開始の時刻には知らせない
+        task.extra = .object(["notifies": .array([.number(10)])])
+        XCTAssertEqual(taskStartReminders([task], now: base, leadMinutes: 5).map(\.kind), [.upcoming, .missingStart])
+        // 「通知なし」
+        task.extra = .object(["notifies": .array([])])
+        XCTAssertTrue(taskStartReminders([task], now: base, leadMinutes: 5).isEmpty)
+    }
 }

@@ -13,10 +13,16 @@ public protocol RecordStore: AnyObject {
     /// 未同期キュー（Web 版 outbox と同じ形。同期を実装したときにそのまま送れる）
     func appendOutbox(_ entry: JSONValue)
     func outbox() -> [JSONValue]
+    /// 未同期キューの件数だけ（中身は読まない）
+    func outboxCount() -> Int
     func settings() -> JSONValue?
     func putSettings(_ value: JSONValue)
     /// まとめて保存（失敗したら途中の変更を残さない）
     func transaction(_ body: () throws -> Void) throws
+}
+
+public extension RecordStore {
+    func outboxCount() -> Int { outbox().count }
 }
 
 /// メモリ上の保存先（テスト・プレビュー用）
@@ -42,8 +48,10 @@ public final class InMemoryStore: RecordStore {
     }
 }
 
-public struct RepositoryError: Error, CustomStringConvertible, Equatable {
+public struct RepositoryError: LocalizedError, CustomStringConvertible, Equatable {
     public let description: String
+    /// localizedDescription でも同じ日本語の理由を出す（無いと英語の決まり文句になる）
+    public var errorDescription: String? { description }
     public init(_ d: String) { description = d }
 }
 

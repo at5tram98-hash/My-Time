@@ -36,14 +36,7 @@ public extension Repository {
                     store.put(.event, id: ev.id, json: ev.json)
                     record(.event, ev.id, op: "put", action: "create", detail: ["via": "text".json])
                     made += 1
-                    for p in c.prep {
-                        guard p.end > p.start else { throw RepositoryError("準備の終了は開始より後にしてください") }
-                        var t = MTTask.make(title: p.title, now: now, id: newId())
-                        t.plannedStart = p.start; t.plannedEnd = p.end; t.sourceEventId = ev.id
-                        store.put(.task, id: t.id, json: t.json)
-                        record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json, "prepFor": ev.id.json])
-                        made += 1
-                    }
+                    made += try addPrep(c.prep, eventId: ev.id).count
                 case .task:
                     let kind: TaskKind = c.spec.map { SPEC_BY_ID[$0]!.taskKind } ?? .do
                     var t = MTTask.make(title: c.title, kind: kind, now: now, id: newId())
@@ -54,17 +47,43 @@ public extension Repository {
                     store.put(.task, id: t.id, json: t.json)
                     record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json])
                     made += 1
-                    for (i, s) in c.sessions.enumerated() {
-                        guard s.end > s.start else { throw RepositoryError("作業枠の終了は開始より後にしてください") }
-                        var sub = MTSubtask.make(taskId: t.id, title: s.title, order: Int64(i), now: now, id: newId())
-                        sub.plannedStart = s.start; sub.plannedEnd = s.end; sub.estimateMinutes = Int((s.end - s.start) / MINUTE)
-                        store.put(.subtask, id: sub.id, json: sub.json)
-                        record(.subtask, sub.id, op: "put", action: "create", detail: ["taskId": t.id.json, "via": "text".json])
-                    }
+                    try addSessions(c.sessions, taskId: t.id)
                 }
             }
         }
         return made
+    }
+
+    /// 読み取った準備を、その予定につながるタスクとして作る（shift：予定の時刻を動かした分だけ準備もずらす）。作った ID を返す
+    @discardableResult
+    func addPrep(_ prep: [CandidateChild], eventId: String, shift: EpochMs = 0) throws -> [String] {
+        let now = clock()
+        var ids: [String] = []
+        try store.transaction {
+            for p in prep {
+                guard p.end > p.start else { throw RepositoryError("準備の終了は開始より後にしてください") }
+                var t = MTTask.make(title: p.title, now: now, id: newId())
+                t.plannedStart = p.start + shift; t.plannedEnd = p.end + shift; t.sourceEventId = eventId
+                store.put(.task, id: t.id, json: t.json)
+                record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json, "prepFor": eventId.json])
+                ids.append(t.id)
+            }
+        }
+        return ids
+    }
+
+    /// 読み取った作業枠を、そのタスクのサブタスクとして作る
+    func addSessions(_ sessions: [CandidateChild], taskId: String) throws {
+        let now = clock()
+        try store.transaction {
+            for (i, s) in sessions.enumerated() {
+                guard s.end > s.start else { throw RepositoryError("作業枠の終了は開始より後にしてください") }
+                var sub = MTSubtask.make(taskId: taskId, title: s.title, order: Int64(i), now: now, id: newId())
+                sub.plannedStart = s.start; sub.plannedEnd = s.end; sub.estimateMinutes = Int((s.end - s.start) / MINUTE)
+                store.put(.subtask, id: sub.id, json: sub.json)
+                record(.subtask, sub.id, op: "put", action: "create", detail: ["taskId": taskId.json, "via": "text".json])
+            }
+        }
     }
 
     /// 承認した提案を保存する（タスク・サブタスクの日時の変更と、作業枠の追加）。予定の変更は「ずらす」のときだけ

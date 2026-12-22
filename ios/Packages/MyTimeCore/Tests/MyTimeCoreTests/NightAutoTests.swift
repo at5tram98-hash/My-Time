@@ -48,4 +48,24 @@ final class NightAutoTests: XCTestCase {
         XCTAssertEqual(repo.tasks().filter(\.isAutoNight).count, 1)
         XCTAssertFalse(try repo.pruneStaleNights(before: today, time: time))
     }
+
+    func testFindsTheNightThatWasStartedEvenAfterMidnight() {
+        let time = DomainTime.current
+        let day = time.startOfDay(1_790_000_000_000), next = time.addDays(day, 1)
+        func night(_ id: String, _ d: EpochMs, at: EpochMs) -> MTTask {
+            var t = MTTask.make(title: "夜の準備", now: day, id: id)
+            t.plannedStart = at; t.plannedEnd = at + HOUR
+            t.extra = .object(["autoNight": .object(["day": .number(Double(d))])])
+            return t
+        }
+        var tonight = night("a", day, at: day + 23 * HOUR)
+        let tomorrow = night("b", next, at: next + 23 * HOUR)
+        let startedAt = day + 23 * HOUR + 30 * MINUTE
+        XCTAssertEqual(NightAuto.task(in: [tomorrow, tonight], startedAt: startedAt, time: time)?.id, "a")
+        // 次の日の分を手で今日へ動かしていても、進めている方を選ぶ
+        tonight.status = .running
+        let pulled = night("c", next, at: day + 21 * HOUR)
+        XCTAssertEqual(NightAuto.task(in: [pulled, tonight], startedAt: startedAt, time: time)?.id, "a")
+        XCTAssertNil(NightAuto.task(in: [tomorrow], startedAt: startedAt, time: time))
+    }
 }

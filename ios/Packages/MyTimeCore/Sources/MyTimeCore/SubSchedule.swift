@@ -56,6 +56,52 @@ public enum SubSchedule {
         return .object(o)
     }
 
+    /// 回ごとの「済み」の置き場所（extra.subScheduleDone = { 元の開始: [項目の ID] }）
+    static let doneKey = "subScheduleDone"
+
+    /// その回の詳細スケジュール。繰り返しの予定では、項目は全部の回で共通、「済み」だけその回の印を使う
+    /// （以前の、全部の回に付いていた「済み」は使わない）
+    public static func items(of event: MTEvent, originalStart: EpochMs?) -> [SubItem] {
+        let shared = items(event.extra)
+        guard event.recurrence != nil, !shared.isEmpty else { return shared }
+        let marks = originalStart.flatMap { event.extra?[doneKey]?[String($0)]?.arrayValue } ?? []
+        let done = Set(marks.compactMap(\.stringValue))
+        return shared.map { it in
+            var x = it
+            x.done = done.contains(it.id)
+            return x
+        }
+    }
+
+    /// その回で変えた詳細スケジュールを書く（繰り返しの予定では「済み」をその回だけに残す）
+    public static func write(_ items: [SubItem], to event: MTEvent, originalStart: EpochMs?) -> JSONValue {
+        guard event.recurrence != nil, let originalStart else { return write(items, into: event.extra) }
+        var marks: [String: JSONValue] = event.extra?[doneKey]?.objectValue ?? [:]
+        marks[String(originalStart)] = .array(items.filter(\.done).map { .string($0.id) })
+        // 外した項目の印は残さない
+        let ids = Set(items.map(\.id))
+        marks = marks.compactMapValues { value in
+            let kept = (value.arrayValue ?? []).filter { $0.stringValue.map(ids.contains) ?? false }
+            return kept.isEmpty ? nil : .array(kept)
+        }
+        let shared = items.map { it in
+            var x = it
+            x.done = false
+            return x
+        }
+        var o = write(shared, into: event.extra).objectValue ?? [:]
+        o[doneKey] = marks.isEmpty ? nil : .object(marks)
+        return .object(o)
+    }
+
+    /// 展開した回の予定に、その回の「済み」を重ねる（回の extra をそのまま読む画面でも合うように）
+    static func resolved(_ event: MTEvent, originalStart: EpochMs) -> MTEvent {
+        guard event.recurrence != nil, event.extra?["subSchedule"] != nil else { return event }
+        var e = event
+        e.extra = write(items(of: event, originalStart: originalStart), into: event.extra)
+        return e
+    }
+
     /// 5分にそろえ、予定の長さの中に収める（短くても5分）
     public static func clamp(_ s: Int, _ e: Int, total: Int) -> (Int, Int) {
         guard total > 0 else { return (0, 0) }

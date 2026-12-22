@@ -8,6 +8,18 @@ public extension MTTask {
 public enum NightAuto {
     static func dayKey(_ t: MTTask) -> EpochMs? { t.extra?["autoNight"]?["day"]?.intValue }
     static func placedAt(_ t: MTTask) -> EpochMs? { t.extra?["autoNight"]?["placedAt"]?.intValue }
+    /// 夜の準備を始めた時刻から、その夜のタスクを探す（0時をまたいで終えても、始めた日の分を選ぶ）
+    public static func task(in tasks: [MTTask], startedAt: EpochMs, time: DomainTime = .current) -> MTTask? {
+        let day = time.startOfDay(startedAt)
+        let mine = tasks.filter { t in
+            guard t.isAutoNight else { return false }
+            if dayKey(t) == day { return true }
+            return t.plannedStart.map { time.startOfDay($0) == day } ?? false
+        }
+        // 進めている途中の分を先に。無ければ、その日の分（手で別の日へ動かした分より優先）
+        return mine.first { $0.status == .running || $0.status == .paused }
+            ?? mine.first { dayKey($0) == day } ?? mine.first
+    }
     /// 自動で置いたまま（始めていない・時刻を手で動かしていない）なら置き直してよい
     public static func canReposition(_ t: MTTask) -> Bool {
         t.isAutoNight && t.status == .notStarted && t.actualStart == nil && t.plannedStart == placedAt(t)

@@ -19,13 +19,13 @@ public struct ParseContext {
     }
 }
 
-public struct CandidateChild: Sendable, Equatable {
+public struct CandidateChild: Sendable, Hashable {
     public var title: String
     public var start: EpochMs
     public var end: EpochMs
 }
 
-public struct Candidate: Sendable, Equatable, Identifiable {
+public struct Candidate: Sendable, Hashable, Identifiable {
     public enum Entity: String, Sendable { case event, task }
     public var id: String
     public var entity: Entity

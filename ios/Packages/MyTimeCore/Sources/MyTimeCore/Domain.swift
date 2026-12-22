@@ -130,10 +130,21 @@ public func delayInfo(_ t: MTTask, now: EpochMs) -> DelayInfo {
 
 public enum TaskAction: String, Sendable { case start, pause, resume, finish, undoFinish, undoStart, undoResume }
 
-public struct TaskTransitionError: Error, CustomStringConvertible, Equatable {
+public struct TaskTransitionError: LocalizedError, CustomStringConvertible, Equatable {
     public let action: String
     public let status: TaskStatus
-    public var description: String { "操作「\(action)」は状態「\(status.rawValue)」では実行できません" }
+    /// 画面にそのまま出す文（ロック画面などで先に操作が進んでいたとき）
+    public var description: String {
+        let state: String
+        switch status {
+        case .notStarted: state = "まだ始めていない"
+        case .running: state = "実行中の"
+        case .paused: state = "一時停止中の"
+        case .done: state = "完了した"
+        }
+        return "\(state)タスクでは、この操作はできません"
+    }
+    public var errorDescription: String? { description }
 }
 
 public struct TaskTransition: Sendable {
@@ -396,7 +407,7 @@ public func expandEvent(_ ev: MTEvent, from: EpochMs, to: EpochMs, time: DomainT
         if let x, x.kind == .cancelled || x.kind == .archived { return nil }
         guard let interval = occurrenceTimes(ev, originalStart: s, exception: x, time: time),
               interval.start < to, interval.end > from else { return nil }
-        let effective = ev.applyingOccurrence(x)
+        let effective = SubSchedule.resolved(ev.applyingOccurrence(x), originalStart: s)
         return EventOccurrence(id: "\(ev.id)@\(s)", masterId: ev.id, originalStart: s, event: effective,
                                start: interval.start, end: interval.end, title: effective.title)
     }
@@ -427,6 +438,16 @@ public extension MTEvent {
         event.extra = extra.isEmpty ? nil : .object(extra)
         event.classInfo = classInfo.isEmpty ? nil : .object(classInfo)
         return event
+    }
+}
+
+public extension MTEvent {
+    /// 複製した予定に写す extra。中止の印・取り込み元・片づけの記録・回ごとの記録は写さず、詳細スケジュールは未完了に戻す
+    func extraForCopy(total: Int, newId: () -> String) -> JSONValue? {
+        guard var o = extra?.objectValue else { return nil }
+        for key in ["struck", "struckFrom", "timeTree", "bringChecked", "archivedAt", "cleanupRestoredAt", SubSchedule.doneKey] { o[key] = nil }
+        let items = SubSchedule.copy(SubSchedule.items(extra), total: total, newId: newId)
+        return SubSchedule.write(items, into: .object(o))
     }
 }
 

@@ -57,4 +57,29 @@ final class RepoPlanTests: XCTestCase {
         XCTAssertTrue(s.contains("EXDATE:20261122T040000Z"))
         XCTAssertTrue(s.split(separator: "\r\n").allSatisfy { $0.utf8.count <= 75 })
     }
+
+    /// 編集画面を通して追加するとき：準備は予定の時刻と一緒にずれ、作業枠はサブタスクになる
+    func testPrepAndSessionsCanBeAddedAfterEditing() throws {
+        let now: EpochMs = 1_790_000_000_000
+        let repo = Repository(store: InMemoryStore(), clock: { now })
+        let prep = CandidateChild(title: "身支度", start: now + HOUR, end: now + 2 * HOUR)
+        let ids = try repo.addPrep([prep], eventId: "e", shift: HOUR)
+        let task = try XCTUnwrap(repo.tasks().first)
+        XCTAssertEqual(ids, [task.id])
+        XCTAssertEqual(task.plannedStart, now + 2 * HOUR)
+        XCTAssertEqual(task.sourceEventId, "e")
+        try repo.addSessions([CandidateChild(title: "前半", start: now, end: now + HOUR)], taskId: task.id)
+        let sub = try XCTUnwrap(repo.subtasks().first)
+        XCTAssertEqual(sub.taskId, task.id)
+        XCTAssertEqual(sub.estimateMinutes, 60)
+        XCTAssertThrowsError(try repo.addPrep([CandidateChild(title: "x", start: now, end: now)], eventId: "e"))
+    }
+
+    func testOutboxCountMatchesTheQueue() throws {
+        let store = InMemoryStore()
+        let repo = Repository(store: store, clock: { 0 })
+        try repo.saveTask(MTTask.make(title: "本を返す", now: 0), isNew: true)
+        XCTAssertEqual(store.outboxCount(), store.outbox().count)
+        XCTAssertGreaterThan(store.outboxCount(), 0)
+    }
 }

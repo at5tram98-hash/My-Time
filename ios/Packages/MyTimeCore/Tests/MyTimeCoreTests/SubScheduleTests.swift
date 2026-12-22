@@ -59,4 +59,45 @@ final class SubScheduleTests: XCTestCase {
         XCTAssertEqual(second["b"]?.of, 2)
         XCTAssertNil(first["invalid"])
     }
+
+    func testDoneBelongsToOneOccurrenceOfARecurringEvent() {
+        let time = DomainTime.current
+        let d0 = time.startOfDay(1_790_000_000_000)
+        var e = MTEvent.make(title: "授業", calendarId: MTCalendar.selfId, start: d0 + 9 * HOUR, end: d0 + 10 * HOUR, now: d0)
+        e.recurrence = .init(freq: .daily)
+        // 以前の、全部の回に付いていた「済み」は使わない
+        e.extra = SubSchedule.write([item("a", .task, 0, 10, done: true), item("b", .task, 10, 20)], into: nil)
+        let first = d0 + 9 * HOUR, second = time.addDays(d0, 1) + 9 * HOUR
+        XCTAssertEqual(SubSchedule.items(of: e, originalStart: first).map(\.done), [false, false])
+        var xs = SubSchedule.items(of: e, originalStart: first)
+        xs[1].done = true
+        e.extra = SubSchedule.write(xs, to: e, originalStart: first)
+        XCTAssertEqual(SubSchedule.items(of: e, originalStart: first).map(\.done), [false, true])
+        XCTAssertEqual(SubSchedule.items(of: e, originalStart: second).map(\.done), [false, false])
+        // 展開した回の extra をそのまま読んでも同じ
+        let days = expandEvent(e, from: d0, to: time.addDays(d0, 2), time: time)
+        XCTAssertEqual(days.map { SubSchedule.items($0.event.extra).map(\.done) }, [[false, true], [false, false]])
+        // 外した項目の印は残らない
+        e.extra = SubSchedule.write([item("a", .task, 0, 10)], to: e, originalStart: second)
+        XCTAssertNil(e.extra?["subScheduleDone"])
+    }
+
+    func testDoneStaysOnTheItemForASingleEvent() {
+        var e = MTEvent.make(title: "会議", calendarId: MTCalendar.selfId, start: 0, end: HOUR, now: 0)
+        e.extra = SubSchedule.write([item("a", .task, 0, 10, done: true)], to: e, originalStart: nil)
+        XCTAssertEqual(SubSchedule.items(e.extra).map(\.done), [true])
+        XCTAssertNil(e.extra?["subScheduleDone"])
+    }
+
+    func testDuplicateDropsStateThatBelongsToTheOriginal() {
+        var e = MTEvent.make(title: "会議", calendarId: MTCalendar.selfId, start: 0, end: HOUR, now: 0)
+        let base: JSONValue = .object(["struck": .bool(true), "struckFrom": .number(1), "timeTree": .object([:]), "bringChecked": .object([:]),
+                                       "archivedAt": .number(1), "cleanupRestoredAt": .number(1),
+                                       "subScheduleDone": .object([:]), "color": .string("#FF3B30")])
+        e.extra = SubSchedule.write([item("a", .task, 0, 10, done: true)], into: base)
+        let copy = e.extraForCopy(total: 60) { "new" }
+        XCTAssertEqual((copy?.objectValue ?? [:]).keys.sorted(), ["color", "subSchedule"])
+        XCTAssertEqual(SubSchedule.items(copy).map(\.id), ["new"])
+        XCTAssertEqual(SubSchedule.items(copy).map(\.done), [false])
+    }
 }

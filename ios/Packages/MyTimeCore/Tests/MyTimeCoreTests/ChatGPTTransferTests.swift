@@ -196,6 +196,95 @@ final class ChatGPTTransferTests: XCTestCase {
         }?["alarm"]?.boolValue, true)
     }
 
+    /// 繰り返し全体の時刻を変えても、削除した回は戻らず、取り消すと元どおりになる
+    func testMovingASeriesKeepsIndividualOccurrences() throws {
+        let repo = Repository(store: InMemoryStore(), clock: { self.now })
+        try repo.ensureDefaults()
+        let time = DomainTime.current
+        let first = time.at(day: now, hour: 9)
+        let second = time.addDays(first, 1), third = time.addDays(first, 2)
+        var event = MTEvent.make(title: "ゼミ", calendarId: MTCalendar.selfId, start: first, end: first + HOUR, now: now, id: eventID)
+        event.recurrence = RecurrenceRule(freq: .daily)
+        event.exceptions = [RecurrenceException(originalStart: second, kind: .cancelled)]
+        try repo.saveEvent(event, isNew: true, belongings: [BelongingItem(id: "note", name: "ノート")])
+        var book = try repo.belongingsSnapshot()
+        book.setChecked(["note"], on: true, context: .event(masterID: eventID, key: String(third), at: third, title: "ゼミ"), at: now)
+        let checked = try JSONValue.from(book)
+        repo.updateSettings { $0.raw = $0.raw.merging(.object([BelongingsBook.settingsKey: checked])) }
+
+        let snapshot = ChatGPTTransfer.snapshot(repo, kinds: [.event], from: first, to: time.addDays(first, 7))
+        let start = time.at(day: now, hour: 13)
+        let input = file([change("edit", "event", eventID, ["start": start.json, "end": (start + HOUR).json], revision: token(snapshot, "event"))
+            .merging(.object(["wholeSeries": .bool(true)]))])
+        let before = try XCTUnwrap(repo.store.get(.event, id: eventID))
+        let result = try ChatGPTTransfer.applyWithUndo(ChatGPTTransfer.preview(input, in: repo), to: repo)
+
+        let moved = try XCTUnwrap(repo.event(eventID))
+        let secondStart = time.at(day: second, hour: 13), thirdStart = time.at(day: third, hour: 13)
+        XCTAssertEqual(moved.exceptions.map(\.originalStart), [secondStart])
+        let shown = expandEvent(moved, from: time.startOfDay(first), to: time.addDays(time.startOfDay(first), 3))
+        XCTAssertEqual(shown.map(\.start), [start, thirdStart])
+        let checks = try repo.belongingsSnapshot().checks
+        XCTAssertNotNil(checks["event:\(eventID):\(thirdStart)"])
+        XCTAssertNil(checks["event:\(eventID):\(third)"])
+
+        try ChatGPTTransfer.undo(result.undo, in: repo)
+        XCTAssertEqual(repo.store.get(.event, id: eventID), before)
+        XCTAssertNotNil(try repo.belongingsSnapshot().checks["event:\(eventID):\(third)"])
+    }
+
+    /// 曜日が1つだけの毎週の予定は、始まりの曜日を変えると曜日も動く。繰り返しを指定したときはその指定に従う
+    func testMovingAWeeklySeriesToAnotherWeekday() throws {
+        let time = DomainTime.current
+        let first = time.at(day: now, hour: 9)
+        let start = time.addDays(first, 1)
+        func edited(_ fields: [String: JSONValue]) throws -> (ChatGPTTransfer.Change, MTEvent) {
+            let repo = Repository(store: InMemoryStore(), clock: { self.now })
+            try repo.ensureDefaults()
+            var event = MTEvent.make(title: "ゼミ", calendarId: MTCalendar.selfId, start: first, end: first + HOUR, now: now, id: eventID)
+            event.recurrence = RecurrenceRule(freq: .weekly, byWeekday: [time.weekday(first)])
+            event.exceptions = [RecurrenceException(originalStart: time.addDays(first, 7), kind: .cancelled)]
+            try repo.saveEvent(event, isNew: true)
+            let snapshot = ChatGPTTransfer.snapshot(repo, kinds: [.event], from: first, to: time.addDays(first, 7))
+            let entry = change("edit", "event", eventID, fields, revision: token(snapshot, "event"))
+                .merging(.object(["wholeSeries": .bool(true)]))
+            let preview = try ChatGPTTransfer.preview(file([entry]), in: repo)
+            try ChatGPTTransfer.apply(preview, to: repo)
+            return (try XCTUnwrap(preview.changes.first), try XCTUnwrap(repo.event(eventID)))
+        }
+        let times = ["start": start.json, "end": (start + HOUR).json]
+        let (followed, moved) = try edited(times)
+        XCTAssertEqual(followed.changedFields, ["end", "recurrence", "start"])
+        XCTAssertEqual(moved.recurrence?.byWeekday, [time.weekday(start)])
+        XCTAssertEqual(moved.exceptions.map(\.originalStart), [time.addDays(start, 7)])
+
+        let given: JSONValue = .object(["freq": "weekly".json, "byWeekday": .array([.number(Double(time.weekday(first)))])])
+        let (explicit, kept) = try edited(times.merging(["recurrence": given]) { _, x in x })
+        XCTAssertEqual(explicit.changedFields, ["end", "recurrence", "start"])
+        XCTAssertEqual(kept.recurrence?.byWeekday, [time.weekday(first)])
+    }
+
+    /// 繰り返しのチェックポイントの時刻を変えても、削除した回は戻らず、名前だけ変えた回は新しい時刻に出る
+    func testMovingACheckpointSeriesKeepsIndividualOccurrences() {
+        let time = DomainTime.current
+        let first = time.at(day: now, hour: 9)
+        let second = time.addDays(first, 1), third = time.addDays(first, 2)
+        var settings = AppSettings(json: nil)
+        let point: JSONValue = .object([
+            "id": pointID.json, "title": "出発".json, "at": first.json, "repeat": "daily".json,
+            "occurrenceOverrides": .object([String(second): .null, String(third): .object(["title": "早めに出発".json, "at": third.json])]),
+        ])
+        ChatGPTTransfer.updateCheckpoint(point, id: pointID, settings: &settings)
+        let start = time.at(day: now, hour: 13)
+        ChatGPTTransfer.updateCheckpoint(.object(["id": pointID.json, "at": start.json, "repeat": "daily".json]), id: pointID, settings: &settings)
+        let records = settings.raw[ChatGPTTransfer.checkpointsKey]?.arrayValue ?? []
+        XCTAssertEqual(ChatGPTTransfer.checkpoints(records, on: first).map { $0["at"]?.intValue }, [start])
+        XCTAssertTrue(ChatGPTTransfer.checkpoints(records, on: second).isEmpty)
+        let renamed = ChatGPTTransfer.checkpoints(records, on: third)
+        XCTAssertEqual(renamed.map { $0["title"]?.stringValue }, ["早めに出発"])
+        XCTAssertEqual(renamed.map { $0["at"]?.intValue }, [time.at(day: third, hour: 13)])
+    }
+
     func testAddWithoutIDGetsNewUUIDAndErrorsNameTheProblem() throws {
         let repo = Repository(store: InMemoryStore(), clock: { self.now })
         try repo.ensureDefaults()
