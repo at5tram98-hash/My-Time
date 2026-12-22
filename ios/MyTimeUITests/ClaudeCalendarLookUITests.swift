@@ -108,6 +108,13 @@ final class ClaudeCalendarLookUITests: XCTestCase {
             let seven = app.buttons["7日表示にする"]
             if seven.exists { seven.tap(); sleep(2) }
             shot("week7-1")
+            print("WEEKBTN:", app.buttons.allElementsBoundByIndex.prefix(10).map(\.label))
+            let toMonth = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "の表示へ")).firstMatch
+            if toMonth.exists { toMonth.tap(); sleep(2); shot("month-x")
+                print("MONTHBTN:", app.buttons.allElementsBoundByIndex.prefix(10).map(\.label))
+                let toYear = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "の表示へ")).firstMatch
+                if toYear.exists { toYear.tap(); sleep(2); shot("year-1") }
+            }
         }
     }
 
