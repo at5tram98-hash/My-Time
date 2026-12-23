@@ -1,7 +1,7 @@
 import SwiftUI
 import MyTimeCore
 
-/// タスクタブの「生活」：朝・清掃・持ち物センター。設定アプリと同じ、アイコン＋名前＋ひとことの行。
+/// タスクタブの My Work：今日の流れ（済んだもの・次）と、朝・夜・清掃・持ち物・集中・勤務のタイル。
 /// どれを出すかは「タスクの設定」で選べる
 struct LifeTaskRows: View {
     @Environment(AppModel.self) private var model
@@ -10,15 +10,19 @@ struct LifeTaskRows: View {
     @AppStorage("life.showCleaning") private var showCleaning = true
     @AppStorage("life.showBelongings") private var showBelongings = true
     @AppStorage("life.showNight") private var showNight = true
+    @AppStorage("life.showFocus") private var showFocus = true
+    @AppStorage("life.showJob") private var showJob = true
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
-    /// マイワーク：朝・夜・清掃・持ち物を2列のタイルで。押すと開く、長押しで始める・設定などのメニュー
+    /// My Work：朝・夜・清掃・持ち物を2列のタイルで。押すと開く、長押しで始める・設定などのメニュー
     var body: some View {
         let m = model.morning
         let b = model.cleaning
         let n = model.night
         let bring = BelongingsList.leftCount(model: model)
+        VStack(spacing: 10) {
+        MyWorkFlow(showMorning: showMorning, showBelongings: showBelongings, showCleaning: showCleaning, showNight: showNight)
         LazyVGrid(columns: columns, spacing: 10) {
             if showMorning {
                 tile(title: "朝", symbol: "sunrise.fill", tint: .orange, line: morningLine(m), running: m.active != nil,
@@ -69,6 +73,23 @@ struct LifeTaskRows: View {
                     Button("今日の持ち物を確認", systemImage: "checkmark.circle") { router.tasksPath = [.belongings] }
                 }
             }
+            if showFocus {
+                tile(title: "集中", symbol: "scope", tint: .red, line: focusLine(), running: FocusMode.shared.session != nil, progress: nil) {
+                    if FocusMode.shared.session != nil { FocusMode.shared.minimized = false } else { router.tasksPath = [.deviceControl] }
+                } menu: {
+                    Button("Device Control", systemImage: "lock.iphone") { router.tasksPath = [.deviceControl] }
+                    Button("集中の記録", systemImage: "chart.bar") { router.tasksPath = [.focusRecords] }
+                }
+            }
+            if showJob && !model.employers.isEmpty {
+                tile(title: "勤務", symbol: "briefcase.fill", tint: .green, line: jobLine(), running: false, progress: nil) {
+                    router.openMore(.employers)
+                } menu: {
+                    if let o = nextShift { Button("次の勤務を開く", systemImage: "calendar") { router.open(.event(o.id)) } }
+                    Button("給与", systemImage: "yensign") { router.openMore(.payroll) }
+                }
+            }
+        }
         }
         .padding(.vertical, 2)
     }
@@ -139,12 +160,35 @@ struct LifeTaskRows: View {
     private func nightLine(_ n: NightRoutine) -> String {
         if let r = n.active, let c = r.current { return "進行中 \(r.index + 1)/\(r.steps.count)・\(c.name)" }
         if n.finishedTonight(now: model.now, time: model.time) { return "今夜は済みました・\(n.enabledSteps.count)工程" }
+        // 始める時刻を過ぎて、まだ始めていない今夜の分（「明日の夜」とは出さない）
+        if let m = n.startMinute {
+            let at = model.time.startOfDay(model.now) + EpochMs(m) * MINUTE
+            if at <= model.now && model.now < at + 6 * HOUR { return "今夜 \(model.hm(at))から・まだ・約\(n.estimateMinutes())分" }
+        }
         if let at = n.nextStart(after: model.now, time: model.time) {
             let t = model.time
             let d = t.isSameDay(at, model.now) ? "今夜" : t.isSameDay(at, t.addDays(model.now, 1)) ? "明日の夜" : t.dayLabel(at)
             return "\(d) \(model.hm(at))から・\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分"
         }
         return "\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分"
+    }
+
+    private func focusLine() -> String {
+        let focus = FocusMode.shared
+        if let s = focus.session { return "集中中・\(s.title)" }
+        if let t = focus.targets(model: model, from: model.now, to: model.now + 2 * DAY).first {
+            return "次は \(model.time.isSameDay(t.since, model.now) ? "今日" : model.time.dayLabel(t.since)) \(model.hm(t.since))・\(t.title)"
+        }
+        let week = focus.records.filter { $0.endedAt > Double(model.now - 7 * DAY) }.reduce(0) { $0 + $1.minutes }
+        return week > 0 ? "7日で\(durationLabel(week))" : (focus.canShield ? "予定の時刻にアプリを制限" : "予定の時刻に集中モード")
+    }
+
+    private var nextShift: EventOccurrence? {
+        model.myEvents(from: model.now, to: model.now + 14 * DAY).filter { $0.event.specType == .shift && $0.start > model.now }.min { $0.start < $1.start }
+    }
+    private func jobLine() -> String {
+        guard let o = nextShift else { return "2週間は勤務なし" }
+        return "次は \(model.time.isSameDay(o.start, model.now) ? "今日" : model.time.dayLabel(o.start)) \(model.hm(o.start))〜\(model.hm(o.end))・\(o.title)"
     }
 
     private func cleaningLine(_ b: CleaningBook) -> String {
@@ -156,4 +200,113 @@ struct LifeTaskRows: View {
         return n > 0 ? "そろそろ清掃する箇所 \(n)" : "すべて目標どおり"
     }
 
+}
+
+/// 今日の流れ：朝 → 持ち物 → 清掃 → 夜を1本の線で。済んだもの・いま・次がひと目で分かり、次の1つをここから始められる
+struct MyWorkFlow: View {
+    var showMorning: Bool, showBelongings: Bool, showCleaning: Bool, showNight: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+
+    private struct Step: Identifiable {
+        var id: String, title: String, symbol: String, tint: Color
+        var at: EpochMs?
+        var done: Bool, running: Bool
+        /// 今日はもう時間が過ぎた（次には勧めない）
+        var passed = false
+        var start: String
+        var action: () -> Void
+    }
+
+    var body: some View {
+        let steps = steps()
+        if steps.count > 1 {
+            // 進行中 → 時刻の来たもの（いちばん遅い時刻）→ まだのもの、の順に勧める
+            let next = steps.first { $0.running } ?? steps.last { !$0.done && !$0.passed && ($0.at ?? .max) <= model.now }
+                ?? steps.first { !$0.done && !$0.passed }
+            VStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(steps.enumerated()), id: \.element.id) { i, s in
+                        VStack(spacing: 5) {
+                            ZStack {
+                                // 前後をつなぐ線（済んだ所までは色）
+                                HStack(spacing: 0) {
+                                    Rectangle().fill(i == 0 ? Color.clear : line(steps[i - 1].done)).frame(height: 3)
+                                    Rectangle().fill(i == steps.count - 1 ? Color.clear : line(s.done)).frame(height: 3)
+                                }
+                                Circle().fill(Color(.secondarySystemGroupedBackground)).frame(width: 40, height: 40)
+                                Circle().fill(s.done ? AnyShapeStyle(Color.green.gradient) : s.id == next?.id ? AnyShapeStyle(s.tint.gradient) : AnyShapeStyle(Color(.tertiarySystemFill)))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: s.done ? "checkmark" : s.symbol).font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(s.done || s.id == next?.id ? Color.white : .secondary)
+                                    .contentTransition(.symbolEffect(.replace))
+                            }
+                            Text(s.title).font(.caption.weight(s.id == next?.id ? .bold : .medium)).foregroundStyle(s.id == next?.id ? .primary : .secondary)
+                            Text(s.done ? "済み" : s.running ? "進行中" : s.passed ? "まだ" : s.at.map { model.hm($0) } ?? "いつでも").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: s.action)
+                        .accessibilityIdentifier("flow.\(s.id)")
+                    }
+                }
+                if let next {
+                    Button(action: next.action) {
+                        HStack(spacing: 6) {
+                            Image(systemName: next.running ? "arrow.right" : "play.fill").font(.caption.weight(.bold))
+                            Text(next.running ? "\(next.title)の続き" : next.start)
+                        }
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(next.tint)
+                            .frame(maxWidth: .infinity).frame(height: 44)
+                            .background(next.tint.opacity(0.13), in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityIdentifier("flow.next")
+                } else {
+                    Label("今日の分はすべて済みました", systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.green).frame(height: 44)
+                }
+            }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .animation(Motion.value, value: steps.map(\.done))
+        }
+    }
+
+    private func line(_ done: Bool) -> Color { done ? .green : Color(.tertiarySystemFill) }
+
+    private func steps() -> [Step] {
+        let now = model.now, today = model.time.startOfDay(now)
+        var out: [Step] = []
+        let plan = model.scheduledMorningPlan(on: today)
+        if showMorning {
+            let running = model.morning.active != nil
+            out.append(Step(id: "morning", title: "朝", symbol: "sunrise.fill", tint: .orange, at: plan?.start,
+                            done: !running && model.morning.history.contains { $0.cancelledAt == nil && $0.finishedAt != nil && model.time.isSameDay($0.startedAt, now) },
+                            running: running, passed: !running && now > max(plan?.leaveAt ?? 0, today + 12 * HOUR), start: "朝の準備を始める") {
+                if running || model.startMorning() { router.tasksPath = [.morningRun] } else { router.tasksPath = [.morning] }
+            })
+        }
+        if showBelongings {
+            let b = BelongingsList.leftCount(model: model)
+            if b.groups > 0 {
+                out.append(Step(id: "bring", title: "持ち物", symbol: "bag.fill", tint: .brown, at: plan?.leaveAt, done: b.left == 0, running: false, passed: plan.map { now > $0.leaveAt + HOUR } ?? false, start: "持ち物を確認する") { router.tasksPath = [.belongings] })
+            }
+        }
+        if showCleaning {
+            let running = model.cleaning.active != nil
+            out.append(Step(id: "clean", title: "清掃", symbol: "bubbles.and.sparkles.fill", tint: .teal, at: nil,
+                            done: !running && model.cleaning.neglected(now: now, time: model.time).isEmpty, running: running, start: "清掃する場所を選ぶ") {
+                router.tasksPath = [running ? .cleaningRun : .cleaning]
+            })
+        }
+        if showNight {
+            let n = model.night, running = n.active != nil
+            out.append(Step(id: "night", title: "夜", symbol: "moon.stars.fill", tint: .indigo, at: n.startMinute.map { today + EpochMs($0) * MINUTE },
+                            done: !running && n.finishedTonight(now: now, time: model.time), running: running, start: "夜の準備を始める") {
+                if !running { model.startNight() }
+                router.tasksPath = [model.night.active != nil ? .nightRun : .night]
+            })
+        }
+        return out
+    }
 }

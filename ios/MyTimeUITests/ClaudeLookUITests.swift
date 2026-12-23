@@ -62,7 +62,7 @@ final class ClaudeLookUITests: XCTestCase {
     /// タスクの画面：札の上・絞り込みの上から始めても、一覧が上下に動く
     func testTasksScrollFromAnywhere() {
         launch("light", ["-tab", "tasks"])
-        let head = app.staticTexts["マイワーク"].firstMatch
+        let head = app.staticTexts["My Work"].firstMatch
         XCTAssertTrue(head.waitForExistence(timeout: 5))
         for (i, y) in [0.25, 0.42, 0.55, 0.62].enumerated() {
             let before = head.exists ? head.frame.minY : -1
@@ -80,7 +80,7 @@ final class ClaudeLookUITests: XCTestCase {
         for wait in [0, 6] {
             launch("light", ["-tab", "tasks"])
             sleep(UInt32(wait))
-            let head = app.staticTexts["マイワーク"].firstMatch
+            let head = app.staticTexts["My Work"].firstMatch
             let y0 = head.frame.minY
             drag(0.5, 0.6, 0.5, 0.35); sleep(1); shot("first-\(wait)-a")
             let y1 = head.exists ? head.frame.minY : -999

@@ -433,12 +433,12 @@ final class Claude25UITests: XCTestCase {
         shot("one-travel")
     }
 
-    /// タスク：マイワーク（朝・夜・清掃・持ち物のタイル）。長押しで始める・設定のメニュー
+    /// タスク：My Work（朝・夜・清掃・持ち物のタイル）。長押しで始める・設定のメニュー
     func testMyWorkTiles() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "tasks"]
         app.launch(); sleep(4)
         shot("mywork-0")
-        XCTAssertTrue(app.staticTexts["マイワーク"].exists)
+        XCTAssertTrue(app.staticTexts["My Work"].exists)
         let morning = app.buttons["tasks.life.sunrise.fill"]
         XCTAssertTrue(morning.waitForExistence(timeout: 3))
         morning.press(forDuration: 1.0); sleep(2)

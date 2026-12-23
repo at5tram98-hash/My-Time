@@ -11,6 +11,9 @@ struct TaskSettingsSheet: View {
     @AppStorage("life.showMorning") private var showMorning = true
     @AppStorage("life.showCleaning") private var showCleaning = true
     @AppStorage("life.showBelongings") private var showBelongings = true
+    @AppStorage("life.showNight") private var showNight = true
+    @AppStorage("life.showFocus") private var showFocus = true
+    @AppStorage("life.showJob") private var showJob = true
 
     var body: some View {
         NavigationStack {
@@ -26,12 +29,15 @@ struct TaskSettingsSheet: View {
                 }
                 Section {
                     Toggle(isOn: $showNext) { Label("次にやること", systemImage: "play.circle") }
-                    Toggle(isOn: $showLife.animation(.snappy)) { Label("マイワーク（朝・夜・清掃・持ち物）", systemImage: "square.grid.2x2") }
+                    Toggle(isOn: $showLife.animation(.snappy)) { Label("My Work", systemImage: "square.grid.2x2") }
                     if showLife {
                         Toggle(isOn: $showMorning) { lifeLabel("朝", "sunrise.fill", .orange) }
                             .transition(.move(edge: .top).combined(with: .opacity))
+                        Toggle(isOn: $showNight) { lifeLabel("夜", "moon.stars.fill", .indigo) }
                         Toggle(isOn: $showCleaning) { lifeLabel("清掃", "bubbles.and.sparkles.fill", .teal) }
                         Toggle(isOn: $showBelongings) { lifeLabel("持ち物センター", "bag.fill", .brown) }
+                        Toggle(isOn: $showFocus) { lifeLabel("集中", "scope", .red) }
+                        Toggle(isOn: $showJob) { lifeLabel("勤務", "briefcase.fill", .green) }
                     }
                 } header: { Text("一番上に出すもの") } footer: {
                     Text("出さないものも、なくなりはしません。あとでいつでも戻せます。")
