@@ -118,12 +118,12 @@ extension AppModel {
     }
 
     /// カレンダーの「夜の準備」（始めた夜の自動のタスク）を、夜の進み具合に合わせる。0時をまたいでも始めた夜の分を使う
-    func nightTaskAction(_ a: TaskAction, startedAt: EpochMs) {
+    func nightTaskAction(_ a: TaskAction, startedAt: EpochMs, at: EpochMs? = nil) {
         guard let t = nightTask(startedAt: startedAt) else { return }
         if a == .start && t.status != .notStarted { return }
         if a == .finish && t.isDone { return }
-        if a == .finish && t.status == .notStarted { try? repo.taskAction(t.id, .start) }
-        _ = perform { try repo.taskAction(t.id, a) }
+        if a == .finish && t.status == .notStarted { try? repo.taskAction(t.id, .start, at: at == nil ? nil : startedAt) }
+        _ = perform { try repo.taskAction(t.id, a, at: at) }
     }
 
     /// 7日分の夜を置く（曜日・始める時刻・見込みの長さから）。変えたら true

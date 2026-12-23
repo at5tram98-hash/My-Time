@@ -626,7 +626,8 @@ public enum AutoDeleteRules {
     /// タスクの終わり（完了した時刻・予定の終わり・締切のうち分かるもの）
     public static func taskEnd(_ t: MTTask) -> EpochMs? {
         if t.isDone { return t.actualEnd ?? t.checkedAt ?? t.plannedEnd ?? t.updatedAt }
-        return t.plannedEnd ?? t.deadline
+        // 作業の予定が過ぎても、締切がまだなら終わっていない
+        return [t.plannedEnd, t.deadline].compactMap { $0 }.max()
     }
 
     /// 終わってから days 日たった予定（繰り返しは除く）

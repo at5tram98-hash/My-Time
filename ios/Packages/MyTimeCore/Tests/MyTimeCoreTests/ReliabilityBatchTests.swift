@@ -39,3 +39,43 @@ final class ReliabilityBatchTests: XCTestCase {
         XCTAssertThrowsError(try repo.restoreSubtask(s))
     }
 }
+
+/// 文章の読み取り・通知・片づけ・書き出し（2026-12-24）
+final class ReadingBatchTests: XCTestCase {
+    let time = DomainTime(timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+    var day: EpochMs { time.startOfDay(1_794_711_600_000) }
+    private func first(_ s: String) -> Candidate? {
+        guard case .create(let cs, _) = parseInput(s, ctx: ParseContext(now: day + 10 * HOUR, time: time)) else { return nil }
+        return cs.first
+    }
+
+    func testNightHours() {
+        XCTAssertEqual(first("今夜8時から映画")?.start, day + 20 * HOUR)
+        XCTAssertEqual(first("今夜8時から映画")?.title, "映画")
+        XCTAssertEqual(first("明日の夜12時に電話")?.start, day + 48 * HOUR)
+        XCTAssertEqual(first("明日の夜1時に電話")?.start, day + 49 * HOUR)
+        XCTAssertEqual(first("明日の夜7時に電話")?.start, day + 43 * HOUR)
+        XCTAssertEqual(first("明日の夜11時から1時まで通話").map { $0.end! - $0.start! }, 2 * HOUR)
+    }
+
+    func testTitleKeepsFirstLetter() {
+        XCTAssertEqual(first("はがきを出す")?.title, "はがきを出す")
+        XCTAssertEqual(first("明日はがきを出す")?.title.hasSuffix("がきを出す"), true)
+        XCTAssertEqual(first("もちを買う")?.title, "もちを買う")
+        XCTAssertEqual(first("明日の10時に歯医者")?.title, "歯医者")
+    }
+
+    func testAlarmTaskKeepsEarlyNotice() {
+        var t = MTTask.make(title: "面接", now: 0, id: "t")
+        t.plannedStart = day + 15 * HOUR; t.plannedEnd = day + 16 * HOUR
+        t.extra = .object(["alarm": .bool(true), "notifies": .array([.number(30), .number(0)])])
+        let xs = taskStartReminders([t], now: day, leadMinutes: 5)
+        XCTAssertEqual(xs.map(\.at), [day + 14 * HOUR + 30 * MINUTE])
+    }
+
+    func testCleanupWaitsForDeadline() {
+        var t = MTTask.make(title: "レポート", now: 0, id: "t")
+        t.plannedEnd = day; t.assignment = .object(["deadline": .number(Double(day + 40 * DAY))])
+        XCTAssertEqual(AutoDeleteRules.taskEnd(t), day + 40 * DAY)
+    }
+}

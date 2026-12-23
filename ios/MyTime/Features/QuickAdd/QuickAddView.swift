@@ -348,7 +348,11 @@ struct QuickAddView: View {
             return .search(label.isEmpty ? q.label : label, hits)
         case .shift(let q, let delta):
             let evs = model.visibleEvents(from: q.from ?? model.time.startOfDay(ctx.now), to: q.to ?? model.time.addDays(ctx.now, 14))
-            guard let h = searchItems(q, events: evs, tasks: model.tasks).first(where: { $0.at != nil }) else { return .proposal(nil, applied: false) }
+            // 動かすのは、自分のこれからのものだけ（終えたもの・過ぎたもの・ほかの人の予定は選ばない）
+            let today = model.time.startOfDay(ctx.now)
+            let mine = evs.filter { !model.isOtherPerson($0.event.calendarId) }
+            let open = model.tasks.filter { t in !t.isDone && !t.isCancelled && !model.isOtherPerson(t.calendarId ?? MTCalendar.selfId) && (q.from != nil || (t.plannedEnd ?? 0) >= today) }
+            guard let h = searchItems(q, events: mine, tasks: open).first(where: { $0.at != nil }) else { return .proposal(nil, applied: false) }
             let busy = busyItems(events: evs, tasks: model.tasks, subtasks: model.subtasks)
             if h.entity == .task, let t = model.tasks.first(where: { $0.id == h.id }), let s = t.plannedStart, let e = t.plannedEnd {
                 return .proposal(shiftProposal(entity: .task, id: t.id, title: t.title, start: s, end: e, deltaMin: delta, tasks: model.tasks, busy: busy), applied: false)

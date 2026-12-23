@@ -25,9 +25,9 @@ struct MoreScreen: View {
                         LayerRow(title: "勤務先と給与", symbol: "yensign", tint: .green, value: monthPay, strong: true)
                     }
                     // 調整中のシフトがあるときだけ出す
-                    if model.events.contains(where: { isShiftPending($0) }) {
+                    if model.pendingShiftCount > 0 {
                         NavigationLink { ShiftPendingView() } label: {
-                            LayerRow(title: "シフトの調整中", symbol: "hourglass", tint: .orange, value: "\(model.events.filter { isShiftPending($0) }.count)件")
+                            LayerRow(title: "シフトの調整中", symbol: "hourglass", tint: .orange, value: "\(model.pendingShiftCount)件")
                         }
                     }
                     NavigationLink(value: MoreRoute.dayPlan) {

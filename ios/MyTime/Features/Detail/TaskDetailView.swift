@@ -680,9 +680,14 @@ struct TaskRow: View {
         // 開始と完了は続けて記録するので、数ミリ秒のずれは0とみなす
         let worked = before.intervals.contains { ($0.end ?? .max) - $0.start >= 1000 }
         guard before.status == .done, before.specType != .morning, before.manualProgress == nil, !worked else {
+            // 朝は、つながっている準備の記録も一緒に控える
+            let routine = before.specType == .morning ? model.settings.raw[LifeKey.morning.rawValue] : nil
             model.perform("未完了に戻しました", undo: {
-                // 朝は準備の記録とつながるので操作で戻す。ほかは、完了した時刻も含めて元の姿へ
-                if before.specType == .morning { try model.repo.taskAction(before.id, .finish, at: before.actualEnd) } else { try model.repo.saveTask(before, isNew: false) }
+                // 完了した時刻も含めて元の姿へ
+                try model.repo.store.transaction {
+                    if let routine { model.repo.updateSettings { $0.raw = $0.raw.merging(.object([LifeKey.morning.rawValue: routine])) } }
+                    try model.repo.saveTask(before, isNew: false)
+                }
             }) { try model.repo.taskAction(before.id, .undoFinish) }
             return
         }

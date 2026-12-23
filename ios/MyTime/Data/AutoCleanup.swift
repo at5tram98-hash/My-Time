@@ -44,7 +44,8 @@ enum AutoCleanup {
             plan.checkpoints = AutoDeleteRules.expiredCheckpoints(records, now: now, days: prefs.days)
         }
         if prefs.purgeArchived && !preview {
-            let events = model.archivedEvents.compactMap { event in event.extra?["archivedAt"]?.intValue.map { (event.id, $0) } }
+            // 勤務は給与の計算に使うので、保管のまま残す
+            let events = model.archivedEvents.filter { $0.employerId == nil && $0.specType != .shift }.compactMap { event in event.extra?["archivedAt"]?.intValue.map { (event.id, $0) } }
             let tasks = model.archivedTasks.compactMap { task in task.extra?["archivedAt"]?.intValue.map { (task.id, $0) } }
             plan.purgeEvents = AutoDeleteRules.purgeable(archivedAt: Dictionary(events, uniquingKeysWith: min), now: now)
             plan.purgeTasks = AutoDeleteRules.purgeable(archivedAt: Dictionary(tasks, uniquingKeysWith: min), now: now)

@@ -41,6 +41,10 @@ struct EditorView: View {
     @State private var allDay = false
     @State private var isCheck = false
     @State private var hasDeadline = false
+    /// 種類を選んだときに自動で入れた締切（自分で決めたら false。種類を外したら一緒に外す）
+    @State private var autoDeadline = false
+    /// 一度出した締切の欄は、オフにしても残す（すぐオンに戻せるように）
+    @State private var keepDeadlineRow = false
     @State private var deadline = Date().addingTimeInterval(86400)
     @State private var estimate = 30
     @State private var hasEstimate = false
@@ -180,7 +184,11 @@ struct EditorView: View {
             // 授業は学校の場所を最初から入れる（アカウントに学校の住所があるとき）
             // 授業は学校、シフトは勤務先の場所と移動時間を最初から入れる
             // 前からある予定は、開いただけでは補わない（外した場所が、何も変えずに保存しただけで戻ってしまうため）
-            .onChange(of: spec) { _, new in if isNew || new != loadedSpec { fillDefaultPlace() } }
+            .onChange(of: spec) { _, new in
+                if new == nil && autoDeadline { hasDeadline = false; autoDeadline = false }
+                if isNew || new != loadedSpec { fillDefaultPlace() }
+            }
+            .onChange(of: deadline) { autoDeadline = false }
             .onChange(of: employerId) { _, new in if isNew || new != loadedEmployer { fillDefaultPlace() } }
             // 変更があるときは、下になぞって閉じない（キャンセルから確かめる）
             .interactiveDismissDisabled(hasChanges)
@@ -701,10 +709,10 @@ struct EditorView: View {
             }
         }
         // 締切は種類を選んだタスクだけ（選んでいないときは出さない）
-        if kind == .task && (spec != nil || hasDeadline) && !(spec?.isExamLike ?? false) {
+        if kind == .task && (spec != nil || hasDeadline || keepDeadlineRow) && !(spec?.isExamLike ?? false) {
             Section {
-                Toggle(isOn: $hasDeadline.animation()) { rowLabel("締切", "flag.checkered", .red) }
-                if hasDeadline { DatePicker("締切", selection: $deadline) }
+                Toggle(isOn: Binding(get: { hasDeadline }, set: { on in withAnimation { hasDeadline = on; if on { keepDeadlineRow = true } } })) { rowLabel("締切", "flag.checkered", .red) }
+                if hasDeadline { DatePicker("締切", selection: $deadline).onAppear { keepDeadlineRow = true } }
             }
         }
         Section {
@@ -1018,7 +1026,9 @@ struct EditorView: View {
         if d.id != .class || kind != .task { switchKind(d.isEvent ? .event : .task) }
         isCheck = d.isCheck
         // 試験系は「試験の日」を専用の項目で入れる（締切と2つにしない）
-        if d.id == .assignment || d.id == .payment { hasDeadline = true }
+        if d.id == .assignment || d.id == .payment {
+            if !hasDeadline { hasDeadline = true; autoDeadline = true }
+        } else if autoDeadline { hasDeadline = false; autoDeadline = false }
         // 種類ごとの設定の既定（所要時間・通知・繰り返し）
         let st = model.specSetting(d.id)
         if kind == .task { autoStart = st.autoStart }

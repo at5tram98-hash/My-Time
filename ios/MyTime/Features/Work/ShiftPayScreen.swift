@@ -40,8 +40,11 @@ struct ShiftPayScreen: View {
 
     var body: some View {
         List {
-            if let ev = model.events.first(where: { $0.id == eventId }) {
-                let pay = ShiftPay(event: ev, start: start, end: end, model: model)
+            if let ev = model.analysisEvents.first(where: { $0.id == eventId }) {
+                // 繰り返しの1回だけを変えたときは、その回の内容で計算する
+                let occ = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.masterId == ev.id && $0.start == start }
+                let shown = occ?.event ?? ev
+                let pay = ShiftPay(event: shown, start: start, end: end, model: model)
                 if let pay, let wage = pay.wage {
                     let r = pay.result
                     Section {
@@ -62,7 +65,7 @@ struct ShiftPayScreen: View {
                     .listRowBackground(Color.clear)
                     if let pay { time(pay.result) }
                 }
-                if let openable {
+                if let openable, !ev.isArchived {
                     Section { Button { router.open(.event(openable)) } label: { LayerRow(title: "予定を開く", symbol: "calendar", tint: .red, value: model.time.dayLabel(start)) } }
                 }
                 Section("勤務先") {
@@ -81,12 +84,14 @@ struct ShiftPayScreen: View {
                         }
                     }
                 }
-                Section {
-                    Toggle(isOn: Binding(get: { isShiftPending(ev) }, set: { model.setShiftPending([ev.id], pending: $0) })) {
-                        LayerRow(title: "調整中", symbol: "hourglass", tint: .orange)
-                    }
-                    .tint(.orange)
-                } footer: { Text("まだ決まっていないシフトに付けておく印です。") }
+                if let occ, !ev.isArchived {
+                    Section {
+                        Toggle(isOn: Binding(get: { isShiftPending(shown) }, set: { model.setShiftPending([occ], pending: $0) })) {
+                            LayerRow(title: "調整中", symbol: "hourglass", tint: .orange)
+                        }
+                        .tint(.orange)
+                    } footer: { Text("まだ決まっていないシフトに付けておく印です。") }
+                }
             } else {
                 ContentUnavailableView("予定が見つかりません", systemImage: "calendar.badge.exclamationmark")
             }

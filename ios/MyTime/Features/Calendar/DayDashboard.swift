@@ -19,7 +19,7 @@ struct DayDashboard: View {
                 Section {
                     HStack(spacing: 0) {
                         stat("\(events.count)", "予定", .blue)
-                        stat("\(done)/\(tasks.count)", "タスク", .green)
+                        stat(tasks.isEmpty ? "0" : "\(done)/\(tasks.count)", "タスク", tasks.isEmpty ? .secondary : .green)
                         stat(durationLabel(free(events, tasks, d0)), "空き時間", .orange)
                     }
                     .padding(.vertical, 8)

@@ -108,10 +108,11 @@ enum NotificationScheduler {
         }
         for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
             let calendarID = t.calendarId ?? MTCalendar.selfId
-            if t.kind == .check, let c = t.checkAt, alarmTime(t) == nil {
+            if t.kind == .check, let c = t.checkAt {
                 let body = t.notes.isEmpty ? time.hm(c) : t.notes
                 // 選んだ通知（無ければ確認の時刻ちょうど。「通知なし」なら知らせない）
-                for lead in chosenNoticeLeads(t.extra) ?? [0] {
+                // アラームを付けたときは、ちょうどの分だけアラームに任せる
+                for lead in chosenNoticeLeads(t.extra) ?? [0] where lead > 0 || alarmTime(t) == nil {
                     out.append(Plan(id: (lead == 0 ? "check:" : "check-\(lead):") + t.id, title: t.title, body: body,
                                     at: c - EpochMs(lead) * MINUTE, subtitle: lead == 0 ? "確認の時刻です" : soon(lead, "確認"), calendarID: calendarID))
                 }
@@ -174,6 +175,16 @@ enum NotificationScheduler {
             Diagnostics.setCount("notificationsDropped", 0)
             return
         }
+        // 終えた・始めたタスクの、もう用のない届いた通知を片づける
+        let delivered = await center.deliveredNotifications().map(\.request)
+        guard revision == generation else { return }
+        let open = Dictionary(model.tasks.filter { !$0.isDone && !$0.isCancelled }.map { ($0.id, $0.status) }, uniquingKeysWith: { a, _ in a })
+        let old = delivered.filter { r in
+            guard r.identifier.hasPrefix(prefix), let u = (r.content.userInfo["link"] as? String).flatMap(URL.init(string:)), u.host() == "task" else { return false }
+            guard let status = open[u.lastPathComponent] else { return true }
+            return r.identifier.hasPrefix(prefix + "task-reminder:") && status != .notStarted
+        }.map(\.identifier)
+        if !old.isEmpty { center.removeDeliveredNotifications(withIdentifiers: old) }
         let now = model.now
         let horizon = model.time.addDays(now, 7)
         let policy = model.notificationPolicy
@@ -184,7 +195,7 @@ enum NotificationScheduler {
                         employers: Dictionary(model.employers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }), policy: policy)
         for c in cps {
             let name = c.title.isEmpty ? "チェックポイント" : c.title
-            if let n = c.notifyBefore, c.at - EpochMs(n) * MINUTE > now {
+            if let n = c.notifyBefore, n > 0 || !c.alarm, c.at - EpochMs(n) * MINUTE > now {
                 all.append(Plan(id: "cp:\(c.id)@\(c.at)", title: name, body: c.notes.isEmpty ? model.hm(c.at) : "\(model.hm(c.at))・\(c.notes)", at: c.at - EpochMs(n) * MINUTE, subtitle: n == 0 ? "時刻になりました" : "\(n)分後"))
             }
             // 前もって知らせるときは、時刻ちょうどにももう一度（アラームを付けたときはアラームが鳴る）
@@ -258,6 +269,8 @@ enum NotificationScheduler {
         for t in FocusMode.shared.targets(model: model, from: now, to: horizon).prefix(6) {
             // 同じタスクの「アラーム」の知らせは、こちらにまとめる（同じ時刻に2つ出さない）
             if case .task(let id) = t.kind { all.removeAll { p in p.at >= t.since && (0..<3).contains { p.id == "alarm\($0):\(id)" } } }
+            if case .task(let id) = t.kind { all.removeAll { $0.id == "task-reminder:\(id)@\(t.since).atStart" || $0.id == "task-reminder:\(id)@\(t.since).missingStart" } }
+            if case .event(let id) = t.kind { all.removeAll { $0.id == "event0:\(id)" } }
             for k in FocusMode.shared.canShield ? [0] : [0, 10] {
                 all.append(Plan(id: "lock:\(t.id)-\(k)", title: t.title, body: "「作業完了」を押すまで集中モードが続きます",
                                 at: t.since + EpochMs(k) * MINUTE, alarm: true, subtitle: "集中モードの開始"))

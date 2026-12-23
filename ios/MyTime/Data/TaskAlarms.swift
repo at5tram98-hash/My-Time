@@ -34,9 +34,9 @@ enum TaskAlarms {
         return false
     }
 
-    /// タスクと時刻から決まる ID（同じものは何度予約し直しても同じ ID になる）
-    static func alarmID(taskId: String, at: EpochMs) -> UUID {
-        let d = Insecure.MD5.hash(data: Data("mytime-alarm:\(taskId)@\(at)".utf8))
+    /// タスクと時刻と名前から決まる ID（同じものは何度予約し直しても同じ。名前を変えたら予約し直す）
+    static func alarmID(taskId: String, at: EpochMs, title: String = "") -> UUID {
+        let d = Insecure.MD5.hash(data: Data("mytime-alarm:\(taskId)@\(at)|\(title)".utf8))
         let b = Array(d)
         return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
@@ -87,18 +87,18 @@ enum AlarmService {
         // Device Control の開始。同じ時刻のタスクのアラームは、こちらにまとめる（2つ重ねて鳴らさない）
         var focusOf: [String: FocusTarget] = [:]
         for f in focus.prefix(20) where f.since > now {
-            wanted[TaskAlarms.alarmID(taskId: "focus-" + f.id, at: f.since)] = .focus(f)
+            wanted[TaskAlarms.alarmID(taskId: "focus-" + f.id, at: f.since, title: f.title)] = .focus(f)
             if case .task(let id) = f.kind { focusOf["\(id)@\(f.since)"] = f }
         }
         var covered = Set<String>()
         for t in tasks {
             guard let at = NotificationScheduler.alarmTime(t), at > now, at < now + 7 * DAY else { continue }
             if focusOf["\(t.id)@\(at)"] != nil { covered.insert("task:\(t.id)@\(at)"); continue }
-            wanted[TaskAlarms.alarmID(taskId: t.id, at: at)] = .once(t, at)
+            wanted[TaskAlarms.alarmID(taskId: t.id, at: at, title: t.title)] = .once(t, at)
         }
         for c in checkpoints where c.alarm && c.at > now && c.at < now + 7 * DAY {
             let t = MTTask.make(title: c.title.isEmpty ? "チェックポイント" : c.title, now: now, id: "cp-" + c.id)
-            wanted[TaskAlarms.alarmID(taskId: t.id, at: c.at)] = .once(t, c.at)
+            wanted[TaskAlarms.alarmID(taskId: t.id, at: c.at, title: t.title)] = .once(t, c.at)
         }
         // 朝：起床完了を押した日は、その日の残りのアラームを鳴らさない（翌日以降の分は次の照合で戻す）
         let woke = SmartWakeSettings.read().awakeAt
@@ -131,14 +131,14 @@ enum AlarmService {
         var stillNeeded: [UUID: String] = [:]
         for t in tasks {
             guard let at = NotificationScheduler.alarmTime(t), at <= now else { continue }
-            stillNeeded[TaskAlarms.alarmID(taskId: t.id, at: at)] = "task:\(t.id)@\(at)"
+            stillNeeded[TaskAlarms.alarmID(taskId: t.id, at: at, title: t.title)] = "task:\(t.id)@\(at)"
         }
         for c in checkpoints where c.alarm && c.at <= now {
-            stillNeeded[TaskAlarms.alarmID(taskId: "cp-" + c.id, at: c.at)] = "cp:\(c.id)@\(c.at)"
+            stillNeeded[TaskAlarms.alarmID(taskId: "cp-" + c.id, at: c.at, title: c.title.isEmpty ? "チェックポイント" : c.title)] = "cp:\(c.id)@\(c.at)"
         }
         // 集中モードの開始のアラーム：始まってから10分は、鳴っていても消さない（画面を開いたら止める）
         if let s = FocusShared.session, now - EpochMs(s.scheduledAt ?? s.startedAt) < 10 * MINUTE {
-            stillNeeded[TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt))] = "focus:\(s.id)"
+            stillNeeded[TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt), title: s.title)] = "focus:\(s.id)"
         }
         let current: [Alarm]
         do { current = try manager.alarms } catch {
@@ -227,7 +227,7 @@ enum AlarmService {
     static func stopFocusAlarm() {
         #if canImport(AlarmKit)
         guard #available(iOS 26.0, *), let s = FocusShared.session else { return }
-        try? AlarmManager.shared.stop(id: TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt)))
+        try? AlarmManager.shared.stop(id: TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt), title: s.title))
         #endif
     }
 

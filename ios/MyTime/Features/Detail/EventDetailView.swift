@@ -358,7 +358,7 @@ struct EventDetailView: View {
             }
             Section {
                 if shift && !ev.allDay {
-                    let pay = ShiftPay.summary(ev, start: start, end: end, model: model)
+                    let pay = ShiftPay.summary(displayed, start: start, end: end, model: model)
                     NavigationLink { ShiftPayScreen(eventId: ev.id, start: start, end: end) } label: {
                         LayerRow(title: "給与", symbol: "yensign", tint: .green, value: pay ?? "時給を決める", strong: pay != nil)
                     }

@@ -331,9 +331,18 @@ extension AppModel {
             run.finishedAt = max(start, now)
         }
         r.history.insert(run, at: 0)
+        // 閉じ忘れていたのが前の夜なら、いま終えた今夜の分も記録する
+        var tonight: MorningRun?
+        if let since, !r.finishedTonight(now: since, time: time) {
+            var x = MorningRun(startedAt: since, steps: [])
+            x.finishedAt = max(since, now)
+            r.history.insert(x, at: 0)
+            tonight = x
+        }
         r.history = Array(r.history.prefix(MorningRoutine.historyLimit))
         guard saveNight(r) else { return false }
-        nightTaskAction(.finish, startedAt: run.startedAt)
+        nightTaskAction(.finish, startedAt: run.startedAt, at: run.finishedAt)
+        if let tonight { nightTaskAction(.finish, startedAt: tonight.startedAt, at: tonight.finishedAt) }
         return true
     }
 }

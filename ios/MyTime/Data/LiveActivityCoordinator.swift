@@ -28,6 +28,8 @@ final class LiveActivityCoordinator {
         var content: MyTimeActivityAttributes.ContentState
         /// この時刻で表示が古くなる（開始前は開始時刻、進行中は終了時刻）。表示側が次の段階へ移る
         var staleAt: EpochMs
+        /// 途中で中身が変わる時刻（詳細スケジュールの「いま」「次」）。裏の照合を頼む
+        var changeAt: EpochMs? = nil
     }
 
     var activitiesEnabled: Bool {
@@ -320,7 +322,7 @@ final class LiveActivityCoordinator {
             Diagnostics.record("live", ok: true, "表示 \(r.active)件・予約 \(r.scheduled)件\(deferred)")
         }
         // 次に表示が変わる時刻（移動の区間の切り替わりなど）に、裏でもう一度照合を頼む（OS の都合で遅れることがある）
-        let next = pause ?? items.filter { keep.contains($0.candidate.id) }.map(\.staleAt).filter { $0 > now }.min()
+        let next = pause ?? items.filter { keep.contains($0.candidate.id) }.flatMap { [$0.staleAt, $0.changeAt].compactMap { $0 } }.filter { $0 > now }.min()
         LiveBackground.setActivityDate(next.map { model.time.date($0) })
         #endif
         lastReport = r
@@ -437,6 +439,8 @@ final class LiveActivityCoordinator {
         let prefs = model.livePrefs
         let privacy = prefs.privacy
         let occ = model.visibleEvents(from: now - 12 * HOUR, to: time.addDays(time.startOfDay(now), 2))
+            // ほかの人の授業・勤務・移動は、自分のものとして出さない
+            .filter { !model.isOtherPerson($0.event.calendarId) }
         func range(_ s: EpochMs, _ e: EpochMs) -> String {
             // 日をまたぐときは終わりに「翌」
             "\(time.hm(s))〜" + (time.isSameDay(s, e - 1) ? "" : "翌") + time.hm(e)
@@ -444,6 +448,10 @@ final class LiveActivityCoordinator {
         func date(_ t: EpochMs) -> Date { time.date(t) }
         /// 時刻で決まる段階：開始前は開始時刻で stale、進行中は終了時刻で stale
         func timed(start: EpochMs, end: EpochMs) -> (phase: String, stale: EpochMs) { now < start ? ("before", start) : ("active", end) }
+        /// 詳細スケジュールが次に切り替わる時刻
+        func subChange(_ o: EventOccurrence) -> EpochMs? {
+            privacy ? nil : SubSchedule.items(o.event.extra).flatMap { [$0.startMin, $0.endMin] }.map { o.start + EpochMs($0) * MINUTE }.filter { $0 > now && $0 < o.end }.min()
+        }
         /// 詳細スケジュールの「いま」「次」（人前モードでは出さない）
         func sub(_ o: EventOccurrence) -> (now: String?, next: String?) {
             guard !privacy else { return (nil, nil) }
@@ -495,7 +503,7 @@ final class LiveActivityCoordinator {
                                tint: model.eventColor(c.event), symbol: "graduationcap.fill", url: "mytime://event/\(c.id)", canComplete: false,
                                compactLeading: privacy ? nil : room?.code, phase: t.phase,
                                subNow: sub(c).now, subNext: sub(c).next, routeURL: route(c), after: after),
-                staleAt: t.stale))
+                staleAt: t.stale, changeAt: subChange(c)))
         }
         // 最中も出す授業が進行中ならそれを、無ければ次に始まる授業（始まって1分で外れる）
         let first = LivePlanner.nextClass(occ.filter(keepDuring), isClass: isClass, now: now, endAfterStartMinutes: 1_440)
@@ -525,7 +533,7 @@ final class LiveActivityCoordinator {
                                tint: emp.map { $0.pay.color } ?? model.eventColor(o.event), symbol: p.symbol, url: "mytime://event/\(o.id)", canComplete: false,
                                compactLeading: privacy ? nil : Self.short(name, 4), phase: t.phase,
                                subNow: sub(o).now, subNext: sub(o).next, routeURL: route(o)),
-                staleAt: t.stale))
+                staleAt: t.stale, changeAt: subChange(o)))
         }
 
         // ふつうの予定（授業・バイト以外の自分の予定）：開始の何分前から終わるまで。
@@ -553,7 +561,7 @@ final class LiveActivityCoordinator {
                                tint: model.eventColor(o.event), symbol: symbol, url: "mytime://event/\(o.id)", canComplete: false,
                                compactLeading: privacy ? nil : Self.short(o.title, 4), phase: t.phase,
                                subNow: sub(o).now, subNext: sub(o).next, routeURL: meeting ?? route(o), after: after),
-                staleAt: t.stale))
+                staleAt: t.stale, changeAt: subChange(o)))
         }
 
         // 移動：出発の何分前から出発まで（移動時間が入っている予定だけ。根拠のない出発時刻は出さない）。

@@ -86,6 +86,7 @@ private func latestExceptions(_ event: MTEvent) -> [RecurrenceException] {
 
 private func canExport(_ event: MTEvent) -> Bool {
     !event.isArchived && !event.isStruckAll && event.end > event.start
+        && (event.recurrence == nil || (event.struckFrom ?? .max) > event.start)
 }
 
 private func canExport(_ task: MTTask) -> Bool {
@@ -114,7 +115,8 @@ public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs, includeD
             }
             recurrence += ";WKST=SU"
         }
-        if let until = rule.until {
+        // 「この回以降を中止」にした繰り返しは、その前までで終える
+        if let until = [rule.until, event.struckFrom.map { $0 - 1 }].compactMap({ $0 }).min() {
             recurrence += ";UNTIL=" + (event.allDay ? icsDate(until, event.timeZone) : icsUTC(until))
         }
         lines.append(recurrence)
@@ -123,7 +125,7 @@ public func exportICS(events: [MTEvent], tasks: [MTTask], now: EpochMs, includeD
         var overrides: [(RecurrenceException, EpochMs, EpochMs)] = []
         for exception in sorted {
             let original = exception.originalStart
-            guard original < .max,
+            guard original < .max, original < (event.struckFrom ?? .max) || exception.raw["struck"]?.boolValue == false,
                   ruleStarts(event, from: original, to: original + 1, time: time).contains(original) else { continue }
             guard exception.kind == .override, exception.raw["struck"]?.boolValue != true,
                   let interval = occurrenceTimes(event, originalStart: original, exception: exception, time: time) else {

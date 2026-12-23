@@ -184,7 +184,7 @@ private struct ArchivedRecordsView: View {
             if !events.isEmpty {
                 Section("予定") {
                     ForEach(events) { event in
-                        row(event.title, archived: archiveDate(event.extra)) {
+                        row(event.title, archived: archiveDate(event.extra), kept: event.employerId != nil || event.specType == .shift) {
                             _ = AutoCleanup.restore(model: model, events: [event.id], tasks: [])
                         }
                     }
@@ -217,13 +217,15 @@ private struct ArchivedRecordsView: View {
 
     private func archiveDate(_ extra: JSONValue?) -> EpochMs? { extra?["archivedAt"]?.intValue }
 
-    private func row(_ title: String, archived: EpochMs?, restore: @escaping () -> Void) -> some View {
+    private func row(_ title: String, archived: EpochMs?, kept: Bool = false, restore: @escaping () -> Void) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                 if let archived {
                     Text("\(model.time.dayLabel(archived))に保管").font(.caption).foregroundStyle(.secondary)
-                    if model.autoDeletePrefs.enabled && model.autoDeletePrefs.purgeArchived {
+                    if kept {
+                        Text("給与の計算に使うため残します").font(.caption).foregroundStyle(.secondary)
+                    } else if model.autoDeletePrefs.enabled && model.autoDeletePrefs.purgeArchived {
                         let expiry = archived + EpochMs(AutoDeleteRules.retentionDays) * DAY
                         Text("\(model.time.dayLabel(expiry))以降に削除").font(.caption).foregroundStyle(.secondary)
                     }

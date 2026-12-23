@@ -148,7 +148,7 @@ final class PlanAndParseTests: XCTestCase {
         XCTAssertEqual(time.weekday(c.start!), 6)
         XCTAssertEqual(c.end! - c.start!, 210 * MINUTE)
         XCTAssertEqual(c.details["hourlyWage"]?.doubleValue, 1300)
-        XCTAssertEqual(c.details["breakMinutes"]?.doubleValue, 0)
+        XCTAssertNil(c.details["breakMinutes"])
         XCTAssertEqual(c.prep.first?.title, "出勤の準備")
     }
 

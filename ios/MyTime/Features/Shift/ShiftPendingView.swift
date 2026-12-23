@@ -15,21 +15,36 @@ func isShiftPending(_ e: MTEvent) -> Bool { e.extra?["shiftPending"]?.boolValue 
 extension AppModel {
     /// まとめて調整中にする／解除する。取り消しは iPhone を振る
     @discardableResult
-    func setShiftPending(_ ids: [String], pending: Bool) -> Int {
-        let targets = events.filter { ids.contains($0.id) && isShiftPending($0) != pending }
+    func setShiftPending(_ occurrences: [EventOccurrence], pending: Bool) -> Int {
+        let targets = occurrences.filter { isShiftPending($0.event) != pending }
         guard !targets.isEmpty else { return 0 }
-        let snapshots = targets
-        perform(pending ? "\(targets.count)件を調整中にしました" : "\(targets.count)件の調整中を解除しました", undo: { [weak self] in
+        let ids = Set(targets.map(\.masterId))
+        let snapshots = events.filter { ids.contains($0.id) }
+        let ok = perform(pending ? "\(targets.count)件を調整中にしました" : "\(targets.count)件の調整中を解除しました", undo: { [weak self] in
             for s in snapshots { try self?.repo.saveEvent(s, isNew: false) }
         }) {
-            for var e in targets {
-                var x = e.extra?.objectValue ?? [:]
-                x["shiftPending"] = pending ? .bool(true) : nil
-                e.extra = .object(x)
-                try repo.saveEvent(e, isNew: false)
+            try repo.store.transaction {
+                for o in targets {
+                    // 繰り返しは、選んだ回だけを変える
+                    if let original = o.originalStart {
+                        try repo.editOccurrence(masterId: o.masterId, originalStart: original, start: o.start, end: o.end, overrides: ["shiftPending": .bool(pending)])
+                    } else if var e = repo.event(o.masterId) {
+                        var x = e.extra?.objectValue ?? [:]
+                        x["shiftPending"] = pending ? .bool(true) : nil
+                        e.extra = .object(x)
+                        try repo.saveEvent(e, isNew: false)
+                    }
+                }
             }
         }
-        return targets.count
+        return ok ? targets.count : 0
+    }
+
+    /// 調整中のシフトの数（繰り返しは、印を付けた回ごとに数える）
+    var pendingShiftCount: Int {
+        events.reduce(0) { n, e in
+            n + (isShiftPending(e) ? 1 : e.exceptions.filter { $0.raw["mcpOverrides"]?["shiftPending"]?.boolValue == true }.count)
+        }
     }
 }
 
@@ -67,7 +82,6 @@ struct ShiftPendingView: View {
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: month))!
         let shifts = shiftsByDay(monthStart)
         let selectedShifts = selected.sorted().flatMap { shifts[$0] ?? [] }
-        let ids = Array(Set(selectedShifts.map(\.masterId)))
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 employerChips
@@ -103,7 +117,7 @@ struct ShiftPendingView: View {
             .padding(.bottom, 24)
         }
         .background(Color(.systemGroupedBackground))
-        .safeAreaInset(edge: .bottom) { actionBar(ids: ids) }
+        .safeAreaInset(edge: .bottom) { actionBar(selectedShifts) }
         .navigationTitle("シフトの調整中")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.success, trigger: feedback)
@@ -230,19 +244,19 @@ struct ShiftPendingView: View {
     }
 
     /// 下の操作：選んだ件数と、調整中にする／解除する
-    private func actionBar(ids: [String]) -> some View {
-        let enabled = !ids.isEmpty
+    private func actionBar(_ shifts: [EventOccurrence]) -> some View {
+        let enabled = !shifts.isEmpty
         return VStack(spacing: 6) {
-            Text(enabled ? "\(ids.count)件のシフトを選んでいます" : "日を選んでください")
+            Text(enabled ? "\(shifts.count)件のシフトを選んでいます" : "日を選んでください")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                Button { if model.setShiftPending(ids, pending: true) > 0 { feedback += 1 } } label: {
+                Button { if model.setShiftPending(shifts, pending: true) > 0 { feedback += 1 } } label: {
                     Label("調整中にする", systemImage: "hourglass").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .foregroundStyle(enabled ? Color.white : Color.secondary)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(enabled ? AnyShapeStyle(Color.orangeFill.gradient) : AnyShapeStyle(Color(.tertiarySystemFill))))
                 }
-                Button { if model.setShiftPending(ids, pending: false) > 0 { feedback += 1 } } label: {
+                Button { if model.setShiftPending(shifts, pending: false) > 0 { feedback += 1 } } label: {
                     Label("決定にする", systemImage: "checkmark.circle").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .foregroundStyle(enabled ? Color.green : Color.secondary)

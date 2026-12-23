@@ -153,4 +153,18 @@ final class ClaudeFocusUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap(); sleep(1)
         app.navigationBars.buttons.element(boundBy: 1).tap(); sleep(1); app.swipeUp(); sleep(1); shot("w-settings")
     }
+
+    /// カードだけで夜を最後まで終え、ふり返りの丸からその日の記録を開く
+    func testReviewDay() {
+        launch(["-tab", "tasks", "-route", "night"])
+        let start = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "始める")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 8)); start.tap(); sleep(2)
+        for _ in 0..<2 where !any("flow.review").exists { app.navigationBars.buttons.firstMatch.tap(); sleep(1) }
+        for _ in 0..<12 { let b = any("flow.complete"); if !b.exists { break }; b.tap(); usleep(500_000) }
+        sleep(1); shot("r-done")
+        any("flow.review").tap(); sleep(1); shot("r-week")
+        let day = Calendar.current.component(.weekday, from: Date().addingTimeInterval(-6 * 3600)) - 1
+        any("review.night.\(day)").tap(); sleep(2); shot("r-day")
+        app.staticTexts["夜"].firstMatch.exists ? () : XCTFail("夜の記録がない")
+    }
 }

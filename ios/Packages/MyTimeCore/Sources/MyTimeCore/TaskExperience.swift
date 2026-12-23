@@ -69,9 +69,11 @@ public func chosenNoticeLeads(_ extra: JSONValue?) -> [Int]? {
 }
 
 public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int) -> [TaskStartReminder] {
-    tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled && $0.extra?["alarm"]?.boolValue != true }
+    tasks.filter { $0.kind == .do && $0.status == .notStarted && !$0.isArchived && !$0.isCancelled }
         .flatMap { task -> [TaskStartReminder] in
             guard let start = task.plannedStart else { return [] }
+            // アラームを付けたタスクは、開始の時刻はアラームに任せ、前もっての通知だけを出す
+            let alarm = task.extra?["alarm"]?.boolValue == true
             // 自分で選んだ通知を優先し、無ければ前もって（既定5分前）と開始ちょうど。「通知なし」なら何も作らない
             let standard = max(0, min(1_440, task.notifyMinutesBefore ?? leadMinutes))
             let leads = chosenNoticeLeads(task.extra) ?? (standard > 0 ? [standard, 0] : [0])
@@ -81,11 +83,11 @@ public func taskStartReminders(_ tasks: [MTTask], now: EpochMs, leadMinutes: Int
                 out.append(TaskStartReminder(taskID: task.id, scheduledStart: start, at: start - EpochMs(lead) * MINUTE,
                                              kind: .upcoming, extraLead: i == 0 ? nil : lead))
             }
-            if leads.contains(0) {
+            if leads.contains(0) && !alarm {
                 out.append(TaskStartReminder(taskID: task.id, scheduledStart: start, at: start, kind: .atStart))
             }
             // 始めていなければ5分後（自動で開始するタスクは「開始がまだ」を知らせない）
-            if !task.isAutoStart {
+            if !task.isAutoStart && !alarm {
                 out.append(TaskStartReminder(taskID: task.id, scheduledStart: start, at: start + 5 * MINUTE, kind: .missingStart))
             }
             return out.filter { $0.at > now }

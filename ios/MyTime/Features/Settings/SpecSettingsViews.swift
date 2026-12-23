@@ -129,8 +129,8 @@ struct SpecSettingsView: View {
                 } header: { Text("専門項目") } footer: { Text("オフにした項目は入力画面に出しません（保存済みの値は消えません）。") }
             }
 
+            if !s.templates.isEmpty {
             Section {
-                if s.templates.isEmpty { Text("入力画面の「テンプレートとして保存」で追加できます").font(.subheadline).foregroundStyle(.secondary) }
                 ForEach(s.templates) { t in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.name)
@@ -139,6 +139,7 @@ struct SpecSettingsView: View {
                 }
                 .onDelete { s.templates.remove(atOffsets: $0) }
             } header: { Text("テンプレート") }
+            }
 
             historySection(def)
 

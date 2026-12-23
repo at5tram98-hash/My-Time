@@ -120,7 +120,7 @@ func takeDate(_ s: String, now: EpochMs, time: DomainTime) -> DateHit? {
         let after = match.after
         let deadline = Rx("^\\s*(まで|迄|締切|締め切り|〆切|期限)").test(after)
         let suffix = Rx("^\\s*(までに|まで|迄に|迄|締切|締め切り|〆切|期限)").replaceAll(after, "")
-        let rest = Rx("^\\s*(は|に|の|、)").replaceAll(match.before + suffix, "")
+        let rest = match.before + Rx("^\\s*(は|に|の|、)").replaceAll(suffix, "")
         return DateHit(day: day, label: match.whole, deadline: deadline, rest: rest)
     }
     for pattern in explicitDatePatterns {
@@ -171,6 +171,12 @@ func takeDate(_ s: String, now: EpochMs, time: DomainTime) -> DateHit? {
             return nil
         }),
     ]
+    // 「今夜8時」：日付は今日、「夜」は時刻の読み取りへ渡す（朝8時にしない）
+    if let m = Rx("(今夜|今晩)").match(s), Rx("^\\s*(は|に|の|、)?\\s*\\d{1,2}(:|時(?!間))").test(m.after) {
+        var h = hit(m, day: today)
+        h.rest = m.before + "夜" + Rx("^\\s*(は|に|の|、)").replaceAll(m.after, "")
+        return h
+    }
     for (pattern, date) in tries {
         guard let match = pattern.match(s) else { continue }
         if let day = date(match) { return hit(match, day: day) }
@@ -195,7 +201,9 @@ private func toMin(_ ampm: String?, _ h: String, _ m1: String?, _ m2: String?, _
     let minute = m1.flatMap(Int.init) ?? m2.flatMap(Int.init) ?? (half != nil ? 30 : 0)
     guard (0..<60).contains(minute), hour != 24 || minute == 0 else { return nil }
     var guessed = false
-    if ampm == "午前" && hour == 12 { hour = 0 }
+    // 夜12時・夜1時は、その日の夜が明ける前（24時以降）
+    if ampm == "夜" && (hour == 12 || hour < 5) { hour = hour == 12 ? 24 : hour + 24 }
+    else if ampm == "午前" && hour == 12 { hour = 0 }
     else if (ampm == "午後" || ampm == "夜" || ampm == "夕方") && hour < 12 { hour += 12 }
     else if ampm == nil && (1...6).contains(hour) { hour += 12; guessed = true }
     return (hour * 60 + minute, guessed)
@@ -306,10 +314,11 @@ private func takeMoney(_ s: String) -> (money: Money, rest: String) {
 
 private let TRAIL = Rx("(を?したい|を?やりたい|したく|をやる|をする|やる|する|します|しなきゃ|しないと|に行く|へ行く|に行きたい|行く|行きたい|予定|ぐらい|くらい|程度|頃|ごろ|かかる|かかりそう|を?入れて|を?追加して|を?追加|がある|ある|です|。|、|\\s)+$")
 
-public func cleanTitle(_ s: String) -> String {
+/// leading：先頭の助詞も取る（日付や時刻を読み取った残りのときだけ。「はがき」の「は」は残す）
+public func cleanTitle(_ s: String, leading: Bool = true) -> String {
     var t = Rx("\\s+").replaceAll(s, " ").trimmingCharacters(in: .whitespaces)
     for _ in 0..<4 {
-        t = Rx("^[はをにでのもと、・\\s]+").replaceAll(t, "")
+        if leading { t = Rx("^[はをにでのもと、・\\s]+").replaceAll(t, "") }
         t = TRAIL.replaceAll(t, "")
         t = Rx("[はをにでのがもと]$").replaceAll(t, "").trimmingCharacters(in: .whitespaces)
     }
@@ -350,7 +359,7 @@ private func querySpecAndWords(_ s: String) -> (spec: SpecTypeId?, words: [Strin
     let bm = Rx("([^\\sのを]+?)(の)?前の").match(s)
     let before = bm?[1]
     let stripped = Rx("^(の|は)").replaceAll(bm?.replacing(with: "") ?? s, "")
-    let parts = stripped.components(separatedBy: "の").map(cleanTitle).filter { !$0.isEmpty }
+    let parts = stripped.components(separatedBy: "の").map { cleanTitle($0) }.filter { !$0.isEmpty }
     let head = parts.last ?? ""
     let spec = detectSpec(head)
     return (spec, spec != nil ? [] : head.isEmpty ? [] : [head], before)
@@ -461,7 +470,7 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
         }
         if money.money.wage != nil { spec = .shift }
         raws.append(RawItem(text: seg, day: day, dayLabel: d?.label ?? (d == nil ? sharedDay?.label : nil), ownDate: d != nil, deadline: d?.deadline ?? false,
-                            time: tm, vague: vague, duration: dur?.minutes, money: money.money, spec: spec, title: cleanTitle(rest), count: count))
+                            time: tm, vague: vague, duration: dur?.minutes, money: money.money, spec: spec, title: cleanTitle(rest, leading: rest.first != seg.first), count: count))
     }
     // 属性だけの断片（「時給1,300円」「2時間ぐらい」）は直前の項目に足す
     var merged: [RawItem] = []
@@ -496,7 +505,8 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
             }
             title = defaultTitle(.shift, workplace)
         }
-        if let spec, spec != .shift, cleanTitle(SPEC_BY_ID[spec]!.keywords.replaceAll(title, " ")).count <= 1 { title = "" }
+        // 「歯医者」「映画」のような書いたままの言葉を、種類の名前（通院・予約 など）に置き換えない
+        if title.count <= 1 || (spec == .outing && title.hasSuffix("かける")) { title = "" }
         for i in 0..<r.count {
             var reasons: [String] = []
             let base = title.isEmpty ? defaultTitle(spec, workplace) : title
@@ -505,7 +515,8 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
             if spec == .shift {
                 if let workplace { details["workplace"] = workplace.json }
                 if let w = r.money.wage { details["hourlyWage"] = .number(Double(w)) }
-                details["breakMinutes"] = .number(Double(r.money.breakMin ?? 0))
+                // 書いていない休憩は入れない（0分と入れると、勤務先の休憩の決まりより優先されてしまう）
+                if let b = r.money.breakMin { details["breakMinutes"] = .number(Double(b)) }
                 if let tr = r.money.transport { details["transportFee"] = .number(Double(tr)) }
             }
             if spec == .payment, let a = r.money.amount { details["amount"] = .number(Double(a)) }

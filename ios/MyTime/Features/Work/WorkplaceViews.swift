@@ -183,7 +183,7 @@ struct EmployerEditor: View {
                     Picker("種類", selection: $r.kind) { ForEach(PremiumRule.Kind.allCases, id: \.self) { Text($0.label).tag($0) } }
                     Stepper("割増 \(Int((r.rate * 100).rounded()))%", value: $r.rate, in: 0...1, step: 0.05)
                     switch r.kind {
-                    case .overtime: Stepper("実働 \(r.thresholdMinutes / 60)時間を超えた分", value: $r.thresholdMinutes, in: 60...720, step: 30)
+                    case .overtime: Stepper("実働 \(durationLabel(r.thresholdMinutes))を超えた分", value: $r.thresholdMinutes, in: 60...720, step: 30)
                     case .night:
                         Stepper("\(r.fromMinute / 60)時から", value: $r.fromMinute, in: 0...(23 * 60), step: 60)
                         Stepper("\(r.toMinute / 60)時まで", value: $r.toMinute, in: 0...(23 * 60), step: 60)
@@ -374,15 +374,24 @@ enum PayrollMath {
     /// 今月の勤務の見込み（勤務した日で数える）
     static func monthTotal(model: AppModel) -> Int {
         guard !model.employers.isEmpty, let m = model.time.calendar.dateInterval(of: .month, for: model.time.date(model.now)) else { return 0 }
-        return Payroll.summary(lines(model: model, from: model.time.ms(m.start), to: model.time.ms(m.end))).total
+        return total(lines(model: model, from: model.time.ms(m.start), to: model.time.ms(m.end)), model.employers)
     }
 
-    /// 次の支給と、いまの締め期間（支給がその後のとき）を、支給日の順に
+    /// 合計（月ごとに定額の交通費も入れる。支給の額と同じ数え方）
+    static func total(_ lines: [ShiftLine], _ employers: [MTEmployer]) -> Int {
+        employers.reduce(0) { sum, e in sum + Payroll.periodTotal(lines.filter { $0.employerId == e.id }, profile: e.pay) }
+    }
+
+    /// 次の支給から、いまの締め期間の支給までを、支給日の順に
     static func upcomingPayments(model: AppModel) -> [Payment] {
         model.employers.flatMap { e -> [Payment] in
             let next = PaySchedule.nextPayPeriod(after: model.now, profile: e.pay, time: model.time)
             let cur = PaySchedule.period(containing: model.now, profile: e.pay, time: model.time)
-            return (cur.closing == next.closing ? [next] : [next, cur]).map { payment(model: model, employer: e, period: $0) }
+            var periods = [next]
+            while let last = periods.last, last.closing < cur.closing, periods.count < 14 {
+                periods.append(PaySchedule.period(containing: last.to, profile: e.pay, time: model.time))
+            }
+            return periods.map { payment(model: model, employer: e, period: $0) }
         }
         .sorted { ($0.period.payday, $0.employer.name) < ($1.period.payday, $1.employer.name) }
     }
@@ -409,11 +418,11 @@ struct PayrollView: View {
         let employers = model.employers.filter { employerID == nil || $0.id == employerID }
         let employerIDs = Set(employers.map(\.id))
         let monthLines = PayrollMath.lines(model: model, from: monthStart, to: monthEnd).filter { employerIDs.contains($0.employerId) }
-        let month = Payroll.summary(monthLines)
+        let month = Payroll.summary(monthLines), monthTotal = PayrollMath.total(monthLines, employers)
         let payments = monthOffset == 0
             ? PayrollMath.upcomingPayments(model: model).filter { employerIDs.contains($0.employer.id) }
             : employers.map { employer in
-                let period = PaySchedule.period(containing: monthStart, profile: employer.pay, time: time)
+                let period = PaySchedule.nextPayPeriod(after: monthStart, profile: employer.pay, time: time)
                 return PayrollMath.payment(model: model, employer: employer, period: period)
             }
         List {
@@ -439,8 +448,8 @@ struct PayrollView: View {
             }
             // 1段目は今月の合計だけ。内訳は勤務・支給・勤務先へ進んで見る
             Section {
-                LayerHero(value: yen(month.total), caption: "勤務した日で数えた見込み", tint: .green)
-                    .animation(.snappy, value: month.total)
+                LayerHero(value: yen(monthTotal), caption: "勤務した日で数えた見込み", tint: .green)
+                    .animation(.snappy, value: monthTotal)
             }
             .listRowBackground(Color.clear)
             if model.employers.isEmpty {
@@ -561,9 +570,8 @@ struct PayrollByEmployerView: View {
     var body: some View {
         let lines = PayrollMath.lines(model: model, from: from, to: to)
         List(model.employers, id: \.id) { e in
-            let s = Payroll.summary(lines.filter { $0.employerId == e.id })
             NavigationLink { PayrollShiftsView(from: from, to: to, employerID: e.id) } label: {
-                LayerRow(title: e.name, symbol: e.pay.symbol, tint: Color(hex: e.pay.color), value: yen(s.total), strong: true)
+                LayerRow(title: e.name, symbol: e.pay.symbol, tint: Color(hex: e.pay.color), value: yen(PayrollMath.total(lines, [e])), strong: true)
             }
         }
         .navigationTitle("勤務先ごと")

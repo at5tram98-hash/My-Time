@@ -233,13 +233,18 @@ struct MyWorkFlow: View {
 
     var body: some View {
         let steps = steps()
-        if steps.count > 1 {
+        if !steps.isEmpty, [showMorning, showBelongings, showCleaning, showNight].filter({ $0 }).count > 1 {
+            let asleep = model.time.minutesOfDay(model.now) < 240 && steps.contains { $0.id == "night" && $0.done }
             // 進行中 → 時刻の来たもの（いちばん遅い時刻）→ まだのもの、の順に勧める
             let next = steps.first { $0.running } ?? steps.last { !$0.done && !$0.passed && ($0.at ?? .max) <= model.now }
-                ?? steps.first { !$0.done && !$0.passed }
+                // 夜を終えた深夜（4時まで）は、もう次を勧めない
+                ?? (asleep ? nil : steps.first { !$0.done && !$0.passed })
             VStack(spacing: 14) {
                 if let r = model.night.active, r.needsReview(now: model.now) { unclosed("夜の準備", r) { _ = model.finishNight() } }
-                if let r = model.morning.active, r.needsReview(now: model.now) { unclosed("朝の準備", r) { _ = model.completeMorning(runID: r.id, at: r.stepStartedAt) } }
+                if let r = model.morning.active, r.needsReview(now: model.now) { unclosed("朝の準備", r) {
+                    // 記録を閉じるだけなので、持ち物の案内は出さない
+                    if model.completeMorning(runID: r.id, at: r.stepStartedAt) != nil { _ = model.consumeMorningBelongings(runID: r.id) }
+                } }
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(steps.enumerated()), id: \.element.id) { i, s in
                         VStack(spacing: 5) {
@@ -280,7 +285,7 @@ struct MyWorkFlow: View {
                     .buttonStyle(PressableStyle())
                     .accessibilityIdentifier("flow.next")
                 } else {
-                    Label("今日の分はすべて済みました", systemImage: "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.green).frame(height: 44)
+                    Label(asleep ? "今日もおつかれさまでした" : "今日の分はすべて済みました", systemImage: asleep ? "moon.zzz.fill" : "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(asleep ? .indigo : .green).frame(height: 44)
                 }
                 Divider()
                 Button { router.tasksPath = [.review] } label: {

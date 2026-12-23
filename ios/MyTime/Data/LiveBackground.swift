@@ -25,6 +25,8 @@ enum LiveBackground {
                 model.reload()
                 let synced = model.chatGPT.connected ? await model.chatGPT.sync(model) : true
                 if !Task.isCancelled { await LiveActivityCoordinator.shared.reconcile(model: model, allowStarting: false) }
+                // 予定が動いたかもしれないので、通知とアラームの予約し直しまで待つ（途中で止められて古い時刻の知らせが残らないように）
+                if !Task.isCancelled { await NotificationScheduler.reschedule(model: model) }
                 task.setTaskCompleted(success: synced && !Task.isCancelled)
             }
             task.expirationHandler = { refresh.cancel() }
