@@ -48,8 +48,11 @@ enum BelongingsList {
             return BelongingGroup(id: context.id, title: offset == 0 ? context.title : "明日の持ち物", when: day, leaveAt: nil, place: nil, source: .outing(context), items: items)
         }
     }
-    static func leftCount(model: AppModel) -> (left: Int, groups: Int) {
-        let groups = items(model: model); return (groups.reduce(0) { $0 + $1.left }, groups.count)
+    /// 今日の分の残りと、明日の分の残り（My Work 用。今日がそろえば「済み」）
+    static func leftCount(model: AppModel) -> (left: Int, groups: Int, tomorrow: Int) {
+        let groups = items(model: model), today = model.time.startOfDay(model.now)
+        let now = groups.filter { $0.when == today }
+        return (now.reduce(0) { $0 + $1.left }, now.count, groups.filter { $0.when != today }.reduce(0) { $0 + $1.left })
     }
     static func frequent(model: AppModel) -> [String] {
         let book = model.belongingsBook

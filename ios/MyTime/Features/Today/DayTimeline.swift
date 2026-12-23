@@ -170,7 +170,7 @@ struct DayTimeline: View {
                             ForEach(blocks) { b in
                                 TimelineBlock(
                                     block: b, hourHeight: hourHeight,
-                                    conflicts: { s, e in blocks.contains { o in o.id != b.id && o.lane == b.lane && !o.faded && o.kind != .session && o.start < e && s < o.end } },
+                                    conflicts: { s, e in blocks.contains { o in o.id != b.id && o.lane == b.lane && !o.faded && !o.struck && o.person == nil && o.kind != .session && o.start < e && s < o.end } },
                                     onMove: { move(b, to: $0) },
                                     onResize: { s, e in resize(b, start: s, end: e) },
                                     onTap: { open(b) },
@@ -920,7 +920,8 @@ struct DayTimeline: View {
     private func deleteButtons(_ b: Block) -> some View {
         if b.kind == .event, let o = parseOccurrenceId(b.refId) {
             Button("この回のみ削除", role: .destructive) {
-                model.perform("この回を削除しました") { try model.repo.cancelOccurrence(masterId: o.masterId, originalStart: o.originalStart) }
+                guard let snapshot = model.events.first(where: { $0.id == o.masterId }) else { return }
+                model.perform("この回を削除しました", undo: { try model.repo.saveEvent(snapshot, isNew: false) }) { try model.repo.cancelOccurrence(masterId: o.masterId, originalStart: o.originalStart) }
             }
             Button("すべての回を削除", role: .destructive) { deleteEvent(o.masterId) }
         } else if b.kind == .event {

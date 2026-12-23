@@ -25,11 +25,17 @@ struct NightRoutine: Codable, Equatable {
 
     var enabledSteps: [MorningStep] { steps.filter(\.enabled) }
 
+    /// その工程の実測の平均と回数（押し忘れの長すぎる記録は入れない）
+    func average(_ s: MorningStep) -> (ms: EpochMs, count: Int)? {
+        let limit = MorningRoutine.plausibleLimit(planned: s.plannedMinutes)
+        let xs = history.flatMap(\.records).filter { $0.stepId == s.id && !$0.skipped && $0.ms > 0 && $0.ms <= limit }.map(\.ms)
+        return xs.isEmpty ? nil : (xs.reduce(0, +) / EpochMs(xs.count), xs.count)
+    }
+
     /// 工程ごとの平均（実測。無ければ目安）を足した見込み（分）
     func estimateMinutes() -> Int {
         enabledSteps.reduce(0) { sum, s in
-            let xs = history.flatMap(\.records).filter { $0.stepId == s.id && !$0.skipped && $0.ms > 0 && $0.ms <= DAY }.map(\.ms)
-            if !xs.isEmpty { return sum + Int((xs.reduce(0, +) / EpochMs(xs.count) + MINUTE / 2) / MINUTE) }
+            if let a = average(s) { return sum + Int((a.ms + MINUTE / 2) / MINUTE) }
             return sum + (s.plannedMinutes ?? 0)
         }
     }
@@ -54,6 +60,18 @@ struct NightRoutine: Codable, Equatable {
         let day = time.startOfDay(at)
         if let m = startMinute, m < Self.lateUntil { return day }
         return time.minutesOfDay(at) < Self.lateUntil ? time.addDays(day, -1) : day
+    }
+
+    /// 画面で見せる「次の夜」：始める時刻を6時間まで過ぎた今夜の分か、その次の対象日
+    func upcoming(now: EpochMs, time: DomainTime) -> (day: EpochMs, at: EpochMs)? {
+        guard let m = startMinute else { return nil }
+        let day = nightDay(of: now, time: time), at = day + EpochMs(m) * MINUTE
+        if weekdays.contains(time.weekday(day)), now < at + 6 * HOUR { return (day, at) }
+        return nextStart(after: now, time: time).map { (time.startOfDay($0), $0) }
+    }
+    /// その日の夜を最後まで終えたか
+    func finished(day: EpochMs, time: DomainTime) -> Bool {
+        history.contains { $0.cancelledAt == nil && nightDay(of: $0.startedAt, time: time) == day }
     }
 
     /// 今夜の分の最後の記録（中断も含む）
@@ -100,7 +118,7 @@ extension AppModel {
     }
 
     /// カレンダーの「夜の準備」（始めた夜の自動のタスク）を、夜の進み具合に合わせる。0時をまたいでも始めた夜の分を使う
-    private func nightTaskAction(_ a: TaskAction, startedAt: EpochMs) {
+    func nightTaskAction(_ a: TaskAction, startedAt: EpochMs) {
         guard let t = nightTask(startedAt: startedAt) else { return }
         if a == .start && t.status != .notStarted { return }
         if a == .finish && t.isDone { return }
@@ -129,7 +147,7 @@ extension AppModel {
         let finished = run.finishedAt != nil
         if finished {
             r.history.insert(run, at: 0)
-            r.history = Array(r.history.prefix(30))
+            r.history = Array(r.history.prefix(MorningRoutine.historyLimit))
             r.active = nil
         } else {
             r.active = run
@@ -151,7 +169,7 @@ extension AppModel {
         guard var run = r.active else { return }
         run.cancelledAt = now
         r.history.insert(run, at: 0)
-        r.history = Array(r.history.prefix(30))
+        r.history = Array(r.history.prefix(MorningRoutine.historyLimit))
         r.active = nil
         saveNight(r)
         // カレンダーのタスクも実行中のまま残さない。この夜に始めた分は開始を取り消し、それより前からの分は一時停止にする

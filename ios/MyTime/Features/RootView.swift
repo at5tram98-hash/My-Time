@@ -7,7 +7,7 @@ enum AppTab: String, Hashable { case calendar, tasks, more }
 /// その他タブの中で開く画面
 enum MoreRoute: Hashable { case review, settings, dayPlan, employers, payroll, specSettings, live, autoDelete }
 /// タスクタブの中の画面（朝・清掃はタスクとして扱う）
-enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings, night, nightRun, deviceControl, focusRecords }
+enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings, night, nightRun, deviceControl, focusRecords, review }
 
 /// 開くシート（下から出る画面）
 enum SheetRoute: Identifiable, Hashable {
@@ -309,7 +309,7 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(400))
                 let route = args[i + 1]
                 if args.contains("-inMemory"),
-                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night, "deviceControl": .deviceControl][route] {
+                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night, "deviceControl": .deviceControl, "review": .review][route] {
                     router.openTasks(center)
                 } else if route == "recurEvent" {
                     // 毎日の繰り返しの予定を作って、明日の回を開く（中止の確認用）

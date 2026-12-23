@@ -326,7 +326,7 @@ struct EditorView: View {
 
     /// オプションに入っている項目の数
     private var optionCount: Int {
-        [color != nil, !category.isEmpty, flagged, !meetingUrl.isEmpty, !links.isEmpty, !notes.isEmpty, hideAfterEnd, hasDeadline && spec != nil, kind == .task && taskCalendarId != nil].filter { $0 }.count
+        [color != nil, !category.isEmpty, flagged, !meetingUrl.isEmpty, !links.isEmpty, !notes.isEmpty, hideAfterEnd, hasDeadline, kind == .task && taskCalendarId != nil].filter { $0 }.count
     }
 
     private var hasSpecial: Bool { spec != nil || studioType != nil }
@@ -701,7 +701,7 @@ struct EditorView: View {
             }
         }
         // 締切は種類を選んだタスクだけ（選んでいないときは出さない）
-        if kind == .task && spec != nil && !(spec?.isExamLike ?? false) {
+        if kind == .task && (spec != nil || hasDeadline) && !(spec?.isExamLike ?? false) {
             Section {
                 Toggle(isOn: $hasDeadline.animation()) { rowLabel("締切", "flag.checkered", .red) }
                 if hasDeadline { DatePicker("締切", selection: $deadline) }
@@ -1322,7 +1322,9 @@ struct EditorView: View {
             }
             e.recurrence = rule
             e.hideAfterEnd = !allDay && rule == nil ? hideAfterEnd : false
-            if isShiftKind { e.employerId = employerId }
+            // 種類を変えたら、前の種類だけの情報（勤務先・授業）を残さない
+            if isShiftKind { e.employerId = employerId } else if loadedSpec == .shift { e.employerId = nil }
+            if !isClassKind && loadedSpec == .class { e.classInfo = nil }
             if isClassKind {
                 var ci = e.classInfo?.objectValue ?? [:]
                 ci["subjectName"] = .string(subjectName.trimmingCharacters(in: .whitespaces).isEmpty ? name : subjectName.trimmingCharacters(in: .whitespaces))
@@ -1415,6 +1417,8 @@ struct EditorView: View {
             if onDay != nil || t.extra?["onDay"] != nil {
                 t.extra = (t.extra ?? .object([:])).merging(.object(["onDay": onDay.map { .number(Double($0)) } ?? .null]))
             }
+            // 種類を決めていないタスクの締切
+            if hasDeadline && spec == nil { t.assignment = (t.assignment ?? .object([:])).merging(.object(["deadline": .number(Double(model.time.ms(deadline)))])) }
             if !hasDeadline, t.assignment != nil, var a = t.assignment?.objectValue { a["deadline"] = .null; t.assignment = .object(a) }
             let newId = t.id
             // アシスタントが読み取った作業枠も一緒に作る（締切を早めたら、その後の枠は作らない。時刻を決めたら作らない）

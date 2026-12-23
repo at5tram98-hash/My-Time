@@ -15,8 +15,9 @@ extension AppModel {
 
     /// その日の朝をもう始めたか（朝の準備の記録・朝のタスクの状態のどちらか）
     func morningStarted(on day: EpochMs) -> Bool {
-        if let a = morning.active, time.isSameDay(a.startedAt, day) { return true }
-        if morning.history.contains(where: { time.isSameDay($0.startedAt, day) }) { return true }
+        let m = morning
+        if let a = m.active, time.isSameDay(a.startedAt, day) { return true }
+        if m.history.contains(where: { time.isSameDay($0.startedAt, day) }) { return true }
         return tasks.contains {
             $0.specType == .morning && $0.plannedStart.map { time.isSameDay($0, day) } == true && ($0.status != .notStarted || $0.actualStart != nil)
         }
@@ -26,7 +27,10 @@ extension AppModel {
     func scheduledMorningPlan(on day: EpochMs) -> MorningPlan? {
         let day = time.startOfDay(day)
         var plan = morningPlanning(on: day).plan
-        guard let t = morningTask(on: day), let s = t.plannedStart else { return plan }
+        guard let t = morningTask(on: day), let s = t.plannedStart else {
+            // 「この日の朝は要らない」と消した日は、集中モード・知らせも出さない（起床アラームと同じ）
+            return repo.isAutoMorningSkipped(day: day, time: time) ? nil : plan
+        }
         // 自動で置いたまま（動かしていない）ならそのまま
         if t.isAutoMorning && MorningAuto.canReposition(t), plan != nil { return plan }
         let e = t.plannedEnd ?? s + EpochMs(max(0, morning.estimate().minutes)) * MINUTE

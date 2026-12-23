@@ -127,19 +127,23 @@ struct MoreScreen: View {
     /// 直近7日の作業（分）・連続して作業か完了がある日数・今週（月曜から）の合計
     private func weekStats() -> WeekStats {
         let today = model.time.startOfDay(model.now)
-        func worked(_ d0: EpochMs) -> Int {
-            let d1 = model.time.addDays(d0, 1)
-            var ms: EpochMs = 0
-            for t in model.analysisTasks { for iv in t.intervals { let s = max(iv.start, d0), e = min(iv.end ?? model.now, d1); if e > s { ms += e - s } } }
-            return Int(ms / MINUTE)
+        // 全タスクは1回だけ見て、日ごとの作業（ミリ秒）と完了の数にする（開くたびに何百回も数え直さない）
+        var ms: [EpochMs: EpochMs] = [:], count: [EpochMs: Int] = [:]
+        let oldest = model.time.addDays(today, -366), now = model.now
+        for t in model.analysisTasks {
+            for iv in t.intervals {
+                let end = min(iv.end ?? now, now)
+                var s = max(iv.start, oldest)
+                while s < end {
+                    let d = model.time.startOfDay(s), next = model.time.addDays(d, 1)
+                    ms[d, default: 0] += min(end, next) - s
+                    s = next
+                }
+            }
+            if let at = t.status == .done ? t.actualEnd : (t.checked ? t.checkedAt : nil), at >= oldest { count[model.time.startOfDay(at), default: 0] += 1 }
         }
-        func done(_ d0: EpochMs) -> Int {
-            let d1 = model.time.addDays(d0, 1)
-            return model.analysisTasks.filter { t in
-                guard let at = t.status == .done ? t.actualEnd : (t.checked ? t.checkedAt : nil) else { return false }
-                return at >= d0 && at < d1
-            }.count
-        }
+        func worked(_ d: EpochMs) -> Int { Int((ms[d] ?? 0) / MINUTE) }
+        func done(_ d: EpochMs) -> Int { count[d] ?? 0 }
         let minutes = (0..<7).reversed().map { worked(model.time.addDays(today, -$0)) }
         var streak = 0
         // 今日まだ何もしていなくても、昨日まで続いていれば数える

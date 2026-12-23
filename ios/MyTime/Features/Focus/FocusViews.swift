@@ -67,6 +67,10 @@ struct FocusCover: View {
             Button("完了して制限を解除") { focus.complete(model: model) }
             Button("まだ続ける", role: .cancel) {}
         }
+        // 保存できなかったとき：制限は続いたまま、理由をこの画面で伝える
+        .alert("できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK", role: .cancel) { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
     }
 
     private func hasSteps(_ t: FocusTarget) -> Bool {
@@ -76,8 +80,8 @@ struct FocusCover: View {
     /// 予定の長さに対する進み（輪）と、経過時間
     private func dial(_ target: FocusTarget) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            let now = model.time.ms(ctx.date)
-            let ratio = min(1, max(0, Double(now - target.since) / Double(max(MINUTE, target.until - target.since))))
+            let now = model.time.ms(ctx.date), begin = EpochMs(focus.session?.startedAt ?? Double(target.since))
+            let ratio = min(1, max(0, Double(now - begin) / Double(max(MINUTE, target.until - begin))))
             let over = Int((now - target.until) / MINUTE)
             ZStack {
                 Circle().stroke(.white.opacity(0.12), lineWidth: 12)
@@ -86,7 +90,7 @@ struct FocusCover: View {
                     .animation(reduceMotion ? nil : .smooth, value: ratio)
                 VStack(spacing: 6) {
                     Image(systemName: target.symbol).font(.title2.weight(.semibold)).foregroundStyle(target.tint).brightness(0.15)
-                    Text(FocusTime.clock(now - target.since)).font(.system(size: 52, weight: .semibold, design: .rounded)).monospacedDigit()
+                    Text(FocusTime.clock(now - begin)).font(.system(size: 52, weight: .semibold, design: .rounded)).monospacedDigit()
                         .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText())
                         .accessibilityIdentifier("focusElapsed")
                     Text(over > 0 ? "予定を\(durationLabel(over))過ぎています" : "経過").font(.footnote).foregroundStyle(.white.opacity(0.6)).monospacedDigit()

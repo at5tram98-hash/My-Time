@@ -459,6 +459,7 @@ struct CleaningSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var summary: CleaningSession?
     @State private var tap = 0
+    @State private var confirmCancel = false
     @State private var confirmFinish = false
     @State private var onlyRemaining = false
     @State private var lastChange: Change?
@@ -567,6 +568,21 @@ struct CleaningSessionView: View {
         }
         .navigationTitle(model.cleaning.active != nil ? "清掃中" : "清掃の記録")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let s = model.cleaning.active {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("この清掃をやめる", systemImage: "xmark.circle", role: .destructive) { confirmCancel = true }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("清掃のメニュー")
+                        .confirmationDialog("この清掃をやめますか？", isPresented: $confirmCancel, titleVisibility: .visible) {
+                            if s.results.values.contains(.yes) { Button("済んだ分だけ記録する") { finish() } }
+                            Button("記録せずにやめる", role: .destructive) { if model.cancelCleaning(sessionID: s.id) { dismiss() } }
+                            Button("続ける", role: .cancel) {}
+                        }
+                }
+            }
+        }
         .sensoryFeedback(.selection, trigger: tap)
         .sensoryFeedback(.success, trigger: summary?.id)
         .confirmationDialog("まだの箇所があります", isPresented: $confirmFinish, titleVisibility: .visible) {

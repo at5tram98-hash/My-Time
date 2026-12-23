@@ -24,6 +24,9 @@ struct WeekTimeline: View {
     /// 日ごとの予定・タスクと並び（データが変わらない間は使い回す）
     @State private var cache = DayCache()
     @State private var hourHeight: CGFloat = 52
+    /// 縦の位置（描き直しを起こさない入れ物）
+    @State private var spot = Spot()
+    private final class Spot { var top: CGFloat = 0; var height: CGFloat = 0 }
     @State private var tick = 0
     static let gutter: CGFloat = 44
     /// 縦に広げたときの1時間の高さ
@@ -59,6 +62,14 @@ struct WeekTimeline: View {
                             .clipped()
                         }
                         .background(alignment: .topLeading) { gridLines }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("weekScroll")).minY } action: { spot.top = $0 }
+                    }
+                    .coordinateSpace(name: "weekScroll")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spot.height = $0 }
+                    // 縦の倍率が変わっても、まん中に見ていた時刻のまま
+                    .onChange(of: hourHeight) { old, _ in
+                        let h = Int(((spot.height / 2 - spot.top) / old).rounded(.down))
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85)) { proxy.scrollTo("w\(max(0, min(23, h)))", anchor: .center) }
                     }
                     // 浮かぶタブバー・ボタンの下に 23時台が隠れないように
                     .contentMargins(.bottom, 140, for: .scrollContent)

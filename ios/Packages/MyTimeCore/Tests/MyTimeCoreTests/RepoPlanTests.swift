@@ -14,6 +14,14 @@ final class RepoPlanTests: XCTestCase {
         try! repo.ensureDefaults()
     }
 
+    /// 種類の決まらないタスクでも、読み取った締切を落とさない
+    func testUntypedTaskKeepsDeadline() throws {
+        let c = Candidate(id: "c", entity: .task, spec: nil, title: "書類を出す", start: nil, end: nil, due: at(17, 0, 2), estimateMinutes: nil,
+                          timeCertain: true, reasons: [], details: [:], allDay: false, prep: [], sessions: [], workplace: nil, employerId: nil)
+        _ = try repo.createFromCandidates([c])
+        XCTAssertEqual(repo.tasks().first { $0.title == "書類を出す" }?.deadline, at(17, 0, 2))
+    }
+
     func testCreateFromTextSavesEventPrepAndSessions() throws {
         let ctx = ParseContext(now: at(10), time: time)
         guard case .create(let a, _) = parseInput("土曜日はGU 18:30〜22:00、時給1,300円", ctx: ctx),

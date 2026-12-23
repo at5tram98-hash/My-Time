@@ -25,6 +25,8 @@ struct FocusSession: Codable, Equatable, Identifiable {
     var title: String
     var startedAt: Double
     var until: Double?
+    /// 予定の開始（前の集中と重なって startedAt が後ろへずれても、アラームはこちらで見分ける）
+    var scheduledAt: Double?
 }
 
 enum FocusShared {

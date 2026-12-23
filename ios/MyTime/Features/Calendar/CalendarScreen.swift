@@ -165,7 +165,7 @@ struct CalendarScreen: View {
             .alert("この日の計画は承認済みです", isPresented: $planNotice) {
                 Button("OK", role: .cancel) {}
             } message: { Text("追加する内容は、予定・タスクのレーンに入れられます。") }
-            .onChange(of: router.calendarDayRequest) { _, requested in
+            .onChange(of: router.calendarDayRequest, initial: true) { _, requested in
                 guard let requested else { return }
                 // タスクから「カレンダーで見る」：その時刻まで送る
                 let time = router.calendarTimeRequest

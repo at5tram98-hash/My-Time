@@ -396,10 +396,16 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
         return true
     }
 
+    /// 残しておく記録の数（ふり返りで8週前まで見られるように）
+    public static let historyLimit = 80
+    /// 実測として平均に入れる上限。完了を押し忘れて何時間も経った分は、見込みを壊すので入れない
+    public static func plausibleLimit(planned: Int?) -> EpochMs { EpochMs(max(180, max(0, min(288, planned ?? 0)) * 5)) * MINUTE }
+
     /// 工程ごとの平均（実測のみ。スキップした回は数えない）。記録が無ければ nil
     public func average(stepId: String) -> (ms: EpochMs, count: Int)? {
+        let limit = Self.plausibleLimit(planned: steps.first { $0.id == stepId }?.plannedMinutes)
         let xs = history.filter { $0.cancelledAt == nil }.flatMap(\.records)
-            .filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 && $0.ms <= DAY }.map(\.ms)
+            .filter { $0.stepId == stepId && !$0.skipped && $0.ms > 0 && $0.ms <= limit }.map(\.ms)
         guard !xs.isEmpty else { return nil }
         return (xs.reduce(0, +) / EpochMs(xs.count), xs.count)
     }
@@ -428,7 +434,7 @@ public struct MorningRoutine: Codable, Hashable, Sendable {
         guard let r = active, r.finishedAt != nil else { return }
         history.removeAll { $0.id == r.id }
         history.insert(r, at: 0)
-        if history.count > 60 { history.removeLast(history.count - 60) }
+        if history.count > MorningRoutine.historyLimit { history.removeLast(history.count - MorningRoutine.historyLimit) }
         active = nil
     }
 

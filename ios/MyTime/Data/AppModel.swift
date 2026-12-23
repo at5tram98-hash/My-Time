@@ -41,6 +41,9 @@ final class AppModel {
     /// 種類ごとのカレンダーへの出し方（normal / quiet / hidden）。設定を読み直すたびに作る
     private(set) var specDisplay: [SpecTypeId: String] = [:]
 
+    /// 朝・夜・清掃などの設定の、読み取った値（設定を読み直すたびに捨てる）
+    @ObservationIgnored var lifeCache: [String: Any] = [:]
+
     /// 直前の操作（画面には出さない。iPhone を振ると取り消せる）
     var toast: Toast?
     var errorMessage: String?
@@ -105,6 +108,7 @@ final class AppModel {
         belongingsCatalog = (try? repo.belongingsSnapshot(time: time)) ?? BelongingsBook()
         studioTypes = repo.studioTypes()
         settings = repo.settings()
+        lifeCache = [:]
         wakeRule = SmartWakeSettings.read(beta: BetaSettings.isEnabled)
         var disp: [SpecTypeId: String] = [:]
         for (k, v) in settings.raw["iosSpecSettings"]?.objectValue ?? [:] {

@@ -138,4 +138,19 @@ final class ClaudeFocusUITests: XCTestCase {
         if sb.buttons["開く"].exists { sb.buttons["開く"].tap() } else { app.activate() }
         XCTAssertTrue(app.buttons["focusComplete"].waitForExistence(timeout: 30), "時刻になっても始まらない"); shot("alarm-cover")
     }
+    /// My Work：カードの中で工程を進める・今週のふり返り・並び順の設定を1回で通す
+    func testMyWorkFlowAndReview() {
+        launch(["-tab", "tasks", "-route", "night"])
+        let start = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "始める")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 8)); start.tap(); sleep(2)
+        // 夜の実行画面から一覧へ戻る
+        for _ in 0..<2 where !any("flow.review").exists { app.navigationBars.buttons.firstMatch.tap(); sleep(1) }
+        shot("w-run")
+        let done = any("flow.complete")
+        if done.exists { done.tap(); sleep(1); shot("w-step") } else { XCTFail("カードに完了がない") }
+        any("flow.review").tap(); sleep(2); shot("w-review")
+        any("review.prev").tap(); sleep(1); shot("w-review-prev")
+        app.navigationBars.buttons.firstMatch.tap(); sleep(1)
+        app.navigationBars.buttons.element(boundBy: 1).tap(); sleep(1); app.swipeUp(); sleep(1); shot("w-settings")
+    }
 }

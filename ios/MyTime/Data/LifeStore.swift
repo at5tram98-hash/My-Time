@@ -30,7 +30,10 @@ struct EverydayBring: Codable, Equatable {
 extension AppModel {
     func lifeValue<T: Decodable>(_ key: LifeKey, as type: T.Type) -> T? {
         guard let v = settings.raw[key.rawValue], v != .null else { return nil }
-        return try? v.decode(type)
+        if let hit = lifeCache[key.rawValue] as? T { return hit }
+        let value = try? v.decode(type)
+        if let value { lifeCache[key.rawValue] = value }
+        return value
     }
 
     /// 保存する。message を付けると、iPhone を振って元に戻せる
@@ -135,6 +138,20 @@ extension AppModel {
         return ok ? saved : nil
     }
 
+    /// 間違えて始めた清掃をやめる。記録は残さず、この回で始めた清掃タスクは始める前（途中からの分は一時停止）に戻す
+    func cancelCleaning(sessionID: String) -> Bool {
+        updateCleaning { book in
+            guard let session = book.active, session.id == sessionID else {
+                throw RepositoryError("清掃の状態が変わりました。開き直して確認してください")
+            }
+            book.active = nil
+            guard let id = session.taskID, let task = repo.task(id), task.status == .running else { return }
+            let actions = availableActions(task)
+            if (task.actualStart ?? 0) >= session.startedAt - MINUTE, actions.contains(.undoStart) { try repo.taskAction(id, .undoStart) }
+            else if actions.contains(.pause) { try repo.taskAction(id, .pause) }
+        }
+    }
+
     func setCleaningStatus(_ status: CleaningStatus, itemID: String, sessionID: String,
                            expected: CleaningStatus) -> Bool {
         updateCleaning { book in
@@ -235,9 +252,9 @@ extension AppModel {
     }
 
     @discardableResult
-    func completeMorning(runID: String) -> MorningRun? {
+    func completeMorning(runID: String, at end: EpochMs? = nil) -> MorningRun? {
         var result: MorningRun?
-        let at = now
+        let at = end ?? now
         let saved = perform { result = try repo.completeMorning(runID: runID, at: at) }
         return saved ? result : nil
     }

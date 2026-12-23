@@ -256,6 +256,8 @@ enum NotificationScheduler {
         // Device Control：開始の時刻に知らせる（AlarmKit で鳴らせるときは出さない）。
         // アプリを制限できない署名のときは、始まったことに気づけるよう10分後にも1回
         for t in FocusMode.shared.targets(model: model, from: now, to: horizon).prefix(6) {
+            // 同じタスクの「アラーム」の知らせは、こちらにまとめる（同じ時刻に2つ出さない）
+            if case .task(let id) = t.kind { all.removeAll { p in p.at >= t.since && (0..<3).contains { p.id == "alarm\($0):\(id)" } } }
             for k in FocusMode.shared.canShield ? [0] : [0, 10] {
                 all.append(Plan(id: "lock:\(t.id)-\(k)", title: t.title, body: "「作業完了」を押すまで集中モードが続きます",
                                 at: t.since + EpochMs(k) * MINUTE, alarm: true, subtitle: "集中モードの開始"))

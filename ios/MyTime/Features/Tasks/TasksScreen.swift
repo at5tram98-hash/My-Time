@@ -184,6 +184,7 @@ struct TasksScreen: View {
                 case .nightRun: NightRunView()
                 case .deviceControl: DeviceControlView()
                 case .focusRecords: FocusRecordsView()
+                case .review: MyWorkReviewView()
                 }
             }
         }

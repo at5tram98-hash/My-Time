@@ -173,7 +173,7 @@ public extension Repository {
             run.belongingsPending = false
             routine.history.removeAll { $0.id == run.id }
             routine.history.insert(run, at: 0)
-            if routine.history.count > 60 { routine.history.removeLast(routine.history.count - 60) }
+            if routine.history.count > MorningRoutine.historyLimit { routine.history.removeLast(routine.history.count - MorningRoutine.historyLimit) }
             routine.active = nil
             try writeMorningRoutine(routine)
         }
@@ -342,7 +342,7 @@ private extension Repository {
         _ = try writeMorningTransition(task, .finish, at: at, runID: run.id)
         routine.history.removeAll { $0.id == run.id }
         routine.history.insert(run, at: 0)
-        if routine.history.count > 60 { routine.history.removeLast(routine.history.count - 60) }
+        if routine.history.count > MorningRoutine.historyLimit { routine.history.removeLast(routine.history.count - MorningRoutine.historyLimit) }
         if routine.active?.id == run.id { routine.active = nil }
         try writeMorningRoutine(routine)
     }

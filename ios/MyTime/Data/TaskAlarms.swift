@@ -137,8 +137,8 @@ enum AlarmService {
             stillNeeded[TaskAlarms.alarmID(taskId: "cp-" + c.id, at: c.at)] = "cp:\(c.id)@\(c.at)"
         }
         // 集中モードの開始のアラーム：始まってから10分は、鳴っていても消さない（画面を開いたら止める）
-        if let s = FocusShared.session, now - EpochMs(s.startedAt) < 10 * MINUTE {
-            stillNeeded[TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.startedAt))] = "focus:\(s.id)"
+        if let s = FocusShared.session, now - EpochMs(s.scheduledAt ?? s.startedAt) < 10 * MINUTE {
+            stillNeeded[TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt))] = "focus:\(s.id)"
         }
         let current: [Alarm]
         do { current = try manager.alarms } catch {
@@ -227,7 +227,7 @@ enum AlarmService {
     static func stopFocusAlarm() {
         #if canImport(AlarmKit)
         guard #available(iOS 26.0, *), let s = FocusShared.session else { return }
-        try? AlarmManager.shared.stop(id: TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.startedAt)))
+        try? AlarmManager.shared.stop(id: TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.scheduledAt ?? s.startedAt)))
         #endif
     }
 

@@ -20,6 +20,13 @@ struct FocusTarget: Identifiable, Equatable {
     /// 開始と、予定の終わり（目安。過ぎても作業完了まで続く）
     var since: EpochMs
     var until: EpochMs
+    /// 遅れて開いたときも始めるか。予定と朝は、もう終わっていたら始めない。タスクと夜は2時間までは待つ
+    func canStart(at now: EpochMs) -> Bool {
+        switch kind {
+        case .event, .morning: return now < until
+        case .task, .night: return now < max(until, since + 2 * HOUR)
+        }
+    }
 }
 
 /// 終えた集中モードの記録
@@ -43,6 +50,7 @@ final class FocusMode {
     private(set) var session: FocusSession?
     /// 集中モードの画面を小さくしているか（制限は続く）
     var minimized = false
+    @ObservationIgnored private var startFailed: (id: String, at: EpochMs)?
     private(set) var records: [FocusRecord] = FocusShared.read("focus.records", [FocusRecord].self) ?? []
     private(set) var selection = FocusShared.selection
     private(set) var approved = false
@@ -133,7 +141,7 @@ final class FocusMode {
             out.append(FocusTarget(id: "task:\(task.id)@\(s)", kind: .task(task.id), title: task.title, symbol: "checklist", tint: .blue, since: s, until: task.plannedEnd ?? s + HOUR))
         }
         for o in model.visibleEvents(from: from, to: to) where Self.isOn(o.event.extra) && !o.event.allDay {
-            out.append(FocusTarget(id: "event:\(o.id)", kind: .event(o.id), title: o.title, symbol: "calendar", tint: Color(hex: model.eventColor(o.event)), since: o.start, until: o.end))
+            out.append(FocusTarget(id: "event:\(o.id)#\(o.start)", kind: .event(o.id), title: o.title, symbol: "calendar", tint: Color(hex: model.eventColor(o.event)), since: o.start, until: o.end))
         }
         return out.filter { $0.since >= from && $0.since < to && done[$0.id] == nil }.sorted { ($0.since, $0.id) < ($1.since, $1.id) }
     }
@@ -141,7 +149,7 @@ final class FocusMode {
     /// 続いている集中モードの見せ方（予定・タスクが動いても消えても、始めたときの名前と時刻のまま）
     func currentTarget(model: AppModel) -> FocusTarget? {
         guard let s = session else { return nil }
-        let start = EpochMs(s.startedAt), k = kind(of: s.id)
+        let start = EpochMs(s.scheduledAt ?? s.startedAt), k = kind(of: s.id)
         let look: (String, Color)
         switch k {
         case .morning: look = ("sunrise.fill", .orange)
@@ -158,7 +166,7 @@ final class FocusMode {
         let ref = id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
         if id.hasPrefix("morning:") { return .morning(EpochMs(ref) ?? 0) }
         if id.hasPrefix("night:") { return .night(EpochMs(ref) ?? 0) }
-        if id.hasPrefix("event:") { return .event(ref) }
+        if id.hasPrefix("event:") { return .event(ref.split(separator: "#").first.map(String.init) ?? ref) }
         return .task(ref.split(separator: "@").dropLast().joined(separator: "@"))
     }
 
@@ -180,8 +188,10 @@ final class FocusMode {
         if let s = FocusShared.session, let end = finishedElsewhere(s, model: model) { close(s, at: max(end, EpochMs(s.startedAt)), model: model) }
         // 無ければ、時刻になったものを始める（アプリを後から開いたとき・再起動後もここで戻る）
         if FocusShared.session == nil,
-           let t = targets(model: model, from: now - 12 * HOUR, to: now + 1).first(where: { $0.since >= activated - 5 * MINUTE && now < max($0.until, $0.since + 2 * HOUR) }) {
-            FocusShared.session = FocusSession(id: t.id, title: t.title, startedAt: Double(t.since), until: Double(t.until))
+           let t = targets(model: model, from: now - 12 * HOUR, to: now + 1).first(where: { $0.since >= activated - 5 * MINUTE && $0.canStart(at: now) }) {
+            // 前の集中モードと重なる分は、二重に数えない
+            let begin = max(Double(t.since), min(Double(now), records.first?.endedAt ?? 0))
+            FocusShared.session = FocusSession(id: t.id, title: t.title, startedAt: begin, until: Double(t.until), scheduledAt: Double(t.since))
         }
         let current = FocusShared.session
         if session != current {
@@ -201,7 +211,11 @@ final class FocusMode {
     private func startWork(_ s: FocusSession, model: AppModel) {
         guard case .task(let id) = kind(of: s.id), let t = model.tasks.first(where: { $0.id == id }), t.status == .notStarted,
               t.specType != .morning, t.specType != .cleaning else { return }
-        model.perform { try model.repo.taskAction(id, .start, at: EpochMs(s.startedAt)) }
+        // 保存に失敗したら1分おく（読み直しのたびに試し続けて、画面を固めない）
+        if let f = startFailed, f.id == s.id, model.now - f.at < MINUTE { return }
+        startFailed = (s.id, model.now)
+        let ok = model.perform { try model.repo.taskAction(id, .start, at: EpochMs(s.startedAt)) }
+        if ok { startFailed = nil }
     }
 
     private func finishedElsewhere(_ s: FocusSession, model: AppModel) -> EpochMs? {
@@ -237,7 +251,7 @@ final class FocusMode {
         case .morning(let day):
             if let run = model.morning.active { ok = model.completeMorning(runID: run.id) != nil }
             else if let t = model.morningTask(on: day), !t.isDone { ok = model.perform { try model.repo.taskAction(t.id, .finish) } }
-        case .night: model.finishNight()
+        case .night: ok = model.finishNight(since: EpochMs(s.startedAt))
         case .event: break
         }
         if ok { close(s, at: model.now, model: model) }
@@ -248,6 +262,10 @@ final class FocusMode {
 
     private func close(_ s: FocusSession, at end: EpochMs, model: AppModel) {
         FocusShared.markDone(s.id, at: Double(end))
+        // 続いている間に時刻を少し動かした同じ予定を、終えた直後にもう一度始めない
+        if case .event(let id) = kind(of: s.id) {
+            for t in targets(model: model, from: model.now - 12 * HOUR, to: model.now + 1) where t.kind == .event(id) { FocusShared.markDone(t.id, at: Double(end)) }
+        }
         records.insert(FocusRecord(id: s.id, title: s.title, startedAt: s.startedAt, endedAt: Double(end)), at: 0)
         records = Array(records.prefix(200))
         FocusShared.write("focus.records", records)
@@ -292,9 +310,30 @@ final class FocusMode {
 }
 
 extension AppModel {
-    /// 夜の準備の残りをまとめて終える（済んでいない工程は「飛ばした」として残す）
+    /// 夜の準備をまとめて終える（済んでいない工程は「飛ばした」として残す）。保存は1回だけ。
+    /// 始めていない夜も、since（集中モードの開始）から済ませたものとして記録する。
+    /// 閉じ忘れて何時間も経った分は、最後に進めた時刻で終えたことにする
     @MainActor
-    func finishNight() {
-        for _ in 0..<60 where night.active != nil { advanceNight(skipped: true) }
+    @discardableResult
+    func finishNight(since: EpochMs? = nil) -> Bool {
+        var r = night
+        var run: MorningRun
+        if let a = r.active {
+            run = a
+            let end = a.needsReview(now: now) ? a.stepStartedAt : now
+            while run.finishedAt == nil, run.current != nil { run.complete(now: end, skipped: true) }
+            if run.finishedAt == nil { run.finishedAt = end }
+            r.active = nil
+        } else {
+            let start = since ?? now
+            guard !r.finishedTonight(now: start, time: time) else { return true }
+            run = MorningRun(startedAt: start, steps: [])
+            run.finishedAt = max(start, now)
+        }
+        r.history.insert(run, at: 0)
+        r.history = Array(r.history.prefix(MorningRoutine.historyLimit))
+        guard saveNight(r) else { return false }
+        nightTaskAction(.finish, startedAt: run.startedAt)
+        return true
     }
 }

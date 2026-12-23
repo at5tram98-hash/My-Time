@@ -109,13 +109,19 @@ struct NightHomeView: View {
             }
             if only == .history {
                 Section {
-                    ForEach(n.history.prefix(14), id: \.id) { r in
-                        HStack {
-                            Text(model.time.dayLabel(r.startedAt))
-                            Spacer()
-                            Text(r.cancelledAt != nil ? "中断" : "\(Int(r.elapsed(now: model.now) / MINUTE))分・\(r.measuredCount)/\(r.steps.count)工程")
-                                .foregroundStyle(.secondary).monospacedDigit()
-                        }
+                    let recent = Array(n.history.prefix(14))
+                    let longest = max(1, recent.map { $0.elapsed(now: model.now) }.max() ?? 1)
+                    ForEach(recent, id: \.id) { r in
+                        NavigationLink { MorningRecordView(run: r, night: true) } label: { HStack(spacing: 10) {
+                            Text(model.time.dayLabel(n.nightDay(of: r.startedAt, time: model.time))).frame(width: 96, alignment: .leading)
+                            GeometryReader { g in
+                                Capsule().fill(Color.indigo.gradient.opacity(r.cancelledAt != nil ? 0.4 : 1))
+                                    .frame(width: max(6, g.size.width * CGFloat(r.elapsed(now: model.now)) / CGFloat(longest)))
+                            }
+                            .frame(height: 8)
+                            Text(r.cancelledAt != nil ? "中断" : "\(Int(r.elapsed(now: model.now) / MINUTE))分" + (r.steps.isEmpty ? "" : "・\(r.measuredCount)/\(r.steps.count)"))
+                                .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                        } }
                     }
                 }
             }
@@ -204,6 +210,7 @@ struct NightHomeView: View {
 private struct NightStepEditor: View {
     @State var step: MorningStep
     var onSave: (MorningStep) -> Void
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
@@ -212,6 +219,10 @@ private struct NightStepEditor: View {
                 TextField("まとまり（例：入浴）", text: $step.group)
                 Stepper(value: Binding(get: { step.plannedMinutes ?? 5 }, set: { step.plannedMinutes = $0 }), in: 1...120) {
                     LabeledContent("目安", value: "\(step.plannedMinutes ?? 5)分")
+                }
+                if let a = model.night.average(step) {
+                    LabeledContent("実測の平均", value: "\(formatSeconds(a.ms))（\(a.count)回）")
+                    Text("見込みの時間は、実測があればそちらを使います。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("工程").navigationBarTitleDisplayMode(.inline)

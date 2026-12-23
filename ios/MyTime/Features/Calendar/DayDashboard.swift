@@ -95,11 +95,13 @@ struct DayDashboard: View {
 
     private func prepRows(_ events: [EventOccurrence], _ d0: EpochMs, _ d1: EpochMs) -> [Prep] {
         var out: [Prep] = []
-        if let w = model.autoWakeAlarms.filter({ $0.at >= d0 && $0.at < d1 }).map(\.at).min() {
+        let own = model.morning.alarms.filter { $0.enabled && ($0.weekdays.isEmpty || $0.weekdays.contains(model.time.weekday(d0))) }
+            .map { d0 + EpochMs($0.hour * 60 + $0.minute) * MINUTE }
+        if let w = (own + model.autoWakeAlarms.filter { $0.at >= d0 && $0.at < d1 }.map(\.at)).filter({ $0 >= model.now || !model.time.isSameDay(d0, model.now) }).min() {
             out.append(Prep(title: "起床", symbol: "alarm.fill", tint: .orange, value: model.hm(w), tab: .morning))
         }
         // 今日は、これからの出発だけ
-        if let o = events.first(where: { !$0.event.allDay && ($0.departureTime ?? 0) >= max(d0, model.now) }), let leave = o.departureTime {
+        if let o = events.first(where: { !$0.event.allDay && !model.isOtherPerson($0.event.calendarId) && ($0.departureTime ?? 0) >= max(d0, model.now) }), let leave = o.departureTime {
             out.append(Prep(title: "出発", symbol: "figure.walk", tint: .teal, value: "\(model.hm(leave))・\(o.title)", route: .event(o.id)))
         }
         for f in FocusMode.shared.targets(model: model, from: max(d0, model.now), to: d1).prefix(3) {
@@ -163,12 +165,20 @@ struct DayPressButton<Label: View>: View {
 
     var body: some View {
         Button { if held { held = false } else { action() } } label: { label }
-            .buttonStyle(.plain)
+            // 次に押し始めたときに戻す（長押しのまま長く置いてから離しても、押したことにならない）
+            .buttonStyle(PressReset { held = false })
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
                 held = true; buzz += 1; onHold()
-                Task { try? await Task.sleep(for: .seconds(1)); held = false }
             })
             .sensoryFeedback(.impact(weight: .medium), trigger: buzz)
             .accessibilityAction(named: "Dashboard を開く", onHold)
+    }
+}
+
+private struct PressReset: ButtonStyle {
+    var onPress: () -> Void
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+            .onChange(of: configuration.isPressed) { _, on in if on { onPress() } }
     }
 }

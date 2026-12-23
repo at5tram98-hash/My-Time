@@ -42,6 +42,8 @@ public extension Repository {
                     var t = MTTask.make(title: c.title, kind: kind, now: now, id: newId())
                     if kind == .check { t.checkAt = c.start ?? c.due } else { t.plannedStart = c.start; t.plannedEnd = c.end }
                     t.estimateMinutes = c.estimateMinutes
+                    // 種類の決まらないタスクでも、読み取った締切を落とさない
+                    if specJSON == nil, let due = c.due { t.assignment = .object(["deadline": due.json]) }
                     if let specJSON { t.extra = .object(["spec": specJSON]) }
                     if let sym = c.spec.flatMap({ SPEC_BY_ID[$0]?.symbol }) { t.icon = sym }
                     store.put(.task, id: t.id, json: t.json)
@@ -195,7 +197,7 @@ public extension Repository {
 
     /// 操作履歴（新しい順）
     func history(limit: Int = 200) -> [JSONValue] {
-        Array(store.logs().suffix(max(0, limit)).reversed())
+        store.recentLogs(limit: limit)
     }
 }
 

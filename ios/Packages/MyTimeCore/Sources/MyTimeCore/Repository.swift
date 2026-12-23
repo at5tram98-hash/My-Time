@@ -10,6 +10,8 @@ public protocol RecordStore: AnyObject {
     /// 操作ログ（Web 版 operationLog と同じ形）
     func appendLog(_ entry: JSONValue)
     func logs() -> [JSONValue]
+    /// 新しい方から limit 件だけ（新しい順）
+    func recentLogs(limit: Int) -> [JSONValue]
     /// 未同期キュー（Web 版 outbox と同じ形。同期を実装したときにそのまま送れる）
     func appendOutbox(_ entry: JSONValue)
     func outbox() -> [JSONValue]
@@ -23,6 +25,7 @@ public protocol RecordStore: AnyObject {
 
 public extension RecordStore {
     func outboxCount() -> Int { outbox().count }
+    func recentLogs(limit: Int) -> [JSONValue] { Array(logs().suffix(max(0, limit)).reversed()) }
 }
 
 /// メモリ上の保存先（テスト・プレビュー用）
@@ -299,6 +302,12 @@ public final class Repository {
 
     public func deleteSubtask(_ id: String) throws {
         try store.transaction { store.delete(.subtask, id: id); record(.subtask, id, op: "delete", action: "delete") }
+    }
+
+    /// 消したサブタスクを元に戻す
+    public func restoreSubtask(_ s: MTSubtask) throws {
+        guard store.get(.subtask, id: s.id) == nil else { throw RepositoryError("同じIDのサブタスクがあるため、元に戻せません") }
+        try store.transaction { store.put(.subtask, id: s.id, json: s.json); record(.subtask, s.id, op: "put", action: "undoDelete") }
     }
 
     // MARK: 予定

@@ -145,6 +145,7 @@ struct MorningWeekView: View {
 
 struct MorningRecordView: View {
     let run: MorningRun
+    var night = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -165,7 +166,7 @@ struct MorningRecordView: View {
                     LabeledContent(row.element.name, value: row.element.skipped ? "スキップ" : formatSeconds(row.element.ms))
                 }
             }
-            if let end = run.finishedAt {
+            if !night, let end = run.finishedAt {
                 Section {
                     NavigationLink {
                         BelongingsView(checkContext: .morning(runID: run.id, finishedAt: end))
@@ -173,7 +174,7 @@ struct MorningRecordView: View {
                 }
             }
         }
-        .navigationTitle("朝の記録")
+        .navigationTitle(night ? "夜の記録" : "朝の記録")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

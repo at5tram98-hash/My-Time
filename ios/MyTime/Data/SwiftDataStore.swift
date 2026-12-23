@@ -61,6 +61,10 @@ enum MyTimeSchema {
 final class SwiftDataStore: RecordStore {
     let context: ModelContext
     private var inTransaction = false
+    /// 種類ごとの解析済みの中身。1回の保存のあとの読み直しで同じ全件を何度も解析しない。書き込み・巻き戻しで捨てる
+    private var parsed: [EntityName: [JSONValue]] = [:]
+    private var parsedSettings: JSONValue??
+    private func forget() { parsed = [:]; parsedSettings = nil }
 
     init(context: ModelContext) {
         self.context = context
@@ -77,14 +81,20 @@ final class SwiftDataStore: RecordStore {
     }
 
     func all(_ entity: EntityName) -> [JSONValue] {
+        if let hit = parsed[entity] { return hit }
         let name = entity.rawValue
         let d = FetchDescriptor<StoredRecord>(predicate: #Predicate { $0.entityName == name })
-        return ((try? context.fetch(d)) ?? []).compactMap { decode($0.json) }
+        // 読めなかったときは覚えない（次にもう一度読む）
+        guard let rows = try? context.fetch(d) else { return [] }
+        let out = rows.compactMap { decode($0.json) }
+        parsed[entity] = out
+        return out
     }
 
     func get(_ entity: EntityName, id: String) -> JSONValue? { record(entity, id).flatMap { decode($0.json) } }
 
     func put(_ entity: EntityName, id: String, json: JSONValue) {
+        parsed[entity] = nil
         if let r = record(entity, id) {
             r.json = json.data
             r.updatedAt = .now
@@ -95,6 +105,7 @@ final class SwiftDataStore: RecordStore {
     }
 
     func delete(_ entity: EntityName, id: String) {
+        parsed[entity] = nil
         if let r = record(entity, id) { context.delete(r) }
         saveIfNeeded()
     }
@@ -114,6 +125,14 @@ final class SwiftDataStore: RecordStore {
         ((try? context.fetch(FetchDescriptor<StoredLog>(sortBy: [SortDescriptor(\.seq)]))) ?? []).compactMap { decode($0.json) }
     }
 
+    /// 新しい方から limit 件だけ（新しい順）
+    func recentLogs(limit: Int) -> [JSONValue] {
+        var d = FetchDescriptor<StoredLog>(sortBy: [SortDescriptor(\.seq, order: .reverse)])
+        d.fetchLimit = max(0, limit)
+        guard limit > 0 else { return [] }
+        return ((try? context.fetch(d)) ?? []).compactMap { decode($0.json) }
+    }
+
     func appendOutbox(_ entry: JSONValue) {
         context.insert(StoredOutbox(seq: nextSeq(StoredOutbox.self, \.seq), json: entry.data))
         saveIfNeeded()
@@ -129,10 +148,15 @@ final class SwiftDataStore: RecordStore {
     func settings() -> JSONValue? {
         var d = FetchDescriptor<StoredSettings>()
         d.fetchLimit = 1
-        return (try? context.fetch(d))?.first.flatMap { decode($0.json) }
+        if let hit = parsedSettings { return hit }
+        guard let rows = try? context.fetch(d) else { return nil }
+        let out = rows.first.flatMap { decode($0.json) }
+        parsedSettings = .some(out)
+        return out
     }
 
     func putSettings(_ value: JSONValue) {
+        parsedSettings = nil
         var d = FetchDescriptor<StoredSettings>()
         d.fetchLimit = 1
         if let s = (try? context.fetch(d))?.first { s.json = value.data } else { context.insert(StoredSettings(json: value.data)) }
@@ -149,6 +173,7 @@ final class SwiftDataStore: RecordStore {
             lastSaveError = nil
         } catch {
             context.rollback()
+            forget()
             lastSaveError = error
             throw error
         }
@@ -165,6 +190,7 @@ final class SwiftDataStore: RecordStore {
             lastSaveError = nil
         } catch {
             context.rollback()
+            forget()
             lastSaveError = error
             Task { @MainActor in Diagnostics.failure("save", error, context: "設定の保存") }
         }

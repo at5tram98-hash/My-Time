@@ -98,7 +98,9 @@ extension Repository {
     /// It never changes an unrelated task which happens to have reused the identifier.
     public func restoreDeletedTask(_ snapshot: MTTask) throws {
         guard task(snapshot.id) == nil else { throw RepositoryError("同じIDのタスクがあるため、削除を取り消せません") }
-        let deletion = store.logs().last { $0["action"]?.stringValue == "delete" && $0["entity"]?.stringValue == EntityName.task.rawValue && $0["entityId"]?.stringValue == snapshot.id }
+        // 取り消しは直後に行うので、まず新しい記録だけを見る
+        let isDeletion: (JSONValue) -> Bool = { $0["action"]?.stringValue == "delete" && $0["entity"]?.stringValue == EntityName.task.rawValue && $0["entityId"]?.stringValue == snapshot.id }
+        let deletion = store.recentLogs(limit: 100).first(where: isDeletion) ?? store.logs().last(where: isDeletion)
         guard let deleted = deletion?["detail"]?["snapshot"], MTTask(json: deleted).json == snapshot.json else {
             throw RepositoryError("削除したときの記録が変わっているため、元に戻せません")
         }

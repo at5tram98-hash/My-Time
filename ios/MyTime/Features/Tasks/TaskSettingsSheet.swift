@@ -14,6 +14,7 @@ struct TaskSettingsSheet: View {
     @AppStorage("life.showNight") private var showNight = true
     @AppStorage("life.showFocus") private var showFocus = true
     @AppStorage("life.showJob") private var showJob = true
+    @AppStorage("life.order") private var order = ""
 
     var body: some View {
         NavigationStack {
@@ -30,17 +31,21 @@ struct TaskSettingsSheet: View {
                 Section {
                     Toggle(isOn: $showNext) { Label("次にやること", systemImage: "play.circle") }
                     Toggle(isOn: $showLife.animation(.snappy)) { Label("My Work", systemImage: "square.grid.2x2") }
-                    if showLife {
-                        Toggle(isOn: $showMorning) { lifeLabel("朝", "sunrise.fill", .orange) }
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                        Toggle(isOn: $showNight) { lifeLabel("夜", "moon.stars.fill", .indigo) }
-                        Toggle(isOn: $showCleaning) { lifeLabel("清掃", "bubbles.and.sparkles.fill", .teal) }
-                        Toggle(isOn: $showBelongings) { lifeLabel("持ち物センター", "bag.fill", .brown) }
-                        Toggle(isOn: $showFocus) { lifeLabel("集中", "scope", .red) }
-                        Toggle(isOn: $showJob) { lifeLabel("勤務", "briefcase.fill", .green) }
-                    }
                 } header: { Text("一番上に出すもの") } footer: {
-                    Text("出さないものも、なくなりはしません。あとでいつでも戻せます。")
+                    if !showLife { Text("出さないものも、なくなりはしません。あとでいつでも戻せます。") }
+                }
+                if showLife {
+                    Section {
+                        ForEach(LifeTile.ordered(order)) { t in
+                            Toggle(isOn: shown(t)) { lifeLabel(t.title, t.symbol, t.tint) }
+                        }
+                        .onMove { from, to in
+                            var x = LifeTile.ordered(order); x.move(fromOffsets: from, toOffset: to)
+                            order = x.map(\.rawValue).joined(separator: ",")
+                        }
+                    } header: { Text("My Work に出すもの") } footer: {
+                        Text("長押しして動かすと、並び順を変えられます。出さないものも、なくなりはしません。")
+                    }
                 }
             }
             .navigationTitle("タスクの設定")
@@ -51,6 +56,17 @@ struct TaskSettingsSheet: View {
             .sensoryFeedback(.selection, trigger: [sort, grouping])
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func shown(_ t: LifeTile) -> Binding<Bool> {
+        switch t {
+        case .morning: return $showMorning
+        case .night: return $showNight
+        case .cleaning: return $showCleaning
+        case .belongings: return $showBelongings
+        case .focus: return $showFocus
+        case .job: return $showJob
+        }
     }
 
     private func lifeLabel(_ t: String, _ s: String, _ c: Color) -> some View {

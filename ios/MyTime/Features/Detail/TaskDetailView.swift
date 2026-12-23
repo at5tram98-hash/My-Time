@@ -252,7 +252,7 @@ struct TaskDetailView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .swipeActions { Button("削除", role: .destructive) { model.perform { try model.repo.deleteSubtask(s.id) } } }
+                        .swipeActions { Button("削除", role: .destructive) { model.perform("サブタスクを削除しました", undo: { try model.repo.restoreSubtask(s) }) { try model.repo.deleteSubtask(s.id) } } }
                     }
                     HStack(spacing: 12) {
                         Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(tint)
@@ -352,7 +352,7 @@ struct TaskDetailView: View {
             } else if avail.contains(.undoFinish) {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
-            if avail.contains(.undoStart) && task.status == .running && workedMs(task, at: model.now) < 2 * MINUTE {
+            if avail.contains(.undoStart) && task.status == .running && FocusMode.shared.session?.id.hasPrefix("task:\(task.id)@") != true && workedMs(task, at: model.now) < 2 * MINUTE {
                 Button("開始を取り消す") { run(task, .undoStart) }.font(.footnote).buttonStyle(.borderless)
             }
         }
@@ -680,7 +680,10 @@ struct TaskRow: View {
         // 開始と完了は続けて記録するので、数ミリ秒のずれは0とみなす
         let worked = before.intervals.contains { ($0.end ?? .max) - $0.start >= 1000 }
         guard before.status == .done, before.specType != .morning, before.manualProgress == nil, !worked else {
-            model.perform("未完了に戻しました", undo: { try model.repo.taskAction(before.id, .finish) }) { try model.repo.taskAction(before.id, .undoFinish) }
+            model.perform("未完了に戻しました", undo: {
+                // 朝は準備の記録とつながるので操作で戻す。ほかは、完了した時刻も含めて元の姿へ
+                if before.specType == .morning { try model.repo.taskAction(before.id, .finish, at: before.actualEnd) } else { try model.repo.saveTask(before, isNew: false) }
+            }) { try model.repo.taskAction(before.id, .undoFinish) }
             return
         }
         var t = before
