@@ -74,7 +74,7 @@ struct EditorView: View {
     @State private var error: String?
     @State private var keyboardUp = false
     @State private var alarm = false
-    /// スマホをロックする（始めるまで全面の画面と知らせ）
+    /// Device Control（開始の時刻から、作業完了まで選んだアプリを制限する）
     @State private var lockPhone = false
     /// 時刻になったら自動で開始する（種類の設定が既定。タスクごとに選べる）
     @State private var autoStart = false
@@ -478,19 +478,19 @@ struct EditorView: View {
                 }
             }
             if (kind == .task && hasTime && !isCheck) || (kind == .event && !allDay) {
-                Toggle(isOn: $lockPhone) {
+                Toggle(isOn: $lockPhone.animation(.snappy)) {
                     HStack(spacing: 12) {
                         RowIcon(symbol: "lock.iphone", tint: .red)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("スマホをロックする")
-                            if lockPhone {
-                                Text(kind == .task ? "始めるまで全面の画面と知らせ" : "出発するまで全面の画面と知らせ")
-                                    .font(.caption).foregroundStyle(.red)
-                            }
+                            Text("Device Control")
+                            if lockPhone { Text("\(hm(start))から作業完了まで").font(.caption).foregroundStyle(.red) }
                         }
                     }
                 }
                 .tint(.red)
+                .accessibilityIdentifier("editor.deviceControl")
+                .onChange(of: lockPhone) { _, on in if on { Task { await FocusMode.shared.requestAccess() } } }
+                if lockPhone { DeviceControlLink() }
             }
             if kind == .task && hasTime && !isCheck {
                 Toggle(isOn: $autoStart.animation(.snappy)) {

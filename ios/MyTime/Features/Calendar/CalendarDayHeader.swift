@@ -27,6 +27,7 @@ struct CalendarDayHeader: View {
 /// 左右になぞると1週ずつページでめくれ、めくった先の同じ曜日を選ぶ
 struct PagedWeekStrip: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selected: Date
     var now: EpochMs
@@ -110,9 +111,9 @@ struct PagedWeekStrip: View {
                 let on = d == selectedDay
                 let today = model.time.isSameDay(d, now)
                 let weekend = i == 0 || i == 6
-                Button {
+                DayPressButton {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { selected = model.time.date(d) }
-                } label: {
+                } onHold: { router.open(.dashboard(d)) } label: {
                     VStack(spacing: 2) {
                         Text("\(model.time.calendar.component(.day, from: model.time.date(d)))")
                             .font(.title3.weight(on || today ? .semibold : .regular)).monospacedDigit()
@@ -135,7 +136,6 @@ struct PagedWeekStrip: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel(model.time.dayLabel(d) + (today ? "、今日" : ""))
                 .accessibilityAddTraits(on ? .isSelected : [])
             }

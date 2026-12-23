@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000101 /* MyTimeCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000601 /* MyTimeCore */; };
 		B10000000000000000000101 /* MyTimeWidgetsExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000201 /* MyTimeWidgetsExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D10000000000000000000101 /* MyTimeFocusMonitor.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D10000000000000000000201 /* MyTimeFocusMonitor.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -26,6 +27,13 @@
 			remoteGlobalIDString = A10000000000000000000701;
 			remoteInfo = MyTime;
 		};
+		D10000000000000000000A51 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D10000000000000000000701;
+			remoteInfo = MyTimeFocusMonitor;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -36,6 +44,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				B10000000000000000000101 /* MyTimeWidgetsExtension.appex in Embed Foundation Extensions */,
+				D10000000000000000000101 /* MyTimeFocusMonitor.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -47,6 +56,7 @@
 		A10000000000000000000202 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		C10000000000000000000201 /* MyTimeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MyTimeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000201 /* MyTimeWidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTimeWidgetsExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D10000000000000000000201 /* MyTimeFocusMonitor.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MyTimeFocusMonitor.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -68,6 +78,16 @@
 		C10000000000000000000301 /* MyTimeUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = MyTimeUITests;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000301 /* FocusShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = FocusShared;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000302 /* MyTimeFocusMonitor */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MyTimeFocusMonitor;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -95,6 +115,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D10000000000000000000401 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -104,6 +131,8 @@
 				A10000000000000000000301 /* MyTime */,
 				B10000000000000000000301 /* Shared */,
 				B10000000000000000000302 /* MyTimeWidgets */,
+				D10000000000000000000301 /* FocusShared */,
+				D10000000000000000000302 /* MyTimeFocusMonitor */,
 				C10000000000000000000301 /* MyTimeUITests */,
 				A10000000000000000000503 /* Config */,
 				A10000000000000000000502 /* Products */,
@@ -115,6 +144,7 @@
 			children = (
 				A10000000000000000000201 /* My Time.app */,
 				B10000000000000000000201 /* MyTimeWidgetsExtension.appex */,
+				D10000000000000000000201 /* MyTimeFocusMonitor.appex */,
 				C10000000000000000000201 /* MyTimeUITests.xctest */,
 			);
 			name = Products;
@@ -144,10 +174,12 @@
 			);
 			dependencies = (
 				B10000000000000000000A52 /* PBXTargetDependency */,
+				D10000000000000000000A52 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000301 /* MyTime */,
 				B10000000000000000000301 /* Shared */,
+				D10000000000000000000301 /* FocusShared */,
 			);
 			name = MyTime;
 			packageProductDependencies = (
@@ -199,6 +231,27 @@
 			productReference = C10000000000000000000201 /* MyTimeUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		D10000000000000000000701 /* MyTimeFocusMonitor */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D10000000000000000000902 /* Build configuration list for PBXNativeTarget "MyTimeFocusMonitor" */;
+			buildPhases = (
+				D10000000000000000000801 /* Sources */,
+				D10000000000000000000401 /* Frameworks */,
+				D10000000000000000000802 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D10000000000000000000301 /* FocusShared */,
+				D10000000000000000000302 /* MyTimeFocusMonitor */,
+			);
+			name = MyTimeFocusMonitor;
+			productName = MyTimeFocusMonitor;
+			productReference = D10000000000000000000201 /* MyTimeFocusMonitor.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -213,6 +266,9 @@
 						CreatedOnToolsVersion = 16.0;
 					};
 					B10000000000000000000701 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					D10000000000000000000701 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 					C10000000000000000000701 = {
@@ -240,6 +296,7 @@
 			targets = (
 				A10000000000000000000701 /* MyTime */,
 				B10000000000000000000701 /* MyTimeWidgetsExtension */,
+				D10000000000000000000701 /* MyTimeFocusMonitor */,
 				C10000000000000000000701 /* MyTimeUITests */,
 			);
 		};
@@ -261,6 +318,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		C10000000000000000000802 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D10000000000000000000802 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -291,6 +355,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D10000000000000000000801 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -303,6 +374,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000701 /* MyTime */;
 			targetProxy = C10000000000000000000A51 /* PBXContainerItemProxy */;
+		};
+		D10000000000000000000A52 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D10000000000000000000701 /* MyTimeFocusMonitor */;
+			targetProxy = D10000000000000000000A51 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -366,10 +442,12 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "$(MT_ENTITLEMENTS_$(MYTIME_DEVICE_CONTROL))";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = 8S6YMR6M84;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(MT_LEFT_OUT_$(MYTIME_DEVICE_CONTROL))";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "My Time";
@@ -400,10 +478,12 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "$(MT_ENTITLEMENTS_$(MYTIME_DEVICE_CONTROL))";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = 8S6YMR6M84;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(MT_LEFT_OUT_$(MYTIME_DEVICE_CONTROL))";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "My Time";
@@ -526,6 +606,68 @@
 			};
 			name = Release;
 		};
+		D10000000000000000000A03 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000202 /* Base.xcconfig */;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = "$(MYTIME_DEVICE_CONTROL)";
+				CODE_SIGN_ENTITLEMENTS = "$(MT_ENTITLEMENTS_$(MYTIME_DEVICE_CONTROL))";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = 8S6YMR6M84;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/FocusMonitor-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "My Time";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MYTIME_BUNDLE_ID).focus";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		D10000000000000000000A04 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000202 /* Base.xcconfig */;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = "$(MYTIME_DEVICE_CONTROL)";
+				CODE_SIGN_ENTITLEMENTS = "$(MT_ENTITLEMENTS_$(MYTIME_DEVICE_CONTROL))";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				DEVELOPMENT_TEAM = 8S6YMR6M84;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/FocusMonitor-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "My Time";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MYTIME_BUNDLE_ID).focus";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -561,6 +703,15 @@
 			buildConfigurations = (
 				C10000000000000000000A03 /* Debug */,
 				C10000000000000000000A04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D10000000000000000000902 /* Build configuration list for PBXNativeTarget "MyTimeFocusMonitor" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D10000000000000000000A03 /* Debug */,
+				D10000000000000000000A04 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

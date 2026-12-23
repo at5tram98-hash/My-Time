@@ -44,6 +44,10 @@ struct MoreScreen: View {
                 }
 
                 Section {
+                    NavigationLink { DeviceControlView() } label: {
+                        LayerRow(title: "Device Control", symbol: "lock.iphone", tint: .red, value: FocusMode.shared.statusText)
+                    }
+                    .accessibilityIdentifier("more.deviceControl")
                     NavigationLink { NoticeHub() } label: {
                         LayerRow(title: "通知と音", symbol: "bell.badge.fill", tint: .red, value: model.notificationsEnabled ? "オン" : "オフ")
                     }

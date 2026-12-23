@@ -58,7 +58,7 @@ struct TasksScreen: View {
                                 .listRowInsets(EdgeInsets())
                                 .listRowBackground(Color.clear)
                         } header: {
-                            Label("マイワーク", systemImage: "square.grid.2x2.fill")
+                            Label("My Work", systemImage: "square.grid.2x2.fill")
                                 .font(.subheadline.weight(.bold)).foregroundStyle(.primary).textCase(nil)
                         }
                     }
@@ -182,6 +182,8 @@ struct TasksScreen: View {
                 case .belongings: BelongingsView()
                 case .night: NightHomeView()
                 case .nightRun: NightRunView()
+                case .deviceControl: DeviceControlView()
+                case .focusRecords: FocusRecordsView()
                 }
             }
         }
@@ -734,7 +736,7 @@ struct TasksScreen: View {
     }
 
     private func matches(_ t: MTTask, _ f: Filter) -> Bool {
-        // 朝・夜・清掃・持ち物の確認はマイワーク（上のタイル）で扱う。ふつうのタスクの一覧には並べない（済みの一覧には残す）
+        // 朝・夜・清掃・持ち物の確認はMy Work（上のタイル）で扱う。ふつうのタスクの一覧には並べない（済みの一覧には残す）
         if f != .done && (t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .cleaning) { return false }
         switch f {
         case .open: return !t.isDone

@@ -242,8 +242,8 @@ enum NotificationScheduler {
                 }
             }
             // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
-            // （「スマホをロックする」がオンなら、同じ時刻にロックの催促が届くので出さない）
-            if Prefs.bool(Prefs.morningNudge, true) && !Prefs.bool(PhoneLock.morningKey, true) {
+            // （Device Control がオンなら、同じ時刻に集中モードの知らせが届くので出さない）
+            if Prefs.bool(Prefs.morningNudge, true) && !Prefs.bool(FocusMode.morningKey, true) {
                 let startedToday = model.morningStarted(on: day)
                 for (i, after) in [10, 20].enumerated() where !startedToday {
                     let at = plan.start + EpochMs(after) * MINUTE
@@ -253,19 +253,12 @@ enum NotificationScheduler {
                 }
             }
         }
-        // スマホをロックする：始めるまで、2分おきに鳴らし続ける（始めたら次の予約で消える）
-        // 全部の回を予約するのは、いちばん近い1つだけ。その先は最初と10分後の2回にして、予定の通知の枠を残す
-        let lastNag = EpochMs((PhoneLock.nagCount - 1) * PhoneLock.nagEvery) * MINUTE
-        let locks = PhoneLock.windows(model: model, from: now, to: horizon).filter { $0.since + lastNag > now }
-        for (i, w) in locks.prefix(3).enumerated() {
-            let rounds = i == 0 ? Array(0..<PhoneLock.nagCount) : [0, 10 / PhoneLock.nagEvery]
-            let rest = PhoneLock.snoozeEnd(w.id)
-            for k in rounds {
-                let at = w.since + EpochMs(k * PhoneLock.nagEvery) * MINUTE
-                // 「あとで」で休んでいる間は鳴らさない
-                guard at > now, at < w.until, at >= rest else { continue }
-                all.append(Plan(id: "lock:\(w.id)-\(k)", title: w.title, body: w.subtitle + (k > 0 ? "（\(k * PhoneLock.nagEvery)分過ぎ）" : ""),
-                                at: at, alarm: true, subtitle: k == 0 ? "スマホをロックする" : "まだ始めていません"))
+        // Device Control：開始の時刻に知らせる（AlarmKit で鳴らせるときは出さない）。
+        // アプリを制限できない署名のときは、始まったことに気づけるよう10分後にも1回
+        for t in FocusMode.shared.targets(model: model, from: now, to: horizon).prefix(6) {
+            for k in FocusMode.shared.canShield ? [0] : [0, 10] {
+                all.append(Plan(id: "lock:\(t.id)-\(k)", title: t.title, body: "「作業完了」を押すまで集中モードが続きます",
+                                at: t.since + EpochMs(k) * MINUTE, alarm: true, subtitle: "集中モードの開始"))
             }
         }
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
@@ -273,6 +266,7 @@ enum NotificationScheduler {
             let c = AlarmService.confirmed
             if p.id.hasPrefix("alarm"), let tid = p.id.split(separator: ":", maxSplits: 1).last,
                let t = model.tasks.first(where: { $0.id == tid }), let at = alarmTime(t) { return c.contains("task:\(t.id)@\(at)") }
+            if p.id.hasPrefix("lock:"), p.id.hasSuffix("-0") { return c.contains("focus:" + p.id.dropFirst(5).dropLast(2)) }
             if p.id.hasPrefix("cpalarm:") { return c.contains("cp:" + p.id.dropFirst("cpalarm:".count)) }
             if p.id.hasPrefix("morning:"), let aid = p.id.dropFirst("morning:".count).split(separator: "@").first { return c.contains("morning:\(aid)") }
             return false

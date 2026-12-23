@@ -30,7 +30,7 @@ struct MorningHomeView: View {
     @AppStorage(Prefs.myClock) private var myClock = true
     @AppStorage(Prefs.morningFlip) private var morningFlip = true
     @AppStorage(Prefs.morningSpeak) private var morningSpeak = false
-    @AppStorage(PhoneLock.morningKey) private var lockMorning = true
+    @AppStorage(FocusMode.morningKey) private var lockMorning = true
     /// 自動の起床アラームを編集している日
     @State private var editingWakeDay: EpochMs?
     /// 起床アラームだけを出す（朝の画面の「起床アラーム」の行から開く詳細）
@@ -99,19 +99,16 @@ struct MorningHomeView: View {
                     }
                 }
             }
-            // 夜と同じ「スマホをロックする」（準備を始める時刻から、始めるまで全面の画面と知らせ）
             if !detail {
                 Section {
-                    Toggle(isOn: $lockMorning) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 12) { RowIcon(symbol: "lock.iphone", tint: .red); Text("スマホをロックする") }
-                            Text("始めるまで数分おきに鳴らします")
-                                .font(.caption).foregroundStyle(.secondary)
+                    Toggle(isOn: $lockMorning) { LayerRow(title: "Device Control", symbol: "lock.iphone", tint: .red) }
+                        .tint(.red)
+                        .onChange(of: lockMorning) { _, on in
+                            FocusMode.shared.reconcile(model: model); model.scheduleNotifications()
+                            if on { Task { await FocusMode.shared.requestAccess() } }
                         }
-                    }
-                    .tint(.red)
-                    .onChange(of: lockMorning) { _, _ in model.scheduleNotifications() }
-                }
+                    if lockMorning { DeviceControlLink() }
+                } footer: { Text("準備を始める時刻から、作業完了までアプリを制限します。") }
             }
             if alarmsOnly || beta {
             Section {

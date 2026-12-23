@@ -16,6 +16,8 @@ struct MyTimeApp: App {
         #if DEBUG
         if inMemory, ProcessInfo.processInfo.arguments.contains("-resetTestPreferences"), let bundleID = Bundle.main.bundleIdentifier {
             UserDefaults.standard.removePersistentDomain(forName: bundleID)
+            UserDefaults.standard.removePersistentDomain(forName: FocusShared.groupID)
+            FocusShared.defaults.removePersistentDomain(forName: FocusShared.groupID)
         }
         #endif
         var failure: String?
@@ -40,6 +42,8 @@ struct MyTimeApp: App {
                     try V4PreviewData.installLiveEvent(in: model)
                 }
                 if args.contains("-busyFixture") { try V4PreviewData.installBusy(in: model) }
+                if args.contains("-focusSoon") { try V4PreviewData.installFocus(in: model, soon: true) }
+                if args.contains("-focusFixture") { try V4PreviewData.installFocus(in: model) }
                 // 見た目の確認用：明るい・暗いを指定する
                 if let i = args.firstIndex(of: "-theme"), i + 1 < args.count { model.updateSettings { $0.theme = args[i + 1] } }
                 if ProcessInfo.processInfo.arguments.contains("-morningDoneFixture") {

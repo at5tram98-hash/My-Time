@@ -11,7 +11,7 @@ struct NightRoutine: Codable, Equatable {
     var weekdays: Set<Int>
     var active: MorningRun?
     var history: [MorningRun]
-    /// 「スマホをロックする」：始めるまで何度も知らせ、始めたら終わるまでこの画面から離れにくくする
+    /// Device Control：始める時刻から、作業完了まで選んだアプリを制限する（鍵の名前は前の版のまま）
     var lockPhone: Bool
 
     static func template() -> NightRoutine {

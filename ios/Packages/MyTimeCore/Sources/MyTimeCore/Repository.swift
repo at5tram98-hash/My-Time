@@ -193,9 +193,9 @@ public final class Repository {
         }
     }
 
-    public func taskAction(_ id: String, _ action: TaskAction) throws {
+    public func taskAction(_ id: String, _ action: TaskAction, at suppliedAt: EpochMs? = nil) throws {
         guard let t = task(id) else { throw RepositoryError("タスクが見つかりません") }
-        let at = clock()
+        let at = suppliedAt ?? clock()
         if try handleMorningTaskAction(t, action, at: at) { return }
         try apply(try applyTaskAction(t, action, at: at))
     }

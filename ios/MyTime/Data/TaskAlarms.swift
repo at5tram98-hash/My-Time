@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppIntents
 import CryptoKit
 import MyTimeCore
 #if canImport(AlarmKit)
@@ -60,7 +61,7 @@ enum AlarmService {
         // 朝の準備を始めた・自動の起床をオフにしたら、鳴っている・スヌーズ中の起床も止める
         let autoWake = UserDefaults.standard.object(forKey: AppModel.autoWakeKey) as? Bool ?? true
         let keepWake = autoWake && !model.morningStarted(on: model.now)
-        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms, keepRingingWake: keepWake, now: model.now, time: model.time)
+        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms, focus: FocusMode.shared.targets(model: model, from: model.now, to: model.now + 7 * DAY), keepRingingWake: keepWake, now: model.now, time: model.time)
     }
 
     /// 予約した自動の起床（アラームの ID → 鳴らす時刻）。時刻を過ぎると計算の一覧から外れるので、スヌーズ中に見分けるために控える
@@ -74,17 +75,25 @@ enum AlarmService {
     /// 鍵：タスクは "task:ID@時刻"、チェックポイントは "cp:ID@時刻"、朝は "morning:ID"
     static private(set) var confirmed: Set<String> = []
 
-    static func sync(tasks: [MTTask], checkpoints: [Checkpoint], morning: MorningRoutine, wakes: [WakeAlarm] = [], keepRingingWake: Bool = true, now: EpochMs, time: DomainTime) async {
+    static func sync(tasks: [MTTask], checkpoints: [Checkpoint], morning: MorningRoutine, wakes: [WakeAlarm] = [], focus: [FocusTarget] = [], keepRingingWake: Bool = true, now: EpochMs, time: DomainTime) async {
         #if canImport(AlarmKit)
         guard #available(iOS 26.0, *), AlarmManager.shared.authorizationState == .authorized else {
             confirmed = []
             return
         }
         let manager = AlarmManager.shared
-        enum Item { case once(MTTask, EpochMs), morning(MorningAlarm), wake(WakeAlarm) }
+        enum Item { case once(MTTask, EpochMs), morning(MorningAlarm), wake(WakeAlarm), focus(FocusTarget) }
         var wanted: [UUID: Item] = [:]
+        // Device Control の開始。同じ時刻のタスクのアラームは、こちらにまとめる（2つ重ねて鳴らさない）
+        var focusOf: [String: FocusTarget] = [:]
+        for f in focus.prefix(20) where f.since > now {
+            wanted[TaskAlarms.alarmID(taskId: "focus-" + f.id, at: f.since)] = .focus(f)
+            if case .task(let id) = f.kind { focusOf["\(id)@\(f.since)"] = f }
+        }
+        var covered = Set<String>()
         for t in tasks {
             guard let at = NotificationScheduler.alarmTime(t), at > now, at < now + 7 * DAY else { continue }
+            if focusOf["\(t.id)@\(at)"] != nil { covered.insert("task:\(t.id)@\(at)"); continue }
             wanted[TaskAlarms.alarmID(taskId: t.id, at: at)] = .once(t, at)
         }
         for c in checkpoints where c.alarm && c.at > now && c.at < now + 7 * DAY {
@@ -109,6 +118,7 @@ enum AlarmService {
             case .once(let t, let at): keyOf[id] = (t.id.hasPrefix("cp-") ? "cp:\(t.id.dropFirst(3))" : "task:\(t.id)") + "@\(at)"
             case .morning(let a): keyOf[id] = "morning:\(a.id)"
             case .wake(let w): keyOf[id] = "wake:\(w.key)"
+            case .focus(let f): keyOf[id] = "focus:\(f.id)"
             }
         }
         var wakeAt = wakeTimes.filter { $0.value > Double(now - DAY) }
@@ -125,6 +135,10 @@ enum AlarmService {
         }
         for c in checkpoints where c.alarm && c.at <= now {
             stillNeeded[TaskAlarms.alarmID(taskId: "cp-" + c.id, at: c.at)] = "cp:\(c.id)@\(c.at)"
+        }
+        // 集中モードの開始のアラーム：始まってから10分は、鳴っていても消さない（画面を開いたら止める）
+        if let s = FocusShared.session, now - EpochMs(s.startedAt) < 10 * MINUTE {
+            stillNeeded[TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.startedAt))] = "focus:\(s.id)"
         }
         let current: [Alarm]
         do { current = try manager.alarms } catch {
@@ -158,6 +172,17 @@ enum AlarmService {
                 let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(at) / 1000)), attributes: attributes)
                 do { _ = try await manager.schedule(id: id, configuration: config); if let k = keyOf[id] { ok.insert(k) } }
                 catch { failed += 1; Diagnostics.failure("alarm", error, context: "アラームの予約（通知で代わりに知らせます）") }
+            case .focus(let f):
+                let alert = AlarmPresentation.Alert(
+                    title: LocalizedStringResource(stringLiteral: "集中モード：\(f.title)"),
+                    stopButton: AlarmButton(text: "止める", textColor: .white, systemImageName: "stop.circle.fill"),
+                    secondaryButton: AlarmButton(text: "開く", textColor: .white, systemImageName: "lock.fill"),
+                    secondaryButtonBehavior: .custom
+                )
+                let attributes = AlarmAttributes<TaskAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: TaskAlarmMetadata(taskId: "focus-" + f.id), tintColor: .red)
+                let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(f.since) / 1000)), attributes: attributes, secondaryIntent: OpenFocusIntent())
+                do { _ = try await manager.schedule(id: id, configuration: config); if let k = keyOf[id] { ok.insert(k) } }
+                catch { failed += 1; Diagnostics.failure("alarm", error, context: "集中モードのアラームの予約（通知で代わりに知らせます）") }
             case .wake(let w):
                 let alert = AlarmPresentation.Alert(
                     title: LocalizedStringResource(stringLiteral: "起床"),
@@ -190,9 +215,19 @@ enum AlarmService {
                 catch { failed += 1; Diagnostics.failure("alarm", error, context: "アラームの予約（通知で代わりに知らせます）") }
             }
         }
+        // まとめたタスクのアラームは、集中モードのアラームを予約できたときだけ「予約済み」とする
+        for (key, f) in focusOf where covered.contains("task:" + key) && ok.contains("focus:" + f.id) { ok.insert("task:" + key) }
         confirmed = ok
         Diagnostics.setCount("alarms", ok.count)
         if failed == 0 { Diagnostics.record("alarm", ok: true, "アラーム \(ok.count)件を予約") }
+        #endif
+    }
+
+    /// 集中モードの画面を開いたら、鳴っている開始のアラームを止める
+    static func stopFocusAlarm() {
+        #if canImport(AlarmKit)
+        guard #available(iOS 26.0, *), let s = FocusShared.session else { return }
+        try? AlarmManager.shared.stop(id: TaskAlarms.alarmID(taskId: "focus-" + s.id, at: EpochMs(s.startedAt)))
         #endif
     }
 
@@ -240,3 +275,15 @@ struct TaskAlarmMetadata: AlarmMetadata {
     var taskId: String
 }
 #endif
+
+/// アラームの「開く」：MyTime を開いて集中モードの画面を出す
+struct OpenFocusIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "集中モードを開く"
+    static var isDiscoverable = false
+    static var openAppWhenRun = true
+    init() {}
+    @MainActor func perform() async throws -> some IntentResult {
+        FocusMode.shared.minimized = false
+        return .result()
+    }
+}

@@ -7,7 +7,7 @@ enum AppTab: String, Hashable { case calendar, tasks, more }
 /// その他タブの中で開く画面
 enum MoreRoute: Hashable { case review, settings, dayPlan, employers, payroll, specSettings, live, autoDelete }
 /// タスクタブの中の画面（朝・清掃はタスクとして扱う）
-enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings, night, nightRun }
+enum TasksRoute: Hashable { case morning, morningRun, cleaning, cleaningRun, belongings, night, nightRun, deviceControl, focusRecords }
 
 /// 開くシート（下から出る画面）
 enum SheetRoute: Identifiable, Hashable {
@@ -17,6 +17,8 @@ enum SheetRoute: Identifiable, Hashable {
     case settings
     case inbox
     case dayTasks(EpochMs)
+    /// その日の Dashboard（日付の長押し）
+    case dashboard(EpochMs)
     case quickAdd
     case planAssist
     /// チェックポイント（nil：新しく作る）
@@ -31,6 +33,7 @@ enum SheetRoute: Identifiable, Hashable {
         case .settings: return "settings"
         case .inbox: return "inbox"
         case .dayTasks(let d): return "day:\(d)"
+        case .dashboard(let d): return "dashboard:\(d)"
         case .quickAdd: return "quickAdd"
         case .planAssist: return "planAssist"
         case .checkpoint(let c): return "checkpoint:\(c?.id ?? "new")"
@@ -78,6 +81,7 @@ struct SheetHost: View {
         case .settings: SettingsView()
         case .inbox: InboxView()
         case .dayTasks(let day): DayTasksView(day: day)
+        case .dashboard(let day): DayDashboard(day: day)
         case .quickAdd: QuickAddView()
         case .planAssist: PlanAssistView()
         case .checkpoint(let c): CheckpointRouteView(initial: c)
@@ -214,8 +218,8 @@ struct RootView: View {
     @State private var showUndo = false
     /// 鳴っているアラーム（アプリを開いているとき）
     @State private var ringing: MTTask?
-    /// スマホをロックする：いまロックしているもの
-    @State private var lockTarget: LockTarget?
+    /// Device Control（集中モード）
+    private let focus = FocusMode.shared
     @State private var fired = Set<String>()
 
     // 長い修飾の列を2つに分ける（CI の遅い機械で型の確認が時間切れにならないように）
@@ -274,7 +278,12 @@ struct RootView: View {
     }
 
     var body: some View {
-        tabsCore
+        // 集中モードの画面を小さくしている間は、いちばん上に1行（下の画面をその分だけ下げる。ボタンに重ねない）
+        VStack(spacing: 0) {
+            FocusBar()
+            tabsCore
+        }
+        .background(Color(.systemGroupedBackground))
         // My Clock：朝・夜・持ち物確認・アラームの前に、秒の数え下げ（開いているとき）
         .overlay { MyClockOverlay().environment(router) }
         #if DEBUG
@@ -300,7 +309,7 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(400))
                 let route = args[i + 1]
                 if args.contains("-inMemory"),
-                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night][route] {
+                   let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night, "deviceControl": .deviceControl][route] {
                     router.openTasks(center)
                 } else if route == "recurEvent" {
                     // 毎日の繰り返しの予定を作って、明日の回を開く（中止の確認用）
@@ -412,26 +421,35 @@ struct RootView: View {
                 }
             }
         }
-        // スマホをロックする：決めた時刻を過ぎて始めていなければ、全面の画面を出す（20秒ごと・開いたときに確かめる）
+        // Device Control：予定の時刻になったら集中モードを始める（20秒ごと・開いたとき・データが変わったとき）
         .task {
             while !Task.isCancelled {
-                let t = PhoneLock.current(model: model, now: model.now)
-                if t?.id != lockTarget?.id { lockTarget = t }
+                focus.reconcile(model: model)
                 try? await Task.sleep(for: .seconds(20))
             }
         }
-        .onChange(of: scenePhase) { _, p in if p == .active { lockTarget = PhoneLock.current(model: model, now: model.now) } }
-        .fullScreenCover(item: Binding(get: { ringing == nil ? lockTarget : nil }, set: { if $0 == nil { lockTarget = nil } })) { t in
-            PhoneLockCover(target: t, onAction: {
-                PhoneLock.act(t, model: model, router: router)
-                lockTarget = nil
-            }, onSnooze: {
-                PhoneLock.snooze(t.id, now: model.now)
-                lockTarget = nil
-                // 休む間の催促を予約から外す
-                model.scheduleNotifications()
+        .onChange(of: scenePhase) { _, p in if p == .active { focus.reconcile(model: model) } }
+        .onChange(of: focus.session?.id) { _, id in
+            guard id != nil else { return }
+            // 入力の途中は閉じない（閉じたあとに集中モードの画面を出す）
+            let typing = router.stack.contains { if case .editor = $0 { return true }; return $0 == .quickAdd }
+            if !typing { router.closeAll() }
+            router.showControlCenter = false
+        }
+        .fullScreenCover(isPresented: Binding(get: { focus.session != nil && !focus.minimized && ringing == nil && router.stack.isEmpty && !router.showControlCenter },
+                                              set: { if !$0 { focus.minimized = true } })) {
+            FocusCover(onMinimize: { focus.minimized = true }, onSteps: {
+                focus.minimized = true
+                if focus.session?.id.hasPrefix("night:") == true {
+                    if model.night.active == nil { model.startNight() }
+                    router.openTasks(.nightRun)
+                } else {
+                    if model.morning.active == nil { model.startMorning() }
+                    router.openTasks(model.morning.active != nil ? .morningRun : .morning)
+                }
             })
-            .environment(model)
+                .environment(model)
+                .onAppear { AlarmService.stopFocusAlarm() }
         }
         .fullScreenCover(item: $ringing) { t in
             AlarmView(task: t, onStarted: { router.taskStarted($0, model: model) }) { ringing = nil }
@@ -507,6 +525,7 @@ struct RootView: View {
             router.tab = .calendar
             router.calendarDayRequest = model.now
         case "audio": router.showControlCenter = true
+        case "focus": focus.reconcile(model: model); focus.minimized = false
         default: fallback()
         }
     }

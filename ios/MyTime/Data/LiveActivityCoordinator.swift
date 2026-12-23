@@ -679,6 +679,17 @@ final class LiveActivityCoordinator {
                 staleAt: now + 4 * HOUR))
         }
 
+        // 集中モード（Device Control）：予定・夜。タスクは下の「実行中のタスク」、朝は朝の表示にまとめる
+        let focusing = FocusShared.session
+        if let f = focusing, f.id.hasPrefix("event:") || f.id.hasPrefix("night:") {
+            out.append(Item(
+                candidate: LiveCandidate(id: "focus:\(f.id)", kind: .task, showFrom: EpochMs(f.startedAt), showUntil: now + 4 * HOUR, start: EpochMs(f.startedAt), priority: 90),
+                content: .init(title: privacy ? "集中モード" : f.title, headline: nil, detail: "作業完了まで", elapsedFrom: date(EpochMs(f.startedAt)), status: "集中モード",
+                               tint: "#FF375F", symbol: "lock.fill", url: "mytime://focus", canComplete: false,
+                               compactLeading: privacy ? nil : Self.short(f.title, 4), phase: "run", kindName: "集中モード"),
+                staleAt: now + 4 * HOUR))
+        }
+
         // 実行中のタスク（勉強は種類で分ける）
         for t in model.tasks where t.status == .running {
             // 同じ準備を「朝」と「タスク」の2枚として出さない。長時間の未確認も自動完了せず画面で確認する。
@@ -689,12 +700,13 @@ final class LiveActivityCoordinator {
             let until = max(now + HOUR, (t.plannedEnd ?? now) + HOUR)
             // 予定の終わりを過ぎても続けているときは「延長」と分かるように
             let over = (t.plannedEnd.map { $0 < now } ?? false)
+            let locked = focusing?.id.hasPrefix("task:\(t.id)@") == true
             out.append(Item(
-                candidate: LiveCandidate(id: "task:\(t.id)", kind: kind, showFrom: now - MINUTE, showUntil: until, start: t.plannedStart ?? now),
+                candidate: LiveCandidate(id: "task:\(t.id)", kind: kind, showFrom: now - MINUTE, showUntil: until, start: t.plannedStart ?? now, priority: locked ? 90 : nil),
                 content: .init(title: privacy ? (study ? "勉強" : "タスク") : t.title, headline: nil, detail: t.plannedEnd.map { "\(time.hm($0))までの予定" },
-                               elapsedFrom: date(now - worked), status: over ? "予定より延長" : (study ? "集中" : "実行中"),
-                               tint: study ? "#5E5CE6" : "#34C759", symbol: study ? "book.fill" : "checklist", url: "mytime://task/\(t.id)", canComplete: false,
-                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over),
+                               elapsedFrom: date(now - worked), status: over ? "予定より延長" : locked ? "集中モード" : (study ? "集中" : "実行中"),
+                               tint: locked ? "#FF375F" : study ? "#5E5CE6" : "#34C759", symbol: locked ? "lock.fill" : study ? "book.fill" : "checklist", url: locked ? "mytime://focus" : "mytime://task/\(t.id)", canComplete: false,
+                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over, kindName: locked ? "集中モード" : nil),
                 staleAt: until))
         }
 
@@ -721,6 +733,8 @@ final class LiveActivityCoordinator {
 enum LiveActions {
     static func handle(kind: String, value: String, model: AppModel) async -> Bool {
         let saved = perform(kind: kind, value: value, model: model)
+        // ロック画面から完了したときも、その場で制限を解除する
+        FocusMode.shared.reconcile(model: model)
         // 裏で起動されたアプリは、操作を返した直後に止まることがある。返す前に、表示と通知を合わせておく
         await LiveActivityCoordinator.shared.reconcile(model: model)
         if kind == "finishTask", saved { await NotificationScheduler.reschedule(model: model) }

@@ -26,6 +26,8 @@ struct WeekTimeline: View {
     @State private var hourHeight: CGFloat = 52
     @State private var tick = 0
     static let gutter: CGFloat = 44
+    /// 縦に広げたときの1時間の高さ
+    static let tall: CGFloat = 92
 
     /// 並べる最初の日（一番左の日の pad 日前）
     private var base: EpochMs {
@@ -79,9 +81,14 @@ struct WeekTimeline: View {
             .contentShape(Rectangle())
             .simultaneousGesture(
                 MagnifyGesture().onEnded { v in
-                    let next = v.magnification < 1 ? 7 : 3
-                    guard next != visible else { return }
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85)) { visible = next }
+                    // 7日 → 3日 → 3日（縦に広げて30分ごとの時刻）の3段。ピンチで1段ずつ
+                    let open = v.magnification > 1
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.85)) {
+                        if visible == 7 { if open { visible = 3 } }
+                        else if open { hourHeight = Self.tall }
+                        else if hourHeight == Self.tall { hourHeight = 52 }
+                        else { visible = 7 }
+                    }
                 }
             )
             // 「今日」や日付の選び直しで、見えていない日になったら、その日を一番左へ（その向きにすべって入る）
@@ -131,7 +138,7 @@ struct WeekTimeline: View {
 
     private func header(colW: CGFloat, width: CGFloat, x: CGFloat) -> some View {
         HStack(spacing: 0) {
-            Button { withAnimation(beta && reduceMotion ? nil : beta ? .smooth(duration: 0.3) : .snappy) { visible = visible == 3 ? 7 : 3 } } label: {
+            Button { withAnimation(beta && reduceMotion ? nil : beta ? .smooth(duration: 0.3) : .snappy) { visible = visible == 3 ? 7 : 3; hourHeight = 52 } } label: {
                 Text(visible == 3 ? "3日" : "7日").font(.caption2.weight(.bold)).foregroundStyle(Color.accentColor)
                     .frame(width: Self.gutter - 6, height: 26)
                     .glass(Capsule(), interactive: true)
@@ -145,7 +152,7 @@ struct WeekTimeline: View {
                     let i = model.time.weekday(d)
                     let today = model.time.isSameDay(d, now)
                     let allDay = dayData(d).allDay
-                    Button { onOpenDay(d) } label: {
+                    DayPressButton { onOpenDay(d) } onHold: { router.open(.dashboard(d)) } label: {
                         VStack(spacing: 2) {
                             HStack(spacing: 3) {
                                 Text(DomainTime.weekdayJa[i]).font(.caption2.weight(.semibold))
@@ -170,14 +177,7 @@ struct WeekTimeline: View {
                         .frame(minHeight: beta ? 44 : nil, alignment: .top)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("\(model.time.dayLabel(d))を日の表示で開く")
-                    // 長押しで、その日に新しい予定・タスク
-                    .contextMenu {
-                        Button("この日に予定を追加", systemImage: "calendar.badge.plus") { let st = model.defaultStart(on: d); router.open(.editor(EditorSeed(kind: .event, start: st, end: st + HOUR))) }
-                        Button("この日にタスクを追加", systemImage: "checklist") { let st = model.defaultStart(on: d); router.open(.editor(EditorSeed(kind: .task, start: st, end: st + HOUR))) }
-                        Button("日の表示で開く", systemImage: "calendar.day.timeline.left") { onOpenDay(d) }
-                    }
                 }
             }
             .modifier(WeekSlideOffset(base: x, slide: slide))
@@ -198,6 +198,12 @@ struct WeekTimeline: View {
                     .frame(width: Self.gutter - 6, height: hourHeight, alignment: .topTrailing)
                     .offset(y: -6)
                     .opacity(h == 0 ? 0 : 1)
+                    .overlay(alignment: .topTrailing) {
+                        if hourHeight == Self.tall {
+                            Text("\(h):30").font(.system(size: 10)).foregroundStyle(.tertiary).monospacedDigit()
+                                .offset(y: hourHeight / 2 - 6).transition(.opacity)
+                        }
+                    }
                     .id("w\(h)")
             }
         }
@@ -210,6 +216,7 @@ struct WeekTimeline: View {
                 Rectangle().fill(Color(.separator).opacity(0.5)).frame(height: 0.5)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .frame(height: hourHeight)
+                    .overlay { if hourHeight == Self.tall { Rectangle().fill(Color(.separator).opacity(0.25)).frame(height: 0.5) } }
             }
         }
         .padding(.leading, Self.gutter)

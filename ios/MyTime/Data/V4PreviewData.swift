@@ -88,6 +88,17 @@ enum V4PreviewData {
         model.reload()
     }
 
+    /// 集中モード（Device Control）：3分前に始まる予定だったタスク
+    @MainActor
+    static func installFocus(in model: AppModel, soon: Bool = false) throws {
+        let start = (model.now / MINUTE) * MINUTE + (soon ? 2 : -3) * MINUTE
+        var task = MTTask.make(title: "ゼミの発表資料を仕上げる", now: model.now, id: "focus-test")
+        task.plannedStart = start; task.plannedEnd = start + 50 * MINUTE
+        task.extra = .object(["lockPhone": .bool(true)])
+        try model.repo.saveTask(task, isNew: true)
+        model.reload()
+    }
+
     /// 予定の多い1か月：色・重なり・終日・日をまたぐ予定・繰り返し・長い題名・いろいろな状態のタスク（見た目の確認用）
     @MainActor
     static func installBusy(in model: AppModel) throws {

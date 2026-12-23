@@ -11,4 +11,13 @@
 MYTIME_BUNDLE_ID = com.example.mytime.$(USER:rfc1034identifier)
 CODE_SIGN_STYLE = Automatic
 
+// Device Control（アプリの制限）を組み込むか。Family Controls は有料の Apple Developer Program の署名でしか使えない。
+// NO：権限と監視の拡張を入れない（無料の Personal Team でも今までどおり入れられる。アラーム・集中モードの画面・記録は動く）
+// YES：権限と拡張を入れる（Local.xcconfig に MYTIME_DEVICE_CONTROL = YES と書く）
+MYTIME_DEVICE_CONTROL = NO
+MT_ENTITLEMENTS_YES = Config/DeviceControl.entitlements
+MT_ENTITLEMENTS_NO =
+MT_LEFT_OUT_YES =
+MT_LEFT_OUT_NO = MyTimeFocusMonitor.appex
+
 #include? "Local.xcconfig"

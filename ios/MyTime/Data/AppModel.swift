@@ -78,7 +78,12 @@ final class AppModel {
         scheduleNotifications()
         chatGPT.changed(self)
         // 起床アラームは読み直しの後で（保存がまた読み直しを呼ぶため、入れ子にしない）
-        DispatchQueue.main.async { [weak self] in self?.syncWakeAlarms() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.syncWakeAlarms()
+            // タスクの完了・移動・削除を、集中モードの制限と監視にも合わせる
+            FocusMode.shared.reconcile(model: self)
+        }
     }
 
     private func load() {

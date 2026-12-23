@@ -1,7 +1,7 @@
 import SwiftUI
 import MyTimeCore
 
-// MARK: - 夜のホーム（工程・始める時刻・スマホをロックする）
+// MARK: - 夜のホーム（工程・始める時刻・Device Control）
 
 struct NightHomeView: View {
     @Environment(AppModel.self) private var model
@@ -68,15 +68,14 @@ struct NightHomeView: View {
             }
             if only == nil {
             Section {
-                Toggle(isOn: Binding(get: { n.lockPhone }, set: { v in var r = n; r.lockPhone = v; model.saveNight(r) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        rowLabel("スマホをロックする", "lock.iphone", .red)
-                        Text("始めるまで数分おきに鳴らします")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                Toggle(isOn: Binding(get: { n.lockPhone }, set: { v in
+                    if v { FocusMode.shared.activateFromNow(model: model) }
+                    var r = n; r.lockPhone = v; model.saveNight(r)
+                    if v { Task { await FocusMode.shared.requestAccess() } }
+                })) { LayerRow(title: "Device Control", symbol: "lock.iphone", tint: .red) }
                 .tint(.red)
-            }
+                if n.lockPhone { DeviceControlLink() }
+            } footer: { Text("始める時刻から、作業完了までアプリを制限します。") }
             }
             if only == .steps {
             Section {
