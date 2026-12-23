@@ -208,7 +208,7 @@ struct StudioTypeEditor: View {
                         HStack {
                             Text(type.progress.mode == .time ? "目標（分）" : "目標")
                             Spacer()
-                            TextField("例：100", value: $type.progress.target, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 120)
+                            NumberField("例：100", value: $type.progress.target).frame(maxWidth: 120)
                         }
                     }
                 } header: { Text("進み具合") } footer: { Text(progressHint) }
@@ -364,8 +364,8 @@ struct StudioFieldEditor: View {
                         }
                     }
                     Section("範囲") {
-                        HStack { Text("最小"); Spacer(); TextField("なし", value: $field.min, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
-                        HStack { Text("最大"); Spacer(); TextField("なし", value: $field.max, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                        HStack { Text("最小"); Spacer(); NumberField("なし", value: $field.min) }
+                        HStack { Text("最大"); Spacer(); NumberField("なし", value: $field.max) }
                     }
                 }
                 if field.type == .select || field.type == .multiselect {
@@ -443,8 +443,8 @@ struct StudioFieldsForm: View {
             HStack {
                 Text(label)
                 Spacer()
-                TextField(f.type == .progress ? "0〜100" : "0", value: number(f), format: .number)
-                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 110)
+                NumberField(f.type == .progress ? "0〜100" : "0", value: number(f))
+                    .frame(maxWidth: 110)
                 Text(f.type == .progress ? "%" : studioUnitLabel(f.unit)).foregroundStyle(.secondary)
             }
         case .duration:
