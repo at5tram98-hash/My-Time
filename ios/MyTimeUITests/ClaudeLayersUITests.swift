@@ -122,4 +122,22 @@ final class ClaudeLayersUITests: XCTestCase {
         into("ロック画面の表示", "n-live", back: false)
         into("出す種類", "n-live-kinds"); into("出し始める時刻", "n-live-time"); into("授業中・勤務中も出す", "n-live-during"); into("いまの表示", "n-live-now")
     }
+    /// 残りの画面の情報の量を見る（撮るだけ）
+    func testSurveyMore() {
+        launch(["-tab", "more"])
+        into("データと診断", "v", back: false); into("診断", "v-diag", back: false)
+        into("予約のようす", "v-diag-1"); into("最近の記録", "v-diag-2"); into("このビルド", "v-diag-3", expects: ["バージョン"])
+        launch(["-tab", "more"])
+        into("通知と音", "v", back: false); into("音声案内", "v-audio-0", back: false); drag(0.8, 0.2); shot("v-audio-1"); drag(0.8, 0.2); shot("v-audio-2")
+        launch(["-tab", "more"])
+        into("場所と移動", "v", back: false); into("移動と通学", "v-school-0", back: false); into("自宅", "v-school-1", expects: ["出発点"]); into("学校", "v-school-2"); into("通学", "v-school-3", expects: ["授業の移動時間"])
+    }
+    func testSurveyEditor() {
+        launch(["-tab", "calendar"])
+        app.buttons["追加"].firstMatch.tap(); sleep(2)
+        shot("e-0")
+        for n in 1...4 { drag(0.55, 0.12); shot("e-\(n)") }
+        launch(["-tab", "tasks", "-route", "belongings"]); shot("e-bel-0"); drag(0.8, 0.2); shot("e-bel-1")
+        launch(["-tab", "tasks"]); drag(0.8, 0.2); shot("e-task-1"); drag(0.8, 0.2); shot("e-task-2")
+    }
 }

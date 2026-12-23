@@ -29,6 +29,21 @@ struct SchoolCommuteView: View {
 
     var body: some View {
         List {
+            // 1段目は決めた値だけ。地図・住所・行き方は進んだ先で
+            Section {
+                NavigationLink { layer("自宅") {
+            Section {
+                HStack(spacing: 12) {
+                    RowIcon(symbol: "house.fill", tint: .orange)
+                    TextField("自宅の住所", text: $homeAddress)
+                        .focused($focus, equals: .home)
+                        .textContentType(.fullStreetAddress)
+                        .submitLabel(.done)
+                }
+            } footer: { Text("移動時間を調べる出発点です。この iPhone の中だけに保存します。") }
+
+                } } label: { LayerRow(title: "自宅", symbol: "house.fill", tint: .orange, value: homeAddress.isEmpty ? "未設定" : homeAddress) }
+                NavigationLink { layer("学校") {
             Section {
                 if let s = school, !s.address.isEmpty, !searching {
                     PlaceMapPreview(place: s, height: 150)
@@ -71,18 +86,10 @@ struct SchoolCommuteView: View {
                         .buttonStyle(.plain)
                     }
                 }
-            } header: { Text("学校") }
+            }
 
-            Section {
-                HStack(spacing: 12) {
-                    RowIcon(symbol: "house.fill", tint: .orange)
-                    TextField("自宅の住所", text: $homeAddress)
-                        .focused($focus, equals: .home)
-                        .textContentType(.fullStreetAddress)
-                        .submitLabel(.done)
-                }
-            } header: { Text("自宅") } footer: { Text("移動時間を調べる出発点です。この iPhone の中だけに保存します。") }
-
+                } } label: { LayerRow(title: "学校", symbol: "graduationcap.fill", tint: .indigo, value: schoolName.isEmpty ? school?.name ?? "未設定" : schoolName) }
+                NavigationLink { layer("通学") {
             Section {
                 Picker("行き方", selection: $mode) {
                     ForEach(AppleMaps.Mode.allCases) { m in Label(m.label, systemImage: m.symbol).tag(m) }
@@ -125,8 +132,11 @@ struct SchoolCommuteView: View {
                         Text(classTravel > 0 ? EditorView.span(classTravel) : "なし").foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
-            } header: { Text("通学") } footer: {
+            } footer: {
                 Text("授業の予定は、場所が空なら学校、移動時間が空ならこの時間を使います。出発の時刻と朝の準備もこの時間から決まります。")
+            }
+
+                } } label: { LayerRow(title: "通学", symbol: "tram.fill", tint: .teal, value: classTravel > 0 ? EditorView.span(classTravel) : "未設定", strong: classTravel > 0) }
             }
 
             if !appModel.employers.isEmpty {
@@ -168,6 +178,18 @@ struct SchoolCommuteView: View {
         .task(id: "\(schoolAddress)|\(homeAddress)|\(mode.rawValue)") { await calculate() }
         .animation(.snappy, value: status)
         .animation(.snappy, value: searching)
+    }
+
+    /// 進んだ先の画面。住所か行き方を変えたら、その場で調べ直す
+    private func layer<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        List { content() }
+            .listSectionSpacing(.compact)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .task(id: "\(schoolAddress)|\(homeAddress)|\(mode.rawValue)") { await calculate() }
+            .animation(.snappy, value: status)
+            .animation(.snappy, value: searching)
     }
 
     /// 自宅から学校まで調べて、授業の移動時間にする（住所か行き方を変えたら調べ直す）

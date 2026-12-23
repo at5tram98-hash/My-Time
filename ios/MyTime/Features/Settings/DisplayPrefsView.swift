@@ -52,11 +52,6 @@ struct DisplayPrefsView: View {
                     } label: { Text("切り替わる間隔") }
                 }
             } header: { Text("カレンダーの今日") } footer: { Text("今日の行動カードに、出発・遅れ・このあとの予定などを順に出します。") }
-
-            Section {
-                Text("朝の準備・起床アラーム・スマホのロックは「朝」の画面、移動時間は「その他 › 移動と通学」で決めます。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
         }
         .navigationTitle("表示と動き")
         .navigationBarTitleDisplayMode(.inline)

@@ -24,16 +24,6 @@ struct DiagnosticsView: View {
     var body: some View {
         let c = Diagnostics.counts
         List {
-            // 録画・不具合の報告と、どの版の結果かを照らし合わせるための情報（個人の情報は含まない）
-            Section {
-                LabeledContent("バージョン", value: buildInfo.version)
-                LabeledContent("ビルド", value: buildInfo.build)
-                LabeledContent("表示の形", value: BetaSettings.isEnabled ? "ベータ" : "通常")
-                LabeledContent("iOS", value: UIDevice.current.systemVersion)
-                LabeledContent("文字の大きさ・動き", value: buildInfo.display)
-                Button("この情報をコピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = buildInfo.text }
-            } header: { Text("このビルド") }
-
             Section {
                 permission("通知", ok: notifyStatus == .authorized || notifyStatus == .provisional, detail: statusText(notifyStatus))
                 permission("アラーム（時計と同じ）", ok: AlarmService.stateText == "許可済み", detail: AlarmService.stateText)
@@ -44,7 +34,10 @@ struct DiagnosticsView: View {
                 }
             } header: { Text("許可") } footer: { Text("許可されていない機能は動きません。アプリから勝手に許可することはできません。") }
 
-            Section("予約") {
+            // 1段目は許可と要点だけ。数字と記録は進んだ先で
+            Section {
+                NavigationLink { layer("予約のようす") {
+            Section {
                 LabeledContent("予約中の通知", value: "\(pendingNotifications)件")
                 if let d = c["notificationsDropped"], d > 0 { LabeledContent("上限（64件）のため後で予約", value: "\(d)件") }
                 LabeledContent("本物のアラーム", value: "\(c["alarms"] ?? 0)件")
@@ -56,6 +49,8 @@ struct DiagnosticsView: View {
                 lastRow("保存", "save")
             }
 
+                } } label: { LayerRow(title: "予約のようす", symbol: "clock.fill", tint: .blue, value: "通知 \(pendingNotifications)件") }
+                NavigationLink { layer("最近の記録") {
             Section {
                 if entries.isEmpty { Text("記録はありません").foregroundStyle(.secondary) }
                 ForEach(entries.prefix(40)) { e in
@@ -69,10 +64,27 @@ struct DiagnosticsView: View {
                         }
                     }
                 }
-            } header: { Text("最近の記録") } footer: { Text("予定の名前など個人の情報は記録しません。") }
+            } footer: { Text("予定の名前など個人の情報は記録しません。") }
 
             Section {
                 Button("記録を消す", role: .destructive) { Diagnostics.clear(); entries = [] }
+            }
+                } } label: {
+                    let failed = entries.prefix(40).filter { !$0.ok }.count
+                    LayerRow(title: "最近の記録", symbol: "list.bullet", tint: .gray, value: failed > 0 ? "失敗 \(failed)件" : entries.isEmpty ? "なし" : "問題なし", valueTint: failed > 0 ? .orange : nil)
+                }
+                NavigationLink { layer("このビルド") {
+            // 録画・不具合の報告と、どの版の結果かを照らし合わせるための情報（個人の情報は含まない）
+            Section {
+                LabeledContent("バージョン", value: buildInfo.version)
+                LabeledContent("ビルド", value: buildInfo.build)
+                LabeledContent("表示の形", value: BetaSettings.isEnabled ? "ベータ" : "通常")
+                LabeledContent("iOS", value: UIDevice.current.systemVersion)
+                LabeledContent("文字の大きさ・動き", value: buildInfo.display)
+                Button("この情報をコピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = buildInfo.text }
+            }
+
+                } } label: { LayerRow(title: "このビルド", symbol: "hammer.fill", tint: .indigo, value: "\(buildInfo.version) (\(buildInfo.build))") }
             }
         }
         .navigationTitle("診断")
@@ -89,6 +101,10 @@ struct DiagnosticsView: View {
             pendingNotifications = await UNUserNotificationCenter.current().pendingNotificationRequests().filter { $0.identifier.hasPrefix("mytime.") }.count
             entries = Diagnostics.entries
         }
+    }
+
+    private func layer<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        List { content() }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 
     private func permission(_ title: String, ok: Bool, detail: String) -> some View {
@@ -119,6 +135,6 @@ struct DiagnosticsView: View {
     }
 
     private func areaName(_ a: String) -> String {
-        ["save": "保存", "notification": "通知", "alarm": "アラーム", "live": "ロック画面", "cleanup": "自動削除", "link": "リンク"][a] ?? a
+        ["save": "保存", "notification": "通知", "alarm": "アラーム", "live": "ロック画面", "cleanup": "自動削除", "link": "リンク", "chatgpt": "AI連携"][a] ?? a
     }
 }

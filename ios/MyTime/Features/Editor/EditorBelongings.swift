@@ -12,6 +12,8 @@ struct EditorBelongingsCard: View {
     var employerId: String?
     @Binding var includeWorkplace: Bool
     var tint: Color
+    /// 作成画面では1行（持って行く物と点数）だけ。中身は進んだ先で
+    var asRow = false
     @Environment(AppModel.self) private var model
     @State private var draft = ""
     @State private var added = 0
@@ -62,7 +64,30 @@ struct EditorBelongingsCard: View {
         added += 1
     }
 
+    /// 1行に出す値：この予定の物があれば名前、なければ点数
+    private var summary: String {
+        let total = selection.count + regular.flatMap(\.items).count
+        guard total > 0 else { return "なし" }
+        guard let first = selection.first else { return "\(total)点" }
+        return total == 1 ? name(first) : "\(name(first)) ほか\(total - 1)点"
+    }
+
     var body: some View {
+        if asRow {
+            Section {
+                NavigationLink {
+                    // 名前を打ったまま戻っても、入れた物として残す
+                    Form { card }
+                    .onDisappear { add(draft) }
+                    .navigationTitle("持ち物")
+                    .navigationBarTitleDisplayMode(.inline)
+                } label: { LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown, value: summary) }
+                    .accessibilityIdentifier("editor.belongings")
+            }
+        } else { card }
+    }
+
+    private var card: some View {
         Section {
             // いつもの
             let reg = regular
@@ -150,7 +175,7 @@ struct EditorBelongingsCard: View {
             }
         } header: {
             HStack {
-                Text("持ち物")
+                Text("この予定で持って行く物")
                 Spacer()
                 let total = selection.count + regular.flatMap(\.items).count
                 if total > 0 {

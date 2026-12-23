@@ -507,7 +507,7 @@ struct EditorView: View {
             }
         }
         EditorBelongingsCard(selection: $bring, spec: spec, title: title, employerId: kind == .event ? employerId : nil,
-                             includeWorkplace: $includeWorkplaceBring, tint: tint)
+                             includeWorkplace: $includeWorkplaceBring, tint: tint, asRow: true)
     }
 
     /// バイトのシフトか（種類が勤務シフト、またはアルバイトのカレンダー）

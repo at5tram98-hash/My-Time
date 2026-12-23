@@ -477,13 +477,21 @@ final class Claude25UITests: XCTestCase {
             let close = app.buttons["editor.closeKeyboard"]
             if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
             shot("\(route)-1")
-            app.swipeUp(); sleep(1); shot("\(route)-2")
+            // 持ち物は1行。中身は進んだ先（キーボードの上の見えている所をなぞって送る）
+            let bring = app.buttons["editor.belongings"]
+            func up() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.2))); sleep(1) }
+            up(); shot("\(route)-2")
+            for _ in 0..<6 where !bring.exists || bring.frame.midY > app.frame.height * 0.55 { up() }
+            bring.tap(); sleep(1)
             let add = app.textFields["editor.addBelonging"]
-            if add.waitForExistence(timeout: 2) {
+            XCTAssertTrue(add.waitForExistence(timeout: 3))
+            if add.exists {
                 add.tap(); add.typeText("充電器\n"); sleep(1)
                 if close.exists { close.tap(); sleep(1) }
                 shot("\(route)-bring")
                 XCTAssertTrue(app.staticTexts["充電器"].exists)
+                app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1); shot("\(route)-bring-row")
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "充電器")).firstMatch.exists, "戻ったとき1行に出ない")
             }
             if route == "newShift" {
                 XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "移動25分")).firstMatch.exists, "シフトの移動時間が最初から入る")
