@@ -120,7 +120,23 @@ final class ClaudeLayersUITests: XCTestCase {
         XCTAssertFalse(text("9/9").exists, "戻ると変更が消えた")
         app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
         into("ロック画面の表示", "n-live", back: false)
-        into("出す種類", "n-live-kinds"); into("出し始める時刻", "n-live-time"); into("授業中・勤務中も出す", "n-live-during"); into("いまの表示", "n-live-now")
+        into("出す種類", "n-live-kinds", back: false)
+        app.switches["清掃"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap(); sleep(1)
+        for _ in 0..<2 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+        app.staticTexts["ロック画面の表示"].firstMatch.tap(); sleep(1); shot("n-live-2")
+        XCTAssertTrue(text("8/9").exists, "進んだ先で変えた種類が保存されていない")
+        into("出し始める時刻", "n-live-time"); into("授業中・勤務中も出す", "n-live-during"); into("いまの表示", "n-live-now")
+    }
+    /// 作成画面：送ると下の行まで見え、その後は進んだ先から戻ってもキーボードが出直さない
+    func testEditorKeyboard() {
+        launch(["-tab", "calendar"])
+        app.buttons["追加"].firstMatch.tap(); sleep(2)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        drag(0.5, 0.25); shot("k-scroll")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "送ってもキーボードが閉じない")
+        into("持ち物", "k-bring")
+        shot("k-end")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "戻るとキーボードが出直す")
     }
     /// 残りの画面の情報の量を見る（撮るだけ）
     func testSurveyMore() {

@@ -136,8 +136,8 @@ struct EditorView: View {
                 }
             }
             .listSectionSpacing(.compact)
-            .scrollDismissesKeyboard(.interactively)
-            // キーボードは下へなぞるか改行で閉じる（キーボードの上の浮いたボタンは時間のバーに重なるので置かない）
+            // 送り始めたらキーボードを閉じ、下の行まで見えるようにする（キーボードの上の浮いたボタンは時間のバーに重なるので置かない）
+            .scrollDismissesKeyboard(.immediately)
             .contentMargins(.top, 4, for: .scrollContent)
             .navigationTitle(isNew ? (kind == .event ? "新しい予定" : "新しいタスク") : (kind == .event ? "予定を編集" : "タスクを編集"))
             .navigationBarTitleDisplayMode(.inline)
@@ -1088,6 +1088,7 @@ struct EditorView: View {
                 }
             }
         }
+        .scrollDismissesKeyboard(.never)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 0))
     }
 

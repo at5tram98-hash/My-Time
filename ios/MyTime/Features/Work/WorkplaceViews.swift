@@ -377,11 +377,6 @@ enum PayrollMath {
         return Payroll.summary(lines(model: model, from: model.time.ms(m.start), to: model.time.ms(m.end))).total
     }
 
-    /// 勤務先ごとの次の支給
-    static func nextPayments(model: AppModel) -> [Payment] {
-        model.employers.map { payment(model: model, employer: $0, period: PaySchedule.nextPayPeriod(after: model.now, profile: $0.pay, time: model.time)) }
-    }
-
     /// 次の支給と、いまの締め期間（支給がその後のとき）を、支給日の順に
     static func upcomingPayments(model: AppModel) -> [Payment] {
         model.employers.flatMap { e -> [Payment] in

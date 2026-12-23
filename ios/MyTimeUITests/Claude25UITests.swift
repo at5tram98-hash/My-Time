@@ -11,6 +11,11 @@ final class Claude25UITests: XCTestCase {
 
     /// 時刻のバー（なぞると時間が変わる）を避けて、画面の下の方から上へなぞる
     private func scrollUp() {
+        // キーボードが出ている間は、その上の見えている所をなぞる（送るとキーボードは閉じる）
+        if app.keyboards.firstMatch.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25))); sleep(1)
+            return
+        }
         let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.86))
         a.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.3)))
         sleep(1)
