@@ -57,6 +57,8 @@ enum AlarmService {
     static let sounds: [(name: String?, label: String)] = [(nil, "標準"), ("mt_chime.caf", "チャイム"), ("mt_beep.caf", "ビープ"), ("mt_soft.caf", "やわらか")]
 
     static func sync(model: AppModel) async {
+        // 保存先を開けず空のデータで動いているときは、前に予約したアラームを消さない
+        guard model.storeFailure == nil else { return }
         let cps = (0..<8).flatMap { model.checkpoints(on: model.time.addDays(model.time.startOfDay(model.now), $0)) }
         // 朝の準備を始めた・自動の起床をオフにしたら、鳴っている・スヌーズ中の起床も止める
         let autoWake = UserDefaults.standard.object(forKey: AppModel.autoWakeKey) as? Bool ?? true

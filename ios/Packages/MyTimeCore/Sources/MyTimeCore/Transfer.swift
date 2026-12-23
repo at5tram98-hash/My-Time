@@ -101,6 +101,9 @@ public enum DeviceTransfer {
 
     // MARK: 取り込み（追加だけ）
 
+    /// アプリが自動で置いたままの朝・夜の準備（使う人が入れた記録ではない）
+    private static func isPlaceholder(_ t: MTTask) -> Bool { NightAuto.canReposition(t) || MorningAuto.canReposition(t) }
+
     /// 取り込んだ件数を返す。2回目以降は 0。
     @discardableResult
     public static func importAddOnly(_ file: File, into store: RecordStore, now: EpochMs, newId: () -> String = { UUID().uuidString.lowercased() }) throws -> Int {
@@ -109,7 +112,9 @@ public enum DeviceTransfer {
         try store.transaction {
             var logIDs = Set(store.logs().compactMap { $0["id"]?.stringValue })
             guard !logIDs.contains(receipt) else { return }
-            let initialArea = [EntityName.task, .event, .subtask, .subject, .employer].allSatisfy { store.all($0).isEmpty }
+            let initialArea = [EntityName.task, .event, .subtask, .subject, .employer].allSatisfy { e in
+                store.all(e).allSatisfy { e == .task && isPlaceholder(MTTask(json: $0)) }
+            }
             let defaults = Dictionary(uniqueKeysWithValues: MTCalendar.defaults(now: 0).map { ($0.id, $0.json) })
             for e in EntityName.allCases {
                 for rec in file.rows(e.table) {
@@ -120,7 +125,9 @@ public enum DeviceTransfer {
                         if existing.canonical == rec.canonical { continue }
                         // 最初からあるカレンダー（両方の端末にある）は、未変更なら取り込み元で置き換える。変更済みなら中止
                         let untouched = e == .calendar && defaults[id] != nil && existing.merging(.object(["createdAt": .number(0), "updatedAt": .number(0)])).canonical == defaults[id]!.canonical
-                        if !untouched { throw TransferError("同じIDで内容の異なるデータがあります。取り込みを中止しました（元データは残っています）") }
+                        // 自動で置いたまま（始めていない・動かしていない）の朝・夜も、取り込み元で置き換える
+                        let placeholder = e == .task && isPlaceholder(MTTask(json: existing))
+                        if !untouched && !placeholder { throw TransferError("同じIDで内容の異なるデータがあります。取り込みを中止しました（元データは残っています）") }
                     }
                     store.put(e, id: id, json: rec)
                     store.appendOutbox(.object(["opId": newId().json, "at": now.json, "entity": e.rawValue.json, "entityId": id.json, "op": "put".json, "synced": .number(0)]))

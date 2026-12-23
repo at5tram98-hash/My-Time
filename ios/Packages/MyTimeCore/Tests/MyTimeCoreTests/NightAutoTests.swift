@@ -68,4 +68,18 @@ final class NightAutoTests: XCTestCase {
         XCTAssertEqual(NightAuto.task(in: [pulled, tonight], startedAt: startedAt, time: time)?.id, "a")
         XCTAssertNil(NightAuto.task(in: [tomorrow], startedAt: startedAt, time: time))
     }
+
+    /// 新しい端末が自動で夜を置いたあとでも、移行ファイルを読み込める
+    func testTransferReplacesAutoPlacedNight() throws {
+        let time = DomainTime.current, day = time.startOfDay(1_790_000_000_000), wd = time.weekday(day)
+        let old = InMemoryStore(), new = InMemoryStore()
+        for (store, at) in [(old, day), (new, day + HOUR)] {
+            let repo = Repository(store: store, clock: { at })
+            XCTAssertTrue(try repo.autoPlaceNight(day: day, startMinute: 22 * 60, weekdays: [wd], minutes: 48, steps: 7, time: time))
+        }
+        old.putSettings(.object(["key": .string("app"), "mark": .string("旧")]))
+        let file = try DeviceTransfer.read(DeviceTransfer.export(store: old, now: day))
+        XCTAssertGreaterThan(try DeviceTransfer.importAddOnly(file, into: new, now: day + 2 * HOUR), 0)
+        XCTAssertEqual(new.settings()?["mark"]?.stringValue, "旧")
+    }
 }

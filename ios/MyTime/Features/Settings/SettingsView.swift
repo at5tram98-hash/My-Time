@@ -389,6 +389,7 @@ struct NotificationPolicyView: View {
             await refreshStatus()
         }
         .refreshable { await refreshStatus() }
+        .onChange(of: notifyChime) { _, _ in model.scheduleNotifications() }
         .onDisappear(perform: commit)
     }
 

@@ -260,6 +260,7 @@ struct FocusRecordsView: View {
                 } header: { Text(model.time.dayLabel(day)) }
             }
         }
+        .overlay { if groups.isEmpty { ContentUnavailableView("集中の記録はまだありません", systemImage: "scope") } }
         .navigationTitle("集中の記録")
         .navigationBarTitleDisplayMode(.inline)
     }

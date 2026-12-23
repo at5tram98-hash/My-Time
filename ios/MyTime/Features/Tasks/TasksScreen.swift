@@ -89,7 +89,7 @@ struct TasksScreen: View {
                                     Text("約\(lateText(est))").font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                                 }
                                 // 期限切れ：まとめて今日へ（日付だけ。振ると戻せる）
-                                if title == "期限切れ" && !selecting && items.contains(where: { $0.kind == .do && !(($0.plannedStart).map { model.time.isSameDay($0, model.now) } ?? false) }) {
+                                if title == "期限切れ" && !selecting && items.contains(where: { $0.kind == .do && !(($0.plannedStart ?? $0.onDay).map { model.time.isSameDay($0, model.now) } ?? false) }) {
                                     Button("すべて今日に") { bulkToday(items) }
                                         .font(.caption.weight(.semibold)).buttonStyle(.borderless)
                                 }
@@ -590,7 +590,7 @@ struct TasksScreen: View {
                     }
                 }
                 // 時間の決まっていないタスクは、右へなぞって今日に入れる（日付だけ）
-                if t.plannedStart == nil && t.onDay.map({ !model.time.isSameDay($0, model.now) }) ?? true && !t.isDone {
+                if t.kind == .do && t.plannedStart == nil && t.onDay.map({ !model.time.isSameDay($0, model.now) }) ?? true && !t.isDone {
                     Button("今日に", systemImage: "sun.max") {
                         var x = t
                         x.extra = (x.extra ?? .object([:])).merging(.object(["onDay": .number(Double(model.time.startOfDay(model.now)))]))
@@ -657,7 +657,11 @@ struct TasksScreen: View {
     }
 
     private func finish(_ t: MTTask) {
-        model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) {
+        // 未着手から完了にしたものは、取り消したら未着手へ戻す（行の輪と同じ。朝は専用の取り消し）
+        let before = model.repo.task(t.id) ?? t
+        let undo: () throws -> Void = before.status == .notStarted && before.specType != .morning
+            ? { try model.repo.saveTask(before, isNew: false) } : { try model.repo.taskAction(before.id, .undoFinish) }
+        model.perform("完了しました", undo: undo) {
             if t.status == .notStarted { try model.repo.taskAction(t.id, .start) }
             try model.repo.taskAction(t.id, .finish)
         }

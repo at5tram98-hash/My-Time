@@ -189,4 +189,15 @@ final class ClaudeFocusUITests: XCTestCase {
             let done = app.buttons["完了"].firstMatch; if done.exists { done.tap() }; sleep(1); shot("l-done") }
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
+
+    /// 今日の流れ：「次」でない丸を押しても、準備は始まらず画面だけが開く
+    func testFlowCircleOnlyOpens() {
+        launch(["-tab", "tasks"])
+        XCTAssertTrue(any("flow.night").waitForExistence(timeout: 5)); shot("f-0")
+        // 時刻によって「次」が変わるので、始めるボタンに出ていない方を押す
+        let id = app.buttons["flow.next"].label.contains("夜") ? "flow.morning" : "flow.night"
+        any(id).tap(); sleep(2); shot("f-open")
+        app.navigationBars.buttons.firstMatch.tap(); sleep(1); shot("f-back")
+        XCTAssertFalse(app.staticTexts["進行中"].exists, "押しただけで始まっている")
+    }
 }

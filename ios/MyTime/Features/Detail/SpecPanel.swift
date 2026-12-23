@@ -410,7 +410,7 @@ struct StudyPlanSection: View {
         var created: [String] = []
         let ok = model.perform("学習計画を作りました（\(plans.count)回）", undo: {
             for id in created { try model.repo.deleteTask(id) }
-            for t in old { try model.repo.saveTask(t, isNew: true) }
+            for t in old { try model.repo.restoreDeletedTask(t) }
         }) {
             for t in old { try model.repo.deleteTask(t.id) }
             for (title, s) in plans {

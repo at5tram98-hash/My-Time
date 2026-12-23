@@ -180,7 +180,7 @@ struct LifeTaskRows: View {
         if next.at <= model.now { return "\(model.hm(next.at))から・まだ・約\(n.estimateMinutes())分" }
         let t = model.time
         let d = t.isSameDay(next.at, model.now) ? "今夜" : t.isSameDay(next.at, t.addDays(model.now, 1)) ? "明日の夜" : t.dayLabel(next.at)
-        return "\(d) \(model.hm(next.at))から・\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分"
+        return "\(d) \(model.hm(next.at))から・約\(n.estimateMinutes())分"
     }
 
     private func focusLine() -> String {
@@ -194,7 +194,7 @@ struct LifeTaskRows: View {
     }
 
     private var nextShift: EventOccurrence? {
-        model.myEvents(from: model.now, to: model.now + 14 * DAY).filter { $0.event.specType == .shift && $0.start > model.now }.min { $0.start < $1.start }
+        model.myEvents(from: model.time.startOfDay(model.now), to: model.time.startOfDay(model.now) + 15 * DAY).filter { $0.event.specType == .shift && $0.start > model.now }.min { $0.start < $1.start }
     }
     private func jobLine() -> String {
         guard let o = nextShift else {
@@ -268,7 +268,11 @@ struct MyWorkFlow: View {
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture(perform: s.action)
+                        .onTapGesture {
+                            // 始めるのは「次」と進行中だけ。済んだもの・まだ先のものは、画面を開くだけ
+                            if s.running || s.id == next?.id { s.action() }
+                            else { router.tasksPath = [s.id == "morning" ? TasksRoute.morning : s.id == "bring" ? TasksRoute.belongings : s.id == "clean" ? TasksRoute.cleaning : TasksRoute.night] }
+                        }
                         .accessibilityIdentifier("flow.\(s.id)")
                     }
                 }

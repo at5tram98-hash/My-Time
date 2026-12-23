@@ -185,6 +185,16 @@ final class MorningLifecycleTests: XCTestCase {
         XCTAssertTrue(repo.morningRoutine().history.isEmpty)
     }
 
+    func testUndoOfEarlyFinishReturnsToTheInterruptedStep() throws {
+        try task("linked"); _ = try repo.beginMorning(taskID: "linked", at: now)
+        now += 3 * MINUTE; try repo.taskAction("linked", .finish)
+        now += HOUR; try repo.taskAction("linked", .undoFinish)
+        let run = try XCTUnwrap(repo.morningRoutine().active)
+        XCTAssertEqual(run.index, 0, "最後の工程へ飛ばない")
+        XCTAssertTrue(run.records.isEmpty)
+        XCTAssertEqual(now - run.stepStartedAt, 3 * MINUTE, "計った時間は残る")
+    }
+
     func testConfigurationEditCannotOverwriteActiveRunFromAnOldSnapshot() throws {
         var draft = repo.morningRoutine()
         try task("linked"); let run = try repo.beginMorning(taskID: "linked", at: now)

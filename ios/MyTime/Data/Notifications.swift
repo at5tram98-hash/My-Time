@@ -139,6 +139,8 @@ enum NotificationScheduler {
     private static var generation = 0
 
     static func reschedule(model: AppModel) async {
+        // 保存先を開けず空のデータで動いているときは、前に予約した通知を消さない
+        guard model.storeFailure == nil else { return }
         generation += 1
         let revision = generation
         let previous = chain
@@ -324,6 +326,7 @@ enum NotificationScheduler {
             if let current = existing[identifier],
                current.content.title == content.title, current.content.subtitle == content.subtitle,
                current.content.body == content.body, current.content.interruptionLevel == content.interruptionLevel,
+               current.content.sound == content.sound,
                current.content.userInfo["link"] as? String == content.userInfo["link"] as? String,
                let fires = nextDate(current.trigger), abs(fires.timeIntervalSince(date)) < 1 {
                 okCount += 1

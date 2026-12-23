@@ -61,12 +61,14 @@ struct MyWorkWeek {
         days = (0..<7).map { t.addDays(first, $0) }
         let end = t.addDays(first, 7)
         for r in model.morning.history where r.cancelledAt == nil && r.finishedAt != nil && r.startedAt >= first && r.startedAt < end {
-            morning[t.startOfDay(r.startedAt)] = r
+            // 同じ日に何度かしたときは、いちばん長くした回を使う
+            let d = t.startOfDay(r.startedAt)
+            if r.elapsed(now: 0) > (morning[d]?.elapsed(now: 0) ?? -1) { morning[d] = r }
         }
         let n = model.night
         for r in n.history where r.cancelledAt == nil && r.finishedAt != nil {
             let d = n.nightDay(of: r.startedAt, time: t)
-            if d >= first && d < end { night[d] = r }
+            if d >= first && d < end, r.elapsed(now: 0) > (night[d]?.elapsed(now: 0) ?? -1) { night[d] = r }
         }
         for s in model.cleaning.history {
             guard let e = s.endedAt, e >= first, e < end else { continue }
@@ -76,7 +78,7 @@ struct MyWorkWeek {
         for r in FocusMode.shared.records where EpochMs(r.endedAt) >= first && EpochMs(r.endedAt) < end {
             focus[t.startOfDay(EpochMs(r.endedAt)), default: 0] += r.minutes
         }
-        for o in model.myEvents(from: first, to: min(end, model.now)) where o.event.specType == .shift && !o.event.allDay && o.end <= model.now && o.start >= first {
+        for o in model.myEvents(from: first, to: end) where o.event.specType == .shift && !o.event.allDay && o.end <= model.now && o.start >= first {
             shifts += 1; workMinutes += Int((o.end - o.start) / MINUTE)
         }
     }

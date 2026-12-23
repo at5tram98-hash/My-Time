@@ -407,6 +407,8 @@ struct TaskDetailView: View {
     private func unplan(_ task: MTTask) {
         var c = task
         c.plannedStart = nil; c.plannedEnd = nil
+        // 前に決めた日付だけの指定も外す（残すと未割当ではなくその日に戻る）
+        if c.extra?["onDay"] != nil { c.extra = (c.extra ?? .object([:])).merging(.object(["onDay": .null])) }
         let snap = task
         model.perform("未割当へ移しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.saveTask(c, isNew: false) }
     }
