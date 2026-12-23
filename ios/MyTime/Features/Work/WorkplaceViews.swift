@@ -15,13 +15,7 @@ struct EmployersView: View {
         List {
             Section {
                 NavigationLink { PayrollView() } label: {
-                    HStack(spacing: 12) {
-                        RowIcon(symbol: "yensign.circle.fill", tint: .green)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("給与の見込み")
-                            Text(nextPaySummary).font(.caption).foregroundStyle(.secondary).lineLimit(beta ? 2 : 1)
-                        }
-                    }
+                    LayerRow(title: "給与の見込み", symbol: "yensign", tint: .green, value: "今月 \(yen(PayrollMath.monthTotal(model: model)))", strong: true)
                 }
             }
             Section {
@@ -35,7 +29,7 @@ struct EmployersView: View {
                 }
                 Button { newName = ""; adding = true } label: { Label("勤務先を追加", systemImage: "plus.circle.fill") }
             } header: { Text("勤務先") } footer: {
-                Text("勤務の予定に勤務先を選ぶと、ここで決めた時給・休憩・交通費・締め日で給与の見込みを出します。登録できる数に上限はありません。")
+                Text("勤務の予定に勤務先を選ぶと、給与の見込みが出ます。")
             }
         }
         .navigationTitle("勤務先と給与")
@@ -52,12 +46,6 @@ struct EmployersView: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: { Text("勤務の予定は消えません（勤務先なしになります）。間違えたときは iPhone を振ると戻せます。") }
-    }
-
-    private var nextPaySummary: String {
-        let list = PayrollMath.nextPayments(model: model)
-        guard let first = list.min(by: { $0.period.payday < $1.period.payday }) else { return "勤務先を登録すると表示します" }
-        return "次の支給 \(model.time.dayLabel(first.period.payday))・\(yen(list.filter { $0.period.payday == first.period.payday }.reduce(0) { $0 + $1.amount }))"
     }
 
     private func employerRow(_ e: MTEmployer) -> some View {
@@ -105,6 +93,7 @@ struct EmployerEditor: View {
                         .frame(width: 44, height: 44).background(Color(hex: p.color).gradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     TextField("勤務先の名前", text: $name).font(.title3.weight(.semibold))
                 }
+                NavigationLink { layer("色と記号") { Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(Self.symbols, id: \.self) { s in
@@ -134,29 +123,14 @@ struct EmployerEditor: View {
                 }
                 .padding(.vertical, 2)
                 }
+                } } } label: { Text("色と記号") }
             }
-            // 勤務先への移動（Apple マップで出発時刻と乗り場を決める）
-            do {
-                Section {
-                    NavigationLink { BetaCommuteSettings(profile: $p, name: name) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("勤務先への移動", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                                .font(.body.weight(.medium))
-                            if let commute = p.commute {
-                                Text("\(commute.method.title) · 移動と余裕で\(commute.totalMinutes)分")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .contentTransition(.numericText())
-                            }
-                        }
-                        .frame(minHeight: 44, alignment: .leading)
-                    }
-                    .accessibilityIdentifier("beta.work.open")
-                    .betaAnimation(value: p.commute)
-                }
-            }
+            // 1段目は決めた値だけ。変えるときは進んだ先で（戻ると保存される）
+            Section {
+                NavigationLink { layer("時給と計算") {
             Section {
                 LabeledContent("時給") {
-                    TextField("円", value: $p.hourlyWage, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    YenField(value: $p.hourlyWage)
                 }
                 Picker("計算の単位", selection: $p.unitMinutes) {
                     ForEach([1, 5, 10, 15, 30], id: \.self) { Text($0 == 1 ? "1分単位" : "\($0)分単位").tag($0) }
@@ -165,7 +139,7 @@ struct EmployerEditor: View {
                     Picker("単位の端数", selection: $p.unitRounding) { ForEach(PayRounding.allCases, id: \.self) { Text($0.label).tag($0) } }
                 }
                 Picker("円の端数", selection: $p.yenRounding) { ForEach(PayRounding.allCases, id: \.self) { Text($0.label).tag($0) } }
-            } header: { Text("給与") } footer: {
+            } footer: {
                 // 例：18:30〜22:00 の勤務でいくらになるか（条件を変えるとすぐ変わる）
                 let d0 = model.time.startOfDay(model.now)
                 if let r = PayCalculator.shift(start: d0 + 18 * HOUR + 30 * MINUTE, end: d0 + 22 * HOUR, profile: p, time: model.time), p.hourlyWage != nil {
@@ -175,14 +149,18 @@ struct EmployerEditor: View {
                     Text("時給を入れると、18:30〜22:00 の勤務でいくらになるかをここに出します。")
                 }
             }
+                } } label: { LayerRow(title: "時給", symbol: "yensign", tint: .green, value: p.hourlyWage.map { yen(Int($0)) } ?? "未設定", strong: p.hourlyWage != nil) }
+                NavigationLink { layer("交通費") {
             Section {
                 Picker("交通費", selection: $p.transportMode) { ForEach(TransportMode.allCases, id: \.self) { Text($0.label).tag($0) } }
                 if p.transportMode != .none {
                     LabeledContent(p.transportMode == .oneWay || p.transportMode == .roundTrip ? "片道の運賃" : "金額") {
-                        TextField("円", value: $p.transportAmount, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                        YenField(value: Binding(get: { p.transportAmount == 0 ? nil : Double(p.transportAmount) }, set: { p.transportAmount = Int($0 ?? 0) }))
                     }
                 }
-            } header: { Text("交通費") }
+            }
+                } } label: { LayerRow(title: "交通費", symbol: "tram.fill", tint: .teal, value: transportText) }
+                NavigationLink { layer("休憩") {
             Section {
                 ForEach($p.breakRules) { $r in
                     Stepper("勤務 \(r.overMinutes / 60)時間\(r.overMinutes % 60 == 0 ? "" : "\(r.overMinutes % 60)分")", value: $r.overMinutes, in: 0...720, step: 30)
@@ -195,9 +173,11 @@ struct EmployerEditor: View {
                 }
                 .onDelete { p.breakRules.remove(atOffsets: $0) }
                 Button("条件を追加", systemImage: "plus") { p.breakRules.append(BreakRule(overMinutes: 360, breakMinutes: 45)) }
-            } header: { Text("休憩") } footer: {
+            } footer: {
                 Text("「以上」はちょうどの時間も含みます（例：4時間以上なら 4:00 の勤務も休憩あり、4時間を超えたらなら 4:01 から）。勤務時間が長いほうの条件を使います。予定に休憩を入力したときはそちらを優先します。法律では6時間を超えると45分、8時間を超えると60分以上の休憩が必要です（下回る勤務には印を出します）。")
             }
+                } } label: { LayerRow(title: "休憩", symbol: "cup.and.saucer.fill", tint: .brown, value: p.breakRules.isEmpty ? "なし" : p.breakRules.map { "\($0.breakMinutes)分" }.joined(separator: "・")) }
+                NavigationLink { layer("割増") {
             Section {
                 ForEach($p.premiums) { $r in
                     Picker("種類", selection: $r.kind) { ForEach(PremiumRule.Kind.allCases, id: \.self) { Text($0.label).tag($0) } }
@@ -213,9 +193,11 @@ struct EmployerEditor: View {
                 }
                 .onDelete { p.premiums.remove(atOffsets: $0) }
                 Button("割増を追加", systemImage: "plus") { p.premiums.append(PremiumRule(kind: .night, rate: 0.25)) }
-            } header: { Text("割増") } footer: {
+            } footer: {
                 Text("勤務先の決まりに合わせて登録します（自動では足しません）。複数の割増は足し合わせます（例：深夜25%＋時間外25%＝50%増し）。深夜の割増は勤務の時間帯で計算し、休憩がどこで取られたかは分からないため差し引きません（休憩が深夜にかかる場合は実際より少し多めになります）。")
             }
+                } } label: { LayerRow(title: "割増", symbol: "percent", tint: .pink, value: p.premiums.isEmpty ? "なし" : p.premiums.map { "\($0.kind == .night ? "深夜" : $0.kind == .overtime ? "時間外" : "曜日")\(Int(($0.rate * 100).rounded()))%" }.joined(separator: "・")) }
+                NavigationLink { layer("締め日と支給日") {
             Section {
                 GlassSlider(value: $p.closingDay, steps: Array(1...28) + [0], label: { $0 == 0 ? "月末" : "\($0)日" }, tint: .green, symbol: "calendar", title: "締め日")
                 Picker("支給", selection: $p.paydayMonthOffset) {
@@ -225,31 +207,34 @@ struct EmployerEditor: View {
                     Text("月末").tag(0)
                     ForEach(1...31, id: \.self) { Text("\($0)日").tag($0) }
                 }
-            } header: { Text("締め日と支給日") } footer: {
+            } footer: {
                 let per = PaySchedule.period(containing: model.now, profile: p, time: model.time)
                 Text("いまの勤務は \(model.time.dayLabel(per.from))〜\(model.time.dayLabel(per.closing)) の分として、\(model.time.dayLabel(per.payday)) に支給されます。")
             }
+                } } label: { LayerRow(title: "締めと支給", symbol: "calendar", tint: .red, value: paydayText) }
+            }
             Section {
-                GlassSlider(value: $p.noticeMinutes, steps: [5, 10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .orange, symbol: "bell.fill", title: "勤務の")
-            } header: { Text("案内") } footer: { Text("ロック画面とダイナミックアイランドに、この時刻から勤務の終わりまで出します（iOS の状態によっては出ないこともあります。そのときは通知で知らせます）。") }
-            Section {
-                // 持ち物は「持ち物の管理」と同じ画面で決める（その場で保存）
+                NavigationLink { BetaCommuteSettings(profile: $p, name: name).onDisappear(perform: commit) } label: {
+                    LayerRow(title: "勤務先への移動", symbol: "figure.walk", tint: .orange, value: p.commute.map { "\($0.totalMinutes)分" } ?? "未設定")
+                }
+                .accessibilityIdentifier("beta.work.open")
                 NavigationLink {
                     SourceBelongingsEditor(source: "workplace:\(employerId)", title: name.isEmpty ? "勤務先" : name, icon: "briefcase.fill", tint: .orange)
                 } label: {
-                    HStack {
-                        Label("勤務時の持ち物", systemImage: "bag")
-                        Spacer()
-                        let n = model.belongingsSelection(source: "workplace:\(employerId)").count
-                        Text(n == 0 ? "なし" : "\(n)点").foregroundStyle(.secondary)
-                    }
+                    let n = model.belongingsSelection(source: "workplace:\(employerId)").count
+                    LayerRow(title: "勤務時の持ち物", symbol: "bag.fill", tint: .brown, value: n == 0 ? "なし" : "\(n)点")
                 }
-            } footer: {
-                Text("この勤務先のシフトで共通して使います。持ち物センターの「持ち物の管理」からも同じ一覧を開けます。")
-            }
-            Section("場所とメモ") {
+                NavigationLink { layer("案内") {
+            Section {
+                GlassSlider(value: $p.noticeMinutes, steps: [5, 10, 15, 20, 30, 45, 60, 90, 120], label: { "\($0)分前" }, tint: .orange, symbol: "bell.fill", title: "勤務の")
+            } footer: { Text("ロック画面とダイナミックアイランドに、この時刻から勤務の終わりまで出します（iOS の状態によっては出ないこともあります。そのときは通知で知らせます）。") }
+                } } label: { LayerRow(title: "案内", symbol: "bell.fill", tint: .red, value: "\(p.noticeMinutes)分前") }
+                NavigationLink { layer("場所とメモ") {
+            Section {
                 if !beta { TextField("住所・場所", text: $p.address) }
                 TextField("メモ", text: $p.memo, axis: .vertical).lineLimit(2...6)
+            }
+                } } label: { LayerRow(title: "場所とメモ", symbol: "note.text", tint: .indigo, value: p.memo.split(whereSeparator: \.isNewline).first.map(String.init) ?? (p.address.isEmpty ? nil : p.address)) }
             }
         }
         .navigationTitle(name.isEmpty ? "勤務先" : name)
@@ -258,10 +243,47 @@ struct EmployerEditor: View {
             ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.fontWeight(.semibold) }
         }
         .sensoryFeedback(.success, trigger: saved)
+        .onDisappear(perform: commit)
         .onAppear {
             guard !loaded, let e = model.employer(employerId) else { return }
             name = e.name; p = e.pay; belongings = model.belongingsSelection(source: "workplace:\(employerId)"); loaded = true
         }
+    }
+
+    /// 進んだ先の画面（戻るときに保存する。純正の「設定」と同じで、保存の押し忘れがない）
+    private func layer<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        Form { content() }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .onDisappear(perform: commit)
+    }
+
+    /// 変わっていれば保存する。名前を消したままなら、名前は前のまま
+    private func commit() {
+        guard loaded, let before = model.employer(employerId) else { return }
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newName = typed.isEmpty ? before.name : typed
+        guard newName != before.name || p != before.pay else { return }
+        let bring = model.belongingsSelection(source: "workplace:\(employerId)")
+        model.perform(nil, undo: { try model.repo.updateEmployer(employerId, name: before.name, pay: before.pay, belongings: bring) }) {
+            try model.repo.updateEmployer(employerId, name: newName, pay: p, belongings: bring)
+        }
+    }
+
+    private var transportText: String {
+        switch p.transportMode {
+        case .none: return "なし"
+        case .roundTrip: return "往復 \(yen(p.transportAmount * 2))"
+        case .oneWay: return "片道 \(yen(p.transportAmount))"
+        case .perShift: return "1回 \(yen(p.transportAmount))"
+        case .monthly: return "月 \(yen(p.transportAmount))"
+        }
+    }
+
+    private var paydayText: String {
+        let close = p.closingDay == 0 ? "月末" : "\(p.closingDay)日"
+        let month = p.paydayMonthOffset == 0 ? "当月" : p.paydayMonthOffset == 1 ? "翌月" : "翌々月"
+        return "\(close)・\(month)\(p.paydayDay == 0 ? "末" : "\(p.paydayDay)日")"
     }
 
     private func save() {
@@ -272,6 +294,33 @@ struct EmployerEditor: View {
         }) {
             saved += 1
             dismiss()
+        }
+    }
+}
+
+/// 円を入れる欄。1文字ごとに値へ反映する（確定を待つ欄だと、入力してそのまま戻ったときに消えてしまう）
+struct YenField: View {
+    @Binding var value: Double?
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField("未設定", text: $text).keyboardType(.numberPad).multilineTextAlignment(.trailing).monospacedDigit()
+                .focused($focused)
+                // 押したら全体を選ぶ（途中に数字が入って「01300」のようにならず、打てばそのまま置き換わる）
+                .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { n in
+                    guard let f = n.object as? UITextField else { return }
+                    DispatchQueue.main.async { if focused { f.selectAll(nil) } }
+                }
+            Text("円").foregroundStyle(.secondary)
+        }
+        .onAppear { text = value.map { String(Int($0)) } ?? "" }
+        .onChange(of: text) { _, s in
+            // 全角の数字も受け取り、7けたまで
+            let digits = String((s.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? s).filter { ("0"..."9").contains($0) }.prefix(7))
+            if digits != s { text = digits }
+            let v = Double(digits)
+            if v != value.map({ $0.rounded(.down) }) { value = v }
         }
     }
 }
@@ -322,6 +371,12 @@ enum PayrollMath {
         return Payment(employer: e, period: per, amount: Payroll.periodTotal(ls, profile: e.pay), confirmed: confirmed, lines: ls)
     }
 
+    /// 今月の勤務の見込み（勤務した日で数える）
+    static func monthTotal(model: AppModel) -> Int {
+        guard !model.employers.isEmpty, let m = model.time.calendar.dateInterval(of: .month, for: model.time.date(model.now)) else { return 0 }
+        return Payroll.summary(lines(model: model, from: model.time.ms(m.start), to: model.time.ms(m.end))).total
+    }
+
     /// 勤務先ごとの次の支給
     static func nextPayments(model: AppModel) -> [Payment] {
         model.employers.map { payment(model: model, employer: $0, period: PaySchedule.nextPayPeriod(after: model.now, profile: $0.pay, time: model.time)) }
@@ -342,8 +397,6 @@ enum PayrollMath {
 
 struct PayrollView: View {
     @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
-    @State private var editing: PayrollMath.Payment?
     @State private var document: TransferDocument?
     @State private var exporting = false
     @State private var monthOffset = 0
@@ -389,61 +442,30 @@ struct PayrollView: View {
                     Button("今月に戻る", systemImage: "calendar") { monthOffset = 0 }
                 }
             }
-            Section("勤務日ベースの見込み") {
-                LabeledContent("給与・交通費", value: yen(month.total))
-                LabeledContent("勤務の回数", value: "\(month.shifts)回")
-                LabeledContent("勤務時間", value: formatDuration(EpochMs(month.workMinutes) * MINUTE))
-                if monthOffset == 0 {
-                    let d0 = time.startOfDay(now)
-                    let weekStart = time.addDays(d0, -time.weekday(d0))
-                    let today = Payroll.summary(PayrollMath.lines(model: model, from: d0, to: time.addDays(d0, 1))
-                        .filter { employerIDs.contains($0.employerId) })
-                    let week = Payroll.summary(PayrollMath.lines(model: model, from: weekStart, to: time.addDays(weekStart, 7))
-                        .filter { employerIDs.contains($0.employerId) })
-                    LabeledContent("今日", value: yen(today.total))
-                    LabeledContent("今週", value: yen(week.total))
-                }
+            // 1段目は今月の合計だけ。内訳は勤務・支給・勤務先へ進んで見る
+            Section {
+                LayerHero(value: yen(month.total), caption: "勤務した日で数えた見込み", tint: .green)
+                    .animation(.snappy, value: month.total)
             }
-            Section(monthOffset == 0 ? "これからの支給" : "選んだ月の締めと支給") {
-                if payments.isEmpty {
-                    ContentUnavailableView {
-                        Label("勤務先がありません", systemImage: "briefcase")
-                    } actions: {
-                        NavigationLink("勤務先を登録") { EmployersView() }
-                            .buttonStyle(.borderedProminent)
+            .listRowBackground(Color.clear)
+            if model.employers.isEmpty {
+                Section { NavigationLink { EmployersView() } label: { LayerRow(title: "勤務先を登録", symbol: "plus", tint: .blue) } }
+            } else {
+                Section {
+                    NavigationLink { PayrollShiftsView(from: monthStart, to: monthEnd, employerID: employerID) } label: {
+                        LayerRow(title: "勤務", symbol: "briefcase.fill", tint: .orange,
+                                 value: month.shifts == 0 ? "なし" : "\(month.shifts)回・\(durationLabel(month.workMinutes))")
                     }
-                }
-                ForEach(payments.sorted { ($0.period.payday, $0.employer.name) < ($1.period.payday, $1.employer.name) }, id: \.key) { payment in
-                    Button {
-                        editing = payment
-                    } label: {
-                        paymentRow(payment)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if employers.count > 1 {
-                Section("勤務先ごとの合計") {
-                    ForEach(employers) { employer in
-                        let summary = Payroll.summary(monthLines.filter { $0.employerId == employer.id })
-                        LabeledContent {
-                            Text(yen(summary.total)).monospacedDigit()
-                        } label: {
-                            Label("\(employer.name)（\(summary.shifts)回）", systemImage: employer.pay.symbol)
+                    if employers.count > 1 {
+                        NavigationLink { PayrollByEmployerView(from: monthStart, to: monthEnd) } label: {
+                            LayerRow(title: "勤務先ごと", symbol: "building.2.fill", tint: .blue, value: "\(employers.count)か所")
                         }
                     }
                 }
-            }
-            Section("選んだ月の勤務") {
-                if monthLines.isEmpty {
-                    Text("この月の勤務はありません。").foregroundStyle(.secondary)
-                }
-                ForEach(monthLines) { line in
-                    Button { router.open(.event(line.id)) } label: {
-                        shiftRow(line)
+                Section(monthOffset == 0 ? "これからの支給" : "この月の支給") {
+                    ForEach(payments.sorted { ($0.period.payday, $0.employer.name) < ($1.period.payday, $1.employer.name) }, id: \.key) { p in
+                        NavigationLink { PaymentScreen(employerID: p.employer.id, period: p.period) } label: { paymentRow(p) }
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -453,9 +475,6 @@ struct PayrollView: View {
             }
         }
         .navigationTitle("給与の見込み")
-        .sheet(item: $editing) { payment in
-            ConfirmPaySheet(payment: payment, amountText: payment.confirmed.map(String.init) ?? "")
-        }
         .sheet(isPresented: $exportOpen, onDismiss: writePendingExport) {
             PayrollExportSheet(employerID: employerID, initialMonth: model.time.date(monthStart)) { pendingExport = $0 }
         }
@@ -478,41 +497,117 @@ struct PayrollView: View {
         }
     }
 
+    /// 支給日と金額だけ。締めの期間・差額・勤務は進んだ先で
     private func paymentRow(_ payment: PayrollMath.Payment) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            LabeledContent {
-                Text(yen(payment.confirmed ?? payment.amount)).monospacedDigit().font(.headline)
-            } label: {
-                Label(payment.employer.name, systemImage: payment.employer.pay.symbol)
-                    .foregroundStyle(Color(hex: payment.employer.pay.color), .primary)
+        HStack(spacing: 12) {
+            RowIcon(symbol: payment.employer.pay.symbol, tint: Color(hex: payment.employer.pay.color))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.time.dayLabel(payment.period.payday))
+                Text(payment.employer.name + (payment.confirmed != nil ? "・確定" : "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text("\(model.time.dayLabel(payment.period.payday))支給・\(model.time.dayLabel(payment.period.from))〜\(model.time.dayLabel(payment.period.closing))締め")
-                .font(.caption).foregroundStyle(.secondary)
-            if let confirmed = payment.confirmed {
-                Text("確定 · 見込み \(yen(payment.amount)) · 差額 \(yen(confirmed - payment.amount))").font(.caption)
-            } else {
-                Text("見込み · 勤務\(payment.lines.count)回").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(yen(payment.confirmed ?? payment.amount)).font(.body.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+        }
+    }
+}
+
+/// 給与の見込み › 勤務：日付と金額の一覧。押すと1回ごとの内訳
+struct PayrollShiftsView: View {
+    var from: EpochMs
+    var to: EpochMs
+    var employerID: String?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let lines = PayrollMath.lines(model: model, from: from, to: to).filter { employerID == nil || $0.employerId == employerID }
+        let done = lines.filter { $0.end <= model.now }, next = lines.filter { $0.end > model.now }
+        List {
+            if lines.isEmpty {
+                ContentUnavailableView("この月の勤務はありません", systemImage: "briefcase")
+                    .listRowBackground(Color.clear)
+            }
+            if !next.isEmpty { Section("これから") { ForEach(next) { ShiftPayRow(line: $0) } } }
+            if !done.isEmpty { Section("終わった勤務") { ForEach(done.reversed()) { ShiftPayRow(line: $0) } } }
+        }
+        .navigationTitle("勤務")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 1回の勤務の行：日付・時刻・金額
+struct ShiftPayRow: View {
+    var line: ShiftLine
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        NavigationLink {
+            ShiftPayScreen(eventId: parseOccurrenceId(line.id)?.masterId ?? line.id, start: line.start, end: line.end, openable: line.id)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.time.dayLabel(line.start))
+                    Text("\(model.employer(line.employerId)?.name ?? line.title)・\(model.hm(line.start))〜\(model.hm(line.end))")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
+                Spacer()
+                if line.best.belowLegalBreak { Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                Text(yen(line.best.total)).fontWeight(.semibold).monospacedDigit()
             }
         }
     }
+}
 
-    private func shiftRow(_ line: ShiftLine) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            LabeledContent {
-                Text(yen(line.best.total)).monospacedDigit()
-            } label: {
-                Text(model.employer(line.employerId)?.name ?? line.title).font(.subheadline.weight(.semibold))
-            }
-            let time = model.time
-            let end = time.isSameDay(line.start, line.end) ? time.hm(line.end) : time.dayLabel(line.end) + " " + time.hm(line.end)
-            Text("\(time.dayLabel(line.start)) \(time.hm(line.start))〜\(end)")
-                .font(.caption).foregroundStyle(.secondary)
-            Text("実働の見込み \(formatDuration(EpochMs(line.best.workMinutes) * MINUTE))・休憩 \(line.best.breakMinutes)分")
-                .font(.caption).foregroundStyle(.secondary)
-            if line.best.belowLegalBreak {
-                Label("休憩時間を確認", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+/// 給与の見込み › 勤務先ごと
+struct PayrollByEmployerView: View {
+    var from: EpochMs
+    var to: EpochMs
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let lines = PayrollMath.lines(model: model, from: from, to: to)
+        List(model.employers, id: \.id) { e in
+            let s = Payroll.summary(lines.filter { $0.employerId == e.id })
+            NavigationLink { PayrollShiftsView(from: from, to: to, employerID: e.id) } label: {
+                LayerRow(title: e.name, symbol: e.pay.symbol, tint: Color(hex: e.pay.color), value: yen(s.total), strong: true)
             }
         }
+        .navigationTitle("勤務先ごと")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 給与の見込み › 支給：金額 → 締めの期間・勤務・実際の支給額
+struct PaymentScreen: View {
+    var employerID: String
+    var period: PayPeriod
+    @Environment(AppModel.self) private var model
+    @State private var editing: PayrollMath.Payment?
+
+    var body: some View {
+        List {
+            if let employer = model.employer(employerID) {
+                let p = PayrollMath.payment(model: model, employer: employer, period: period)
+                Section {
+                    LayerHero(value: yen(p.confirmed ?? p.amount),
+                              caption: "\(model.time.dayLabel(period.payday)) 支給・\(p.confirmed == nil ? "見込み" : "確定")", tint: .green)
+                }
+                .listRowBackground(Color.clear)
+                Section {
+                    LabeledContent("締めの期間", value: "\(model.time.dayLabel(period.from))〜\(model.time.dayLabel(period.closing))")
+                    if let c = p.confirmed {
+                        LabeledContent("見込み", value: yen(p.amount))
+                        LabeledContent("差額", value: yen(c - p.amount))
+                    }
+                    Button(p.confirmed == nil ? "実際の支給額を記録" : "支給額を直す", systemImage: "square.and.pencil") { editing = p }
+                }
+                if !p.lines.isEmpty { Section("勤務 \(p.lines.count)回") { ForEach(p.lines) { ShiftPayRow(line: $0) } } }
+            } else {
+                ContentUnavailableView("勤務先が見つかりません", systemImage: "briefcase")
+            }
+        }
+        .navigationTitle(model.employer(employerID)?.name ?? "支給")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editing) { ConfirmPaySheet(payment: $0, amountText: $0.confirmed.map(String.init) ?? "") }
     }
 }
 
@@ -622,46 +717,4 @@ private struct PayrollExportSheet: View {
         }
     }
 
-}
-
-// MARK: - 予定の詳細：勤務（給与の内訳）
-
-struct ShiftWorkSection: View {
-    var event: MTEvent
-    var start: EpochMs
-    var end: EpochMs
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let emp = model.employer(event.employerId)
-        Section {
-            if let emp {
-                let brk = event.extra?["spec"]?["details"]?["breakMinutes"]?.intValue.map(Int.init)
-                if let r = PayCalculator.shift(start: start, end: end, profile: emp.pay, breakOverride: brk, time: model.time) {
-                    if emp.pay.hourlyWage == nil {
-                        NavigationLink { EmployerEditor(employerId: emp.id) } label: {
-                            Label("時給を入れると給与を計算します", systemImage: "yensign.circle").foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    // 大きな数字＋内訳（休憩を引いた実働 × 時給 ＋ 交通費）
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("合計の見込み").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(yen(r.total)).font(.system(.title, design: .rounded).weight(.bold)).monospacedDigit()
-                            .contentTransition(.numericText())
-                        Text("実働 \(hm(r.workMinutes))（予定 \(hm(r.scheduledMinutes)) − 休憩 \(r.breakMinutes)分）" + (r.transport > 0 ? "・交通費 \(yen(r.transport))" : ""))
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
-                    if r.belowLegalBreak { Label("休憩が法律の最低限より短い条件です", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
-                }
-            } else {
-                Label("勤務先を選ぶと給与を計算します（右上の「編集」› 勤務先）", systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
-            }
-        } header: {
-            Label(emp?.name ?? "勤務", systemImage: emp?.pay.symbol ?? "briefcase.fill").foregroundStyle(Color(hex: emp?.pay.color ?? "#FF9F0A")).textCase(nil)
-        }
-    }
-
-    private func hm(_ m: Int) -> String { m % 60 == 0 ? "\(m / 60)時間" : "\(m / 60)時間\(m % 60)分" }
 }

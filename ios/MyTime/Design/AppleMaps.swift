@@ -164,17 +164,19 @@ enum AppleMaps {
 struct EventMapCard: View {
     var event: MTEvent
     var start: EpochMs
+    /// 移動の段取りも出すか
+    var travel = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if let place = AppleMaps.place(of: event) {
             Section {
-                PlaceMapPreview(place: place, height: 140, subline: subline)
+                PlaceMapPreview(place: place, height: 220, subline: subline)
                     .listRowInsets(EdgeInsets())
                 // 段取りがまだ無いときは、場所の中の小さな1行だけ（空の見出しの段を出さない）
-                if TravelPlan.legs(event.extra).isEmpty { TravelPlanSummary(event: event, start: start).font(.subheadline) }
-            } header: { Text("場所") }
-            if !TravelPlan.legs(event.extra).isEmpty {
+                if travel && TravelPlan.legs(event.extra).isEmpty { TravelPlanSummary(event: event, start: start).font(.subheadline) }
+            }
+            if travel && !TravelPlan.legs(event.extra).isEmpty {
                 Section {
                     TravelPlanSummary(event: event, start: start)
                 } header: { Text("移動の段取り") }

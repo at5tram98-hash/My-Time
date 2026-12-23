@@ -124,7 +124,7 @@ enum V4PreviewData {
             for d in [3, 6, 9, 12, 15] { try add("m\(d)", ["買い物", "美容院", "自動車学校", "飲み会", "面談"][d / 3 - 1], d, 15, 17, ["#34C759", "#FF375F", "#0A84FF", "#FF9F0A", "#B44DE1"][d / 3 - 1]) }
             func task(_ id: String, _ title: String, start: EpochMs?, minutes: Int = 60, due: EpochMs? = nil, _ actions: [TaskAction] = []) throws {
                 var t = MTTask.make(title: title, now: now, id: "busy-t-" + id)
-                t.plannedStart = start; t.plannedEnd = start.map { $0 + EpochMs(minutes) * MINUTE }; t.assignment = due.map { .object(["due": .number(Double($0))]) }; t.estimateMinutes = minutes
+                t.plannedStart = start; t.plannedEnd = start.map { $0 + EpochMs(minutes) * MINUTE }; t.assignment = due.map { .object(["deadline": .number(Double($0))]) }; t.estimateMinutes = minutes
                 for (i, a) in actions.enumerated() { t = try applyTaskAction(t, a, at: now - EpochMs(20 - i * 5) * MINUTE).task }
                 try repo.saveTask(t, isNew: true)
             }
@@ -133,6 +133,23 @@ enum V4PreviewData {
             try task("due", "ドイツ語の課題を提出する", start: at(0, 16), due: at(0, 23))
             try task("long", "海外研修の申込書を書いて、保護者のサインをもらい、学生課へ出す", start: at(0, 17), minutes: 45)
             try task("none", "引っ越しの見積もりを比べる", start: nil)
+            var prep = MTTask.make(title: "制服を洗う", now: now, id: "busy-t-prep")
+            prep.sourceEventId = "busy-shift"; prep.extra = .object(["onDay": .number(Double(today))])
+            try repo.saveTask(prep, isNew: true)
+        }
+        // 勤務先（時給・往復の交通費・深夜の割増）と、その勤務
+        let gu = try repo.saveEmployer(name: "GU", id: "busy-gu")
+        var pay = PayProfile()
+        pay.hourlyWage = 1300; pay.transportMode = .roundTrip; pay.transportAmount = 240
+        pay.breakRules = [BreakRule(id: "r1", overMinutes: 360, breakMinutes: 45)]
+        pay.premiums = [PremiumRule(id: "p1", kind: .night, rate: 0.25)]
+        try repo.updateEmployer(gu.id, name: "GU", pay: pay, belongings: [BelongingItem(id: "b1", name: "名札"), BelongingItem(id: "b2", name: "制服")])
+        for (i, d) in [-14, -12, -9, -7, -5, -2, 0, 4, 7].enumerated() {
+            var e = d == 0 ? try repo.event("busy-shift")! : MTEvent.make(title: "GU 勤務", calendarId: MTCalendar.selfId, start: at(d, 18), end: at(d, 22.5), now: now, id: "busy-gu\(i)")
+            e.employerId = gu.id
+            e.extra = (e.extra ?? .object([:])).merging(.object(["spec": .object(["type": .string("shift"), "details": .object([:])]), "color": .string("#FF9F0A")]))
+            if d == 0 { e.notes = "レジ担当。閉店作業のあと、裏口から出る。\n鍵は店長へ返す。" }
+            try repo.saveEvent(e, isNew: d != 0)
         }
         model.reload()
     }

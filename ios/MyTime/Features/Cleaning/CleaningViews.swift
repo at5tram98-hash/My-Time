@@ -7,6 +7,8 @@ struct CleaningHomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.myTimeBeta) private var beta
+    /// 「長く清掃していない場所」だけを出す（清掃の画面の行から開く詳細）
+    var neglectedOnly = false
     @State private var choosing = false
     @State private var running = false
     @State private var planning = false
@@ -19,7 +21,6 @@ struct CleaningHomeView: View {
     /// 達成の輪がはじめに0から描かれる
     @State private var ringDrawn = false
     /// 「長く清掃していない場所」に出す数・並び
-    @AppStorage("cleaning.neglectedCount") private var neglectedCount = 5
     @AppStorage("cleaning.neglectedOrder") private var neglectedOrder = "overdue"
     @AppStorage("cleaning.showNeglected") private var showNeglected = true
     private var displayMap: Bool { beta ? displayMapState : displayMapSaved }
@@ -37,6 +38,7 @@ struct CleaningHomeView: View {
             (positions[a.area.id] ?? 0) < (positions[b.area.id] ?? 0)
         } : neglectedAll
         List {
+            if !neglectedOnly {
             // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
             if !beta { hero(book, dueCount: dueCount) }
             if book.active == nil {
@@ -63,9 +65,10 @@ struct CleaningHomeView: View {
                 NavigationLink { BetaCleaningLayoutEditor() } label: { Label("間取りを編集", systemImage: "square.and.pencil") }
             }
 
-            if !neglected.isEmpty && (beta ? (!displayMap || dynamicTypeSize.isAccessibilitySize) : showNeglected) {
+            }
+            if !neglected.isEmpty && (neglectedOnly || (beta && (!displayMap || dynamicTypeSize.isAccessibilitySize))) {
                 Section {
-                    ForEach(Array(neglected.prefix(beta ? 5 : neglectedCount).enumerated()), id: \.element.item.id) { idx, x in
+                    ForEach(Array(neglected.prefix(beta ? 5 : 60).enumerated()), id: \.element.item.id) { idx, x in
                         Button { selectedArea = x.area } label: {
                             HStack {
                                 Image(systemName: x.area.symbol).foregroundStyle(.teal).frame(width: 24)
@@ -77,7 +80,7 @@ struct CleaningHomeView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .appearIn(delay: 0.04 * Double(idx), rise: 4)
+                        .appearIn(delay: 0.04 * Double(min(idx, 8)), rise: 4)
                         // 右へなぞって「いま清掃した」（前回の日を今日に）
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button("済み", systemImage: "checkmark") { markCleaned(areaId: x.area.id, itemId: x.item.id) }.tint(.teal)
@@ -85,13 +88,14 @@ struct CleaningHomeView: View {
                     }
                 } header: {
                     HStack {
-                        Text("長く清掃していない場所")
+                        Text(neglectedOnly ? (neglectedOrder == "area" ? "場所の順" : "過ぎた日数の長い順") : "長く清掃していない場所")
                         Spacer()
                         if !beta { Text("\(neglectedAll.count)").monospacedDigit().contentTransition(.numericText()) }
                     }
                 } footer: { if !beta { Text("右へなぞると、いま清掃したことにできます。") } }
             }
 
+            if !neglectedOnly {
             if !displayMap || dynamicTypeSize.isAccessibilitySize {
             if book.areas.isEmpty {
                 ContentUnavailableView("清掃する場所を追加してください", systemImage: "house")
@@ -125,16 +129,23 @@ struct CleaningHomeView: View {
             }
 
             Section {
-                NavigationLink { CleaningAgendaView() } label: { Label("清掃の目標日", systemImage: "calendar") }
-                NavigationLink { CleaningHistoryView() } label: { Label("清掃の履歴", systemImage: "clock.arrow.circlepath") }
-                NavigationLink { CleaningAreasEditor() } label: { Label("場所と箇所を編集", systemImage: "square.and.pencil") }
+                if !beta && showNeglected && !neglectedAll.isEmpty {
+                    NavigationLink { CleaningHomeView(neglectedOnly: true) } label: {
+                        LayerRow(title: "長く清掃していない場所", symbol: "exclamationmark", tint: .orange, value: "\(neglectedAll.count)")
+                    }
+                }
+                NavigationLink { CleaningAgendaView() } label: { LayerRow(title: "清掃の目標日", symbol: "calendar", tint: .red) }
+                NavigationLink { CleaningHistoryView() } label: { LayerRow(title: "清掃の履歴", symbol: "clock.arrow.circlepath", tint: .gray) }
+                NavigationLink { CleaningAreasEditor() } label: { LayerRow(title: "場所と箇所を編集", symbol: "square.and.pencil", tint: .teal) }
+            }
             }
         }
         .listSectionSpacing(beta ? .compact : .default)
         .contentMargins(.bottom, beta ? 16 : 0, for: .scrollContent)
-        .navigationTitle(beta && displayMap && !dynamicTypeSize.isAccessibilitySize ? "清掃マップ" : "清掃")
+        .navigationBarTitleDisplayMode(neglectedOnly ? .inline : .automatic)
+        .navigationTitle(neglectedOnly ? "長く清掃していない場所" : beta && displayMap && !dynamicTypeSize.isAccessibilitySize ? "清掃マップ" : "清掃")
         .toolbar {
-            if !beta {
+            if !beta && !neglectedOnly {
                 ToolbarItem(placement: .primaryAction) {
                     Button { customizing = true } label: { Image(systemName: "slider.horizontal.3") }
                         .accessibilityLabel("清掃をカスタマイズ")
@@ -147,7 +158,6 @@ struct CleaningHomeView: View {
                     Picker("はじめの表示", selection: $displayMapSaved) { Text("マップ").tag(true); Text("リスト").tag(false) }
                     Section("長く清掃していない場所") {
                         Toggle("出す", isOn: $showNeglected)
-                        Picker("数", selection: $neglectedCount) { Text("3").tag(3); Text("5").tag(5); Text("10").tag(10) }
                         Picker("並び", selection: $neglectedOrder) { Text("過ぎた日数の順").tag("overdue"); Text("場所の順").tag("area") }
                     }
                 }
@@ -158,7 +168,6 @@ struct CleaningHomeView: View {
             .presentationDetents([.medium])
         }
         .sensoryFeedback(.success, trigger: cleanedFeedback)
-        .animation(.snappy, value: neglectedCount)
         .animation(.snappy, value: showNeglected)
         .betaAnimation(value: displayMap)
         .betaAnimation(value: book.active?.id)

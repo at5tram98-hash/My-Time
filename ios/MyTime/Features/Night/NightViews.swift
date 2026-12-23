@@ -8,14 +8,34 @@ struct NightHomeView: View {
     @Environment(Router.self) private var router
     @State private var newStep = ""
     @State private var editingStep: MorningStep?
+    /// 夜の画面の行から開く詳細（nil：夜の画面）
+    var only: Part?
+    enum Part { case time, steps, history }
     private let names = ["日", "月", "火", "水", "木", "金", "土"]
 
     var body: some View {
         let n = model.night
         List {
+            if only == nil {
             Section { hero(n) }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
+            // 1段目は値だけ。時刻・工程・履歴は進んだ先で
+            Section {
+                NavigationLink { NightHomeView(only: .time) } label: {
+                    LayerRow(title: "始める時刻", symbol: "clock.fill", tint: .indigo, value: n.startMinute.map { model.hm(model.time.startOfDay(model.now) + EpochMs($0) * MINUTE) } ?? "知らせない")
+                }
+                NavigationLink { NightHomeView(only: .steps) } label: {
+                    LayerRow(title: "工程の計画", symbol: "list.number", tint: .orange, value: "\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分")
+                }
+                if !n.history.isEmpty {
+                    NavigationLink { NightHomeView(only: .history) } label: {
+                        LayerRow(title: "最近の夜", symbol: "chart.bar.fill", tint: .teal, value: "\(min(14, n.history.count))回")
+                    }
+                }
+            }
+            }
+            if only == .time {
             Section {
                 Toggle(isOn: Binding(get: { n.startMinute != nil }, set: { on in var r = n; r.startMinute = on ? (r.startMinute ?? 22 * 60) : nil; model.saveNight(r) })) {
                     rowLabel("始める時刻に知らせる", "bell.fill", .indigo)
@@ -44,7 +64,9 @@ struct NightHomeView: View {
                     }
                     .padding(.vertical, 2)
                 }
-            } header: { Text("時刻") }
+            }
+            }
+            if only == nil {
             Section {
                 Toggle(isOn: Binding(get: { n.lockPhone }, set: { v in var r = n; r.lockPhone = v; model.saveNight(r) })) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -55,6 +77,8 @@ struct NightHomeView: View {
                 }
                 .tint(.red)
             }
+            }
+            if only == .steps {
             Section {
                 ForEach(n.steps) { s in
                     Button { editingStep = s } label: {
@@ -82,10 +106,11 @@ struct NightHomeView: View {
                     Image(systemName: "plus.circle.fill").foregroundStyle(.indigo).font(.title3)
                     TextField("工程を足す（例：洗濯物をたたむ）", text: $newStep).submitLabel(.done).onSubmit(add)
                 }
-            } header: { Text("工程") } footer: { Text("左の丸で今夜やるかを切り替え、押すと目安の時間を変えられます。") }
-            if !n.history.isEmpty {
-                Section("最近の夜") {
-                    ForEach(n.history.prefix(5), id: \.id) { r in
+            } footer: { Text("左の丸で今夜やるかを切り替え、押すと目安の時間を変えられます。") }
+            }
+            if only == .history {
+                Section {
+                    ForEach(n.history.prefix(14), id: \.id) { r in
                         HStack {
                             Text(model.time.dayLabel(r.startedAt))
                             Spacer()
@@ -96,8 +121,9 @@ struct NightHomeView: View {
                 }
             }
         }
-        .navigationTitle("夜")
-        .toolbar { EditButton() }
+        .navigationTitle(only == .time ? "始める時刻" : only == .steps ? "工程の計画" : only == .history ? "最近の夜" : "夜")
+        .navigationBarTitleDisplayMode(only == nil ? .automatic : .inline)
+        .toolbar { if only == .steps { EditButton() } }
         .sheet(item: $editingStep) { s in
             NightStepEditor(step: s) { updated in
                 var r = model.night

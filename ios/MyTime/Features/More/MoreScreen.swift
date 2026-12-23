@@ -5,133 +5,63 @@ import MyTimeCore
 /// その他タブ。「今日」でできることは置かない。
 /// ここだけにあるもの：記録（連続日数・今週の作業・振り返り・操作履歴）、使い方、通知と外観、設定、このアプリについて
 struct MoreScreen: View {
-    @Environment(\.myTimeBeta) private var beta
-    @AppStorage("clock.showSeconds") private var showSeconds = true
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    @Environment(AudioCenter.self) private var audio
     @AppStorage(AccountKeys.name) private var accountName = ""
-    @AppStorage(AccountKeys.school) private var accountSchool = ""
-    @AppStorage(AccountKeys.schoolAddress) private var accountSchoolAddress = ""
-    @AppStorage(Prefs.classTravel) private var classTravelPref = 0
-    /// 「京都産業大学・移動45分」
-    private var schoolSummary: String {
-        let name = AppleMaps.school?.name ?? "学校"
-        return classTravelPref > 0 ? "\(name)・移動\(EditorView.span(classTravelPref))" : "\(name)・住所を入れると移動時間が出ます"
-    }
 
     var body: some View {
         @Bindable var router = router
         NavigationStack(path: $router.morePath) {
             let stats = weekStats()
             List {
-                // 振り返り（アカウントは上のバーへ移し、ここを広げてグラフを出す）
-                Section { header(stats) }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                // 1段目は要点だけ。似たものは1行にまとめ、進んだ先で選ぶ
                 Section {
-                    ReviewDashboard(minutes: stats.minutes)
-                    NavigationLink(value: MoreRoute.review) {
-                        Label("くわしい振り返り", systemImage: "chart.bar.xaxis")
-                    }
-                    // 履歴は「振り返り」の中に集める（操作・清掃・持ち物の確認）
-                    NavigationLink { HistoryView() } label: { Label("操作履歴", systemImage: "clock.arrow.circlepath") }
-                    NavigationLink { CleaningHistoryView() } label: { Label("清掃の履歴", systemImage: "bubbles.and.sparkles") }
-                    NavigationLink { BelongingsHistoryView() } label: { Label("持ち物の確認の履歴", systemImage: "bag") }
-                } header: { Text("振り返り") }
-
-                Section("計画") {
-                    NavigationLink(value: MoreRoute.dayPlan) {
-                        row("翌日計画", "list.clipboard.fill", .indigo, tomorrowPlanSummary)
-                    }
+                    NavigationLink { ReviewHub(minutes: stats.minutes) } label: { header(stats) }
                 }
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 
-                Section("場所") {
-                    NavigationLink { SchoolCommuteView() } label: {
-                        row("移動と通学", "tram.fill", .teal, schoolSummary)
-                    }
-                    NavigationLink { FavoritePlacesView() } label: {
-                        row("お気に入りの場所", "star.fill", .yellow, FavoritePlaces.all.isEmpty ? "よく行く場所を登録" : "\(FavoritePlaces.all.count)か所")
-                    }
-                }
-
-                Section("勤務先") {
+                Section {
                     NavigationLink(value: MoreRoute.employers) {
-                        row("勤務先と給与", "yensign.circle.fill", .green, model.employers.isEmpty ? "時給・交通費・締め日を登録" : "勤務先 \(model.employers.count)・給与の見込み")
+                        LayerRow(title: "勤務先と給与", symbol: "yensign", tint: .green, value: monthPay, strong: true)
                     }
                     // 調整中のシフトがあるときだけ出す
                     if model.events.contains(where: { isShiftPending($0) }) {
                         NavigationLink { ShiftPendingView() } label: {
-                            row("シフトの調整中", "hourglass", .orange, pendingSummary)
+                            LayerRow(title: "シフトの調整中", symbol: "hourglass", tint: .orange, value: "\(model.events.filter { isShiftPending($0) }.count)件")
                         }
                     }
-                }
-
-                Section("表示と種類") {
-                    if beta {
-                        NavigationLink { BetaCalendarSettings() } label: {
-                            row("カレンダー設定", "calendar", .red, "表示する予定・一覧・時間軸")
-                        }
+                    NavigationLink(value: MoreRoute.dayPlan) {
+                        LayerRow(title: "翌日計画", symbol: "list.clipboard.fill", tint: .indigo, value: tomorrowPlanSummary)
                     }
-                    NavigationLink(value: MoreRoute.specSettings) {
-                        row("種類ごとの設定", "square.stack.3d.up.fill", .blue, "授業・バイト・試験など種類ごとの見た目と既定")
+                    NavigationLink { PlacesHub() } label: {
+                        LayerRow(title: "場所と移動", symbol: "tram.fill", tint: .teal, value: AppleMaps.school?.name)
                     }
-                    NavigationLink { StudioListView() } label: {
-                        row("種類をつくる", "plus.square.fill.on.square.fill", .purple, model.studioTypes.isEmpty ? "項目と進み具合の計り方を自分で決める" : "自分の種類 \(model.studioTypes.filter { $0.status != "hidden" }.count)個")
-                    }
-                }
-
-                Section("使い方") {
-                    NavigationLink { GestureGuideView() } label: { row("操作のしかた", "hand.draw.fill", .pink, "長押し・なぞる・スワイプでできること") }
-                }
-
-                Section("データ") {
                     NavigationLink { ChatGPTTransferView() } label: {
-                        row("AI連携", "sparkles", Color(hex: "#6E5BF0"),
-                            !model.chatGPT.proposals.isEmpty ? "確認が必要 \(model.chatGPT.proposals.count)件"
-                            : model.chatGPT.connected ? "つながっています・変更はすぐ反映" : "話しかけて予定を編集・TimeTree からコピー")
+                        LayerRow(title: "AI連携", symbol: "sparkles", tint: Color(hex: "#6E5BF0"),
+                                 value: !model.chatGPT.proposals.isEmpty ? "確認 \(model.chatGPT.proposals.count)件" : model.chatGPT.connected ? "接続中" : nil,
+                                 valueTint: model.chatGPT.proposals.isEmpty ? nil : .orange)
                     }
-                    NavigationLink(value: MoreRoute.autoDelete) {
-                        row("自動削除", "trash.slash.fill", .red, model.autoDeletePrefs.enabled ? "終わって\(model.autoDeletePrefs.days)日後に削除" : "オフ")
-                    }
-                    NavigationLink { DiagnosticsView() } label: {
-                        row("診断", "stethoscope", .gray, "許可・予約の件数・最近の失敗")
-                    }
-                }
-
-                Section("通知・音・表示") {
-                    // 音声案内（イヤホンで次の予定・タスクを知らせる）：1行にまとめる
-                    NavigationLink { AudioControlCenterView(audio: audio) } label: {
-                        row("音声案内", "headphones", .green, audio.statusText)
-                    }
-                    NavigationLink { NotificationPolicyView() } label: {
-                        row("通知", "bell.badge.fill", .red, model.notificationsEnabled ? "予定の\(model.notifyMinutesBefore == 0 ? "開始時刻" : "\(model.notifyMinutesBefore)分前")に知らせる・音・時間帯" : "オフ")
-                    }
-                    .accessibilityIdentifier("more.notify")
-                    NavigationLink(value: MoreRoute.live) {
-                        row("ロック画面の表示", "platter.filled.top.iphone", .indigo, "Live Activity・ダイナミックアイランドに出すもの")
-                    }
-                    NavigationLink { DisplayPrefsView() } label: {
-                        row("表示と動き", "slider.horizontal.3", .blue, "押す速さ・ほかの人の予定・お知らせ")
-                    }
-                    Toggle(isOn: $showSeconds.animation(Motion.pop)) {
-                        row("秒を表示", "clock.badge", .gray, "時計の下に小さく出します")
-                    }
-                    Picker(selection: Binding(get: { model.settings.theme }, set: { v in model.updateSettings { $0.theme = v } })) {
-                        Text("自動").tag("system")
-                        Text("ライト").tag("light")
-                        Text("ダーク").tag("dark")
-                    } label: { row("外観", "circle.lefthalf.filled", .indigo, nil) }
                 }
 
                 Section {
-                    // バージョン・データの扱い・使う許可（App Store の審査でも見られる所）
-                    NavigationLink { AboutView() } label: {
-                        row("このアプリについて", "info.circle.fill", .gray, "My Time \(version)・データの扱い・許可")
+                    NavigationLink { NoticeHub() } label: {
+                        LayerRow(title: "通知と音", symbol: "bell.badge.fill", tint: .red, value: model.notificationsEnabled ? "オン" : "オフ")
                     }
-                    .accessibilityIdentifier("more.about")
-                } footer: {
-                    Text("データはこの iPhone の中に保存されます。")
+                    .accessibilityIdentifier("more.notice")
+                    NavigationLink { AppearanceHub() } label: {
+                        LayerRow(title: "表示と種類", symbol: "paintbrush.fill", tint: .blue,
+                                 value: model.settings.theme == "light" ? "ライト" : model.settings.theme == "dark" ? "ダーク" : "自動")
+                    }
+                    .accessibilityIdentifier("more.appearance")
+                    NavigationLink { DataHub() } label: { LayerRow(title: "データと診断", symbol: "externaldrive.fill", tint: .gray) }
+                        .accessibilityIdentifier("more.data")
+                }
+
+                Section {
+                    NavigationLink { GestureGuideView() } label: { LayerRow(title: "操作のしかた", symbol: "hand.draw.fill", tint: .pink) }
+                    // バージョン・データの扱い・使う許可（App Store の審査でも見られる所）
+                    NavigationLink { AboutView() } label: { LayerRow(title: "このアプリについて", symbol: "info", tint: .gray, value: version) }
+                        .accessibilityIdentifier("more.about")
                 }
             }
             .dockTabBarOnScroll()
@@ -173,37 +103,21 @@ struct MoreScreen: View {
     private struct WeekStats { var minutes: [Int]; var streak: Int; var weekMinutes: Int; var weekDone: Int }
 
     private func header(_ s: WeekStats) -> some View {
-        HStack(spacing: 10) {
-            stat(s.streak > 0 ? "\(s.streak)日" : "-", "続けて記録", "flame.fill", .orange).appearIn(delay: 0)
-            stat(formatDuration(EpochMs(s.weekMinutes) * MINUTE), "今週の作業", "timer", .blue).appearIn(delay: 0.07)
-            stat("\(s.weekDone)件", "今週の完了", "checkmark.seal.fill", .green).appearIn(delay: 0.14)
+        HStack(spacing: 0) {
+            stat(s.streak > 0 ? "\(s.streak)日" : "-", "続けて記録", .orange)
+            stat(formatDuration(EpochMs(s.weekMinutes) * MINUTE), "今週の作業", .blue)
+            stat("\(s.weekDone)件", "今週の完了", .green)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
 
-    private func stat(_ value: String, _ title: String, _ symbol: String, _ tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                .symbolEffect(.bounce, value: value)
-                // 記号ごとに高さが違うので、3枚の札の高さと文字の位置をそろえる
-                .frame(height: 20)
-            Text(value).font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                .contentTransition(.numericText())
+    private func stat(_ value: String, _ title: String, _ tint: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(value).font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                .foregroundStyle(tint).contentTransition(.numericText())
             Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func sparkline(_ minutes: [Int]) -> some View {
-        Chart(Array(minutes.enumerated()), id: \.offset) { i, m in
-            BarMark(x: .value("日", i), y: .value("分", m)).foregroundStyle(Color.green.gradient).cornerRadius(2)
-        }
-        .chartXAxis(.hidden).chartYAxis(.hidden)
-        .frame(width: 64, height: 26)
-        .accessibilityHidden(true)
+        .frame(maxWidth: .infinity)
     }
 
     /// 直近7日の作業（分）・連続して作業か完了がある日数・今週（月曜から）の合計
@@ -234,47 +148,16 @@ struct MoreScreen: View {
         return WeekStats(minutes: minutes, streak: streak, weekMinutes: wm, weekDone: wd)
     }
 
-    // MARK: 行
-
-    private func icon(_ symbol: String, _ tint: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(tint.inkOnFill)
-            .frame(width: 30, height: 30)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    /// 今月の給与の見込み
+    private var monthPay: String? {
+        let sum = PayrollMath.monthTotal(model: model)
+        return sum > 0 ? "今月 \(yen(sum))" : nil
     }
 
-    /// iPhone の「設定」と同じ、角丸の色つきアイコン＋名前＋小さな説明
-    private func row(_ title: String, _ symbol: String, _ tint: Color, _ detail: String?) -> some View {
-        HStack(spacing: 12) {
-            icon(symbol, tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).foregroundStyle(.primary)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            }
-        }
-    }
-
-    private func setNotify(_ on: Bool) {
-        guard on else { model.setNotifications(enabled: false); return }
-        Task { @MainActor in
-            if await NotificationScheduler.requestAuthorization() {
-                model.setNotifications(enabled: true)
-            } else {
-                model.errorMessage = "通知が許可されていません。iPhone の「設定 › 通知 › My Time」で許可してください。"
-            }
-        }
-    }
-
-    private var pendingSummary: String {
-        let n = model.events.filter { isShiftPending($0) }.count
-        return n == 0 ? "カレンダーで日を選んでまとめて設定" : "調整中のシフト \(n)件"
-    }
-
-    private var tomorrowPlanSummary: String {
+    private var tomorrowPlanSummary: String? {
         let d1 = model.time.addDays(model.time.startOfDay(model.now), 1)
-        guard let p = model.dayPlan(d1) else { return "明日の計画を下書きして、承認で予定にする" }
-        return p.isApproved ? "明日の計画は承認済み（\(p.items.count)件）" : "下書き \(p.items.count)件・まだ承認していません"
+        guard let p = model.dayPlan(d1) else { return nil }
+        return p.isApproved ? "承認済み" : "下書き \(p.items.count)件"
     }
 
     private var initials: String {

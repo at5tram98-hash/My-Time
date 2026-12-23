@@ -68,39 +68,25 @@ struct SettingsView: View {
                 } header: {
                     Text("データの移行")
                 } footer: {
-                    Text("Web 版の「設定 › 端末間の移行」と同じ形式です。読み込みは追加だけで、この端末のデータを消したり上書きしたりしません。同じファイルを2回読み込んでも重複しません。")
+                    Text("Web 版と同じ形式です。読み込んでも、今のデータは消えません。")
                 }
                 Section {
                     // 通知の設定は「通知」の画面1つにまとめる
                     NavigationLink { NotificationPolicyView() } label: {
-                        Label("通知", systemImage: "bell.badge")
+                        LayerRow(title: "通知", symbol: "bell.badge.fill", tint: .red, value: model.notificationsEnabled ? "オン" : "オフ")
                     }
                 }
+                // 書き出しと、ふだん見ない値は1行ずつ。説明は進んだ先に
                 Section {
-                    Stepper("活動の始まり \(model.settings.suggestFromHour)時", value: Binding(get: { model.settings.suggestFromHour }, set: { v in model.updateSettings { $0.suggestFromHour = v } }), in: 0...12)
-                    Stepper("活動の終わり \(model.settings.suggestToHour)時", value: Binding(get: { model.settings.suggestToHour }, set: { v in model.updateSettings { $0.suggestToHour = v } }), in: 13...24)
-                } header: {
-                    Text("計画の支援")
-                } footer: {
-                    Text("空き時間を探す・余白を数えるときの時間帯です（Web 版と共通の設定）。")
-                }
-                Section {
+                    NavigationLink { ActiveHoursView() } label: {
+                        LayerRow(title: "活動する時間", symbol: "sun.max.fill", tint: .orange, value: "\(model.settings.suggestFromHour):00〜\(model.settings.suggestToHour):00")
+                    }
                     NavigationLink { CalendarExportView() } label: {
-                        Label("カレンダー（.ics）に書き出す", systemImage: "calendar.badge.plus")
+                        LayerRow(title: "カレンダー（.ics）に書き出す", symbol: "calendar.badge.plus", tint: .red)
                     }
-                } footer: {
-                    Text(".ics はカレンダー App や Google カレンダーに読み込めます。My Time からほかのカレンダーへ自動で書き込むことはしません。")
-                }
-                Section("この端末") {
-                    LabeledContent("タスク", value: "\(model.tasks.count)件")
-                    LabeledContent("予定", value: "\(model.events.count)件")
-                    LabeledContent("同期待ちの変更", value: "\(model.outboxPending)件")
-                }
-                Section {
-                    Label("クラウド同期・Google ログイン・Drive バックアップ", systemImage: "icloud.slash")
-                        .foregroundStyle(.secondary)
-                } footer: {
-                    Text("iOS 版ではまだ使えません。変更はこの端末に保存され、同期用の記録（Web 版と同じ形）にためています。今は移行ファイルで Web 版とやり取りできます。")
+                    NavigationLink { DeviceDataView() } label: {
+                        LayerRow(title: "この端末のデータ", symbol: "iphone", tint: .gray, value: "\(model.tasks.count + model.events.count)件")
+                    }
                 }
             }
             .navigationTitle("設定")
@@ -157,6 +143,39 @@ struct SettingsView: View {
                 model.errorMessage = String(describing: error)
             }
         }
+    }
+}
+
+/// 設定 › 活動する時間：空き時間を探すときの時間帯
+private struct ActiveHoursView: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Form {
+            Section {
+                Stepper("始まり \(model.settings.suggestFromHour)時", value: Binding(get: { model.settings.suggestFromHour }, set: { v in model.updateSettings { $0.suggestFromHour = v } }), in: 0...12)
+                Stepper("終わり \(model.settings.suggestToHour)時", value: Binding(get: { model.settings.suggestToHour }, set: { v in model.updateSettings { $0.suggestToHour = v } }), in: 13...24)
+            } footer: { Text("空き時間を探すときと、余白を数えるときに使います。") }
+        }
+        .navigationTitle("活動する時間")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 設定 › この端末のデータ：件数と、同期について
+private struct DeviceDataView: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("タスク", value: "\(model.tasks.count)件")
+                LabeledContent("予定", value: "\(model.events.count)件")
+                LabeledContent("同期待ちの変更", value: "\(model.outboxPending)件")
+            } footer: {
+                Text("クラウド同期・Google ログイン・Drive バックアップは、iOS 版ではまだ使えません。変更はこの端末に保存しています。Web 版とは移行ファイルでやり取りできます。")
+            }
+        }
+        .navigationTitle("この端末のデータ")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -255,28 +274,11 @@ struct NotificationPolicyView: View {
                                 steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120], label: { $0 == 0 ? "開始時刻だけ" : "\($0)分前と開始時刻" },
                                 tint: .pink, symbol: "bell.fill", title: "予定の通知")
                 }
-                NavigationLink { SpecSettingsListView() } label: {
-                    Label("新しく作るときの既定（種類ごと）", systemImage: "square.stack.3d.up")
-                }
-            } footer: {
-                Text("予定・タスクごとに決めた通知がいちばん優先です。決めていないときに、ここの時間を使います。新しく作るときの既定は種類ごとに決められます。")
             }
-            Section("通知の予約状況") {
-                LabeledContent("このiPhoneの許可", value: permissionLabel)
-                if authorization == .denied {
-                    Button("iPhoneの通知設定を開く", systemImage: "gear") {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                    }
-                }
-                LabeledContent("予約済み", value: "\(scheduledCount)件")
-                if let nextDate {
-                    LabeledContent("次の通知", value: nextDate.formatted(date: .abbreviated, time: .shortened))
-                }
-                Button("予約状況を読み直す", systemImage: "arrow.clockwise") {
-                    Task { await refreshStatus() }
-                }
-            }
-            Section("通常通知") {
+            // 1段目は値だけ。種類ごとの切り替え・休む時間・予約のようすは進んだ先で
+            Section {
+                NavigationLink { layer("知らせる種類") {
+            Section {
                 ForEach(NoticeKind.allCases) { kind in
                     Toggle(kind.label, isOn: Binding(
                         get: { !policy.mutedKinds.contains(kind) },
@@ -314,6 +316,10 @@ struct NotificationPolicyView: View {
                     }
                 }
             }
+                } } label: {
+                    LayerRow(title: "知らせる種類", symbol: "checklist", tint: .blue, value: "\(NoticeKind.allCases.count - policy.mutedKinds.count)/\(NoticeKind.allCases.count)")
+                }
+                NavigationLink { layer("休む時間帯") {
             Section {
                 Toggle("通常通知を休む時間帯", isOn: $policy.quietHoursEnabled)
                 if policy.quietHoursEnabled {
@@ -326,10 +332,36 @@ struct NotificationPolicyView: View {
             } footer: {
                 Text("ここでの変更は通常通知に適用されます。個別に設定したアラームとチェックポイントは、それぞれの設定に従います。")
             }
+                } } label: {
+                    LayerRow(title: "休む時間帯", symbol: "moon.fill", tint: .indigo, value: policy.quietHoursEnabled ? "\(policy.quietStartHour):00〜\(policy.quietEndHour):00" : "オフ")
+                }
+                NavigationLink { SpecSettingsListView() } label: { LayerRow(title: "新しく作るときの既定", symbol: "square.stack.3d.up.fill", tint: .teal) }
+                NavigationLink { layer("予約のようす") {
+            Section {
+                LabeledContent("このiPhoneの許可", value: permissionLabel)
+                if authorization == .denied {
+                    Button("iPhoneの通知設定を開く", systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                }
+                LabeledContent("予約済み", value: "\(scheduledCount)件")
+                if let nextDate {
+                    LabeledContent("次の通知", value: nextDate.formatted(date: .abbreviated, time: .shortened))
+                }
+                Button("予約状況を読み直す", systemImage: "arrow.clockwise") {
+                    Task { await refreshStatus() }
+                }
+            }
+                } } label: {
+                    LayerRow(title: "予約のようす", symbol: "clock.fill", tint: .gray, value: authorization == .denied ? "許可がオフ" : "\(scheduledCount)件", valueTint: authorization == .denied ? .orange : nil)
+                }
+            } footer: {
+                Text("予定・タスクごとに決めた通知が優先です。")
+            }
             Section {
                 Toggle(isOn: $notifyChime) { Label("チャイムの音で鳴らす", systemImage: "bell.badge.waveform") }
                 NavigationLink { LiveActivitySettingsView() } label: {
-                    Label("ロック画面・ダイナミックアイランド", systemImage: "platter.filled.top.iphone")
+                    Label("ロック画面の表示", systemImage: "platter.filled.top.iphone")
                 }
             } header: { Text("音とロック画面") } footer: {
                 Text("アプリを閉じていても、予定・朝・チェックポイント・持ち物の通知がチャイムの音で鳴ります。")
@@ -357,12 +389,22 @@ struct NotificationPolicyView: View {
             await refreshStatus()
         }
         .refreshable { await refreshStatus() }
-        // 戻るだけでも変更を残す（上の「通知」はその場で効くのに、下の切り替えだけ黙って消えないように）
-        .onDisappear {
+        .onDisappear(perform: commit)
+    }
+
+    /// 進んだ先の画面。戻るときに保存する
+    private func layer<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        Form { content() }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .onDisappear(perform: commit)
+    }
+
+    /// 戻るだけでも変更を残す（上の「通知」はその場で効くのに、下の切り替えだけ黙って消えないように）
+    private func commit() {
             guard loaded, policy != original, policy != model.notificationPolicy,
                   !(policy.quietHoursEnabled && policy.quietStartHour == policy.quietEndHour) else { return }
             if model.saveNotificationPolicy(policy) { original = policy }
-        }
     }
 
     private func hourPicker(_ title: String, value: Binding<Int>) -> some View {

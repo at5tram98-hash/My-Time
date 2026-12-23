@@ -10,7 +10,6 @@ struct TaskDetailView: View {
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
     @State private var newSubtask = ""
-    @State private var scrub: Double?
     @State private var confirmDelete = false
     @State private var feedback = 0
     @State private var editActualStart = false
@@ -103,32 +102,6 @@ struct TaskDetailView: View {
         }
     }
 
-    private struct TimeCard { var title: String; var symbol: String; var tint: Color; var value: String; var sub: String? }
-
-    /// 時間のカード（予定・作業した時間・終わる見込み・見積・締切）
-    private func timeCards(_ task: MTTask, subs: [MTSubtask], now: EpochMs) -> [TimeCard] {
-        // 予定の時刻は見出しに出ているので、カードには重ねない
-        var out: [TimeCard] = []
-        if task.status != .notStarted && task.kind == .do {
-            out.append(TimeCard(title: "作業した時間", symbol: "timer", tint: .green, value: formatDuration(workedMs(task, at: now)),
-                                sub: task.estimateMinutes.map { "見積 \(formatDuration(EpochMs($0) * MINUTE))" }))
-        } else if let m = task.estimateMinutes {
-            out.append(TimeCard(title: "見積時間", symbol: "hourglass", tint: .teal, value: formatDuration(EpochMs(m) * MINUTE), sub: nil))
-        }
-        if task.status == .running {
-            switch estimateEnd(task, subtasks: subs, now: now) {
-            case .estimate(let at): out.append(TimeCard(title: "終わる見込み", symbol: "flag.checkered", tint: .blue, value: model.hm(at), sub: nil))
-            case .unavailable(let why): out.append(TimeCard(title: "終わる見込み", symbol: "flag.checkered", tint: .blue, value: "—", sub: why))
-            }
-        }
-        if let d = task.deadline {
-            let left = Int((d - now) / MINUTE)
-            out.append(TimeCard(title: "締切", symbol: "flag.fill", tint: .orange, value: "\(model.time.dayLabel(d)) \(model.hm(d))",
-                                sub: left > 0 ? "あと\(lateText(left))" : "\(lateText(max(1, -left)))過ぎています"))
-        }
-        return out
-    }
-
     static let noProgress: Set<SpecTypeId> = [.shopping, .chores, .belongings, .payment, .paperwork, .cooking, .morning, .cleaning]
 
     @ViewBuilder
@@ -216,7 +189,7 @@ struct TaskDetailView: View {
                     } label: {
                         HStack(spacing: 12) {
                             RowIcon(symbol: "arrow.right.circle.fill", tint: .orange)
-                            Text("ずらす").foregroundStyle(.primary)
+                            Text("ずらす").foregroundStyle(Color.primary)
                             Spacer()
                             Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
                         }
@@ -235,7 +208,7 @@ struct TaskDetailView: View {
                     } label: {
                         HStack(spacing: 12) {
                             RowIcon(symbol: "arrow.left.arrow.right", tint: .indigo)
-                            Text("時間をずらす").foregroundStyle(.primary)
+                            Text("時間をずらす").foregroundStyle(Color.primary)
                             Spacer()
                             Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
                         }
@@ -261,89 +234,6 @@ struct TaskDetailView: View {
                     Button { router.open(.editor(EditorSeed(kind: .task, taskId: task.id))) } label: { Label("値を入力する", systemImage: "square.and.pencil") }
                 } header: {
                     Label(st.name, systemImage: IconMap.symbol(st.icon)).foregroundStyle(Color(hex: st.color))
-                }
-            }
-
-            // 買い物・家事・持ち物・支払い・書類・料理は「％」の進み具合を出さない（済んだかどうかだけ）
-            if task.kind == .do && sp == nil && canScrubProgress(task, subtasks: subs) && !Self.noProgress.contains(task.specType ?? .project) {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("実績").font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text("\(Int(((scrub ?? progress.value ?? 0) * 100).rounded()))%").monospacedDigit().font(.subheadline.weight(.semibold)).foregroundStyle(tint)
-                        }
-                        Slider(value: Binding(get: { scrub ?? progress.value ?? 0 }, set: { scrub = $0 }), in: 0...1, step: 0.05) { editing in
-                            if !editing, let v = scrub {
-                                let before = task
-                                model.perform("実績を\(Int((v * 100).rounded()))%にしました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.recordProgress(task.id, value: v) }
-                                scrub = nil
-                            }
-                        }
-                        .tint(tint)
-                        .accessibilityLabel("実績")
-                    }
-                    if (progress.value ?? 0) >= 1 && task.status != .done {
-                        Button {
-                            let before = task
-                            model.perform("完了しました", undo: { try model.repo.saveTask(before, isNew: false) }) { try model.repo.completeFromProgress(task.id) }
-                        } label: {
-                            Label("完了にする", systemImage: "checkmark.seal.fill")
-                        }
-                    }
-                } header: { Text("進み具合") }
-            }
-
-            if !model.belongingsSelection(source: "task:\(task.id)").isEmpty {
-                Section("持ち物") {
-                    let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
-                    NavigationLink {
-                        BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
-                    } label: { Label("持ち物を確認", systemImage: "bag") }
-                }
-            }
-            if let spec = task.specType, SPEC_BY_ID[spec] != nil {
-                SpecPanel(spec: spec, details: task.extra?["spec"]?["details"]?.objectValue ?? [:], start: nil, end: nil, employerName: nil, task: task) { d in
-                    var t = task
-                    var d = d
-                    // 試験の日を変えたら締切もそろえる
-                    if spec.isExamLike, let at = d["examAt"] ?? d["mockDate"] ?? d["examDate"] { d["dueAt"] = at }
-                    t.extra = withSpecDetails(t.extra, d, type: spec)
-                    _ = model.perform(nil, undo: { try model.repo.saveTask(task, isNew: false) }) { try model.repo.saveTask(t, isNew: false) }
-                }
-            }
-
-            // 場所：Apple マップのプレビュー（予定と同じ。押すとマップで開く）
-            if let p = PlaceValue(task.extra?["place"]) ?? task.location.flatMap({ $0.isEmpty ? nil : PlaceValue(name: $0) }) {
-                Section {
-                    PlaceMapPreview(place: p, height: 130, subline: task.travelMinutes.flatMap { m in task.plannedStart.map { "\(model.hm($0 - EpochMs(m) * MINUTE))に出発・移動\(durationLabel(m))" } })
-                        .listRowInsets(EdgeInsets())
-                } header: { Text("場所") }
-            }
-            // 時間・見積・締切は横にめくるカードで（縦に長くしない）。そのほかは下の一覧
-            let cards = timeCards(task, subs: subs, now: now)
-            if !cards.isEmpty {
-            Section {
-                CardCarousel(count: cards.count, height: 104) { i in
-                    let c = cards[i]
-                    CarouselCard(title: c.title, symbol: c.symbol, tint: c.tint) {
-                        Text(c.value).font(.title3.weight(.bold)).monospacedDigit().lineLimit(2).minimumScaleFactor(0.7)
-                            .contentTransition(.numericText())
-                        if let sub = c.sub { Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-            }
-            }
-            let hasMore = (task.category.map { !$0.isEmpty } ?? false) || task.extra?["alarm"]?.boolValue == true || !(task.extra?["notifies"]?.arrayValue ?? []).isEmpty
-            if hasMore {
-                Section("詳しい情報") {
-                    if let c = task.category, !c.isEmpty { info("カテゴリー", "tray.fill", .brown, c) }
-                    if task.extra?["alarm"]?.boolValue == true { info("アラーム", "alarm.fill", .orange, "開始の時刻に鳴らす") }
-                    if let n = task.extra?["notifies"]?.arrayValue, !n.isEmpty {
-                        info("通知", "bell.fill", .pink, n.compactMap { $0.intValue.map { NotifyPicker.label(Int($0)) } }.joined(separator: "・"))
-                    }
                 }
             }
 
@@ -385,41 +275,61 @@ struct TaskDetailView: View {
                 }
             }
 
-            // つながり：準備のもとの予定・カレンダーのその時刻へ
-            let source = task.sourceEventId.flatMap { id in model.events.first { $0.id == id } }
-            if source != nil {
-                Section {
-                    if let source {
-                        Button { router.open(.event(source.id)) } label: {
-                            HStack(spacing: 12) {
-                                RowIcon(symbol: "calendar", tint: Color(hex: model.eventColor(source)))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("もとの予定").foregroundStyle(.primary)
-                                    Text("\(source.title)・\(model.time.dayLabel(source.start)) \(model.hm(source.start))")
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !task.notes.isEmpty {
-                Section("メモ") { Text(task.notes).textSelection(.enabled) }
-            }
-            if let urls = task.extra?["urls"]?.arrayValue, !urls.isEmpty {
-                Section("リンク") {
-                    ForEach(Array(urls.enumerated()), id: \.offset) { _, l in
-                        if let s = l["url"]?.stringValue, let u = URL(string: s) {
-                            Link(destination: u) { Label(l["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? (u.host() ?? s), systemImage: "link") }
-                        }
-                    }
-                }
-            }
+            rows(task, subs: subs, now: now, progress: sp == nil && canScrubProgress(task, subtasks: subs) && !Self.noProgress.contains(task.specType ?? .project) ? progress.value ?? 0 : nil)
         }
         .listSectionSpacing(.compact)
+    }
+
+    /// 1行に1つの値だけ。変更・内訳は押して進んだ先で
+    @ViewBuilder
+    private func rows(_ task: MTTask, subs: [MTSubtask], now: EpochMs, progress: Double?) -> some View {
+        let spec = task.specType
+        let details = task.extra?["spec"]?["details"]?.objectValue ?? [:]
+        // 買い物・手順など、その場で押す一覧は1段目に出したまま
+        if let spec, SPEC_BY_ID[spec] != nil, SpecPanel.hasChecklist(spec, details: details) { TaskSpecPanel(task: task, spec: spec) }
+        Section {
+            if task.kind == .do, let progress {
+                NavigationLink { TaskLayerScreen(kind: .progress, taskId: task.id) } label: {
+                    LayerRow(title: "進み具合", symbol: "chart.pie.fill", tint: .green, value: "\(Int((progress * 100).rounded()))%", strong: progress > 0)
+                }
+            }
+            if let v = TaskLayerScreen.timeSummary(task, now: now, model: model) {
+                NavigationLink { TaskLayerScreen(kind: .time, taskId: task.id) } label: {
+                    LayerRow(title: v.title, symbol: v.symbol, tint: v.tint, value: v.value, strong: true, valueTint: v.late ? .red : nil)
+                }
+            }
+            if let spec, let def = SPEC_BY_ID[spec], !SpecPanel.hasChecklist(spec, details: details), SpecPanel.hasContent(spec, details: details) {
+                NavigationLink { TaskLayerScreen(kind: .type, taskId: task.id) } label: {
+                    LayerRow(title: def.name, symbol: def.symbol, tint: def.tint,
+                             value: SpecPanel.headline(spec, details: details, fallback: task.deadline ?? (spec.isExamLike ? task.plannedStart : nil), model: model), strong: true)
+                }
+            }
+            if let place = TaskLayerScreen.place(task) {
+                NavigationLink { TaskLayerScreen(kind: .place, taskId: task.id) } label: { LayerRow(title: "場所", symbol: "mappin", tint: .red, value: place.name) }
+            }
+            let bring = model.belongingsSelection(source: "task:\(task.id)")
+            if !bring.isEmpty {
+                let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
+                NavigationLink {
+                    BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
+                } label: { LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown, value: "\(bring.count)点") }
+            }
+        }
+        Section {
+            if let source = task.sourceEventId.flatMap({ id in model.events.first { $0.id == id } }) {
+                Button { router.open(.event(source.id)) } label: {
+                    LayerRow(title: "もとの予定", symbol: "calendar", tint: Color(hex: model.eventColor(source)), value: source.title)
+                }
+            }
+            if !task.notes.isEmpty {
+                NavigationLink { TaskLayerScreen(kind: .notes, taskId: task.id) } label: {
+                    LayerRow(title: "メモ", symbol: "note.text", tint: .indigo, value: task.notes.split(whereSeparator: \.isNewline).first.map(String.init))
+                }
+            }
+            if TaskLayerScreen.hasInfo(task) {
+                NavigationLink { TaskLayerScreen(kind: .info, taskId: task.id) } label: { LayerRow(title: "そのほか", symbol: "ellipsis", tint: .gray, value: task.category) }
+            }
+        }
     }
 
     /// 実行の操作：主な操作を1つ大きく、ほかは控えめに（それぞれ独立したボタン）
@@ -499,16 +409,6 @@ struct TaskDetailView: View {
         c.plannedStart = nil; c.plannedEnd = nil
         let snap = task
         model.perform("未割当へ移しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.saveTask(c, isNew: false) }
-    }
-
-    private func info(_ title: String, _ symbol: String, _ tint: Color, _ value: String) -> some View {
-        HStack(spacing: 12) {
-            RowIcon(symbol: symbol, tint: tint)
-            Text(title)
-            Spacer(minLength: 8)
-            Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing).monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func taskTint(_ t: MTTask) -> Color {

@@ -32,8 +32,6 @@ struct DepartureSection: View {
                     }
                     fromRow(leave)
                 }
-            } header: {
-                Text("出発")
             }
         }
     }
@@ -79,9 +77,9 @@ struct DepartureSection: View {
         } label: {
             HStack(spacing: 12) {
                 RowIcon(symbol: current == Departure.settings.home ? "house.fill" : "mappin.circle.fill", tint: .blue)
-                Text("出発する場所").foregroundStyle(.primary)
+                Text("出発する場所").foregroundStyle(Color.primary)
                 Spacer()
-                Text(current).foregroundStyle(.secondary)
+                Text(current).foregroundStyle(Color.secondary)
                 Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
             }
         }

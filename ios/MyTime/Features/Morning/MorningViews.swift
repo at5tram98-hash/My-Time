@@ -35,13 +35,17 @@ struct MorningHomeView: View {
     @State private var editingWakeDay: EpochMs?
     /// 起床アラームだけを出す（朝の画面の「起床アラーム」の行から開く詳細）
     var alarmsOnly = false
+    /// 朝の画面の行から開く詳細（工程の計画・最近の朝）
+    var only: Part?
+    enum Part { case steps, history }
+    private var detail: Bool { alarmsOnly || only != nil }
 
     var body: some View {
 
         let r = model.morning
         return List {
-            if alarmsOnly {
-                // 詳細：下のアラームのまとまりだけ
+            if detail {
+                // 詳細：下のそれぞれのまとまりだけ
             } else if !beta {
                 // 今朝のようす：進み具合・いまの工程・終わる時刻の見込み・出発までの余裕・始める／続けるボタン
                 Section {
@@ -68,9 +72,35 @@ struct MorningHomeView: View {
             }
             }
 
-            if !alarmsOnly && (beta || showDeparture) { departureSection(r) }
+            if !detail && (beta || showDeparture) { departureSection(r) }
+            if !detail {
+                // 1段目は値だけ。アラーム・工程・履歴の中身は進んだ先で
+                Section {
+                    if !beta && showAlarms {
+                        NavigationLink { MorningHomeView(alarmsOnly: true) } label: { alarmSummaryRow(r) }
+                    }
+                    if !beta {
+                        NavigationLink { MorningHomeView(only: .steps) } label: {
+                            let e = r.estimate()
+                            LayerRow(title: "工程の計画", symbol: "list.number", tint: .orange,
+                                     value: "\(r.enabledSteps.count)工程" + (e.unknown == 0 && !r.enabledSteps.isEmpty ? "・約\(e.minutes)分" : ""))
+                        }
+                    }
+                    if r.active == nil {
+                        Button { choosingSteps = true } label: { LayerRow(title: "今朝だけ工程を選ぶ", symbol: "checklist", tint: .blue) }
+                            .disabled(r.enabledSteps.isEmpty)
+                            .accessibilityIdentifier("morning.chooseSteps")
+                    }
+                    NavigationLink { MorningWeekView() } label: { LayerRow(title: "今後の朝を確認", symbol: "calendar", tint: .indigo) }
+                    if !beta && !r.history.isEmpty && showHistory {
+                        NavigationLink { MorningHomeView(only: .history) } label: {
+                            LayerRow(title: "最近の朝", symbol: "chart.bar.fill", tint: .teal, value: "\(min(historyDays, r.history.count))回")
+                        }
+                    }
+                }
+            }
             // 夜と同じ「スマホをロックする」（準備を始める時刻から、始めるまで全面の画面と知らせ）
-            if !alarmsOnly {
+            if !detail {
                 Section {
                     Toggle(isOn: $lockMorning) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -81,38 +111,6 @@ struct MorningHomeView: View {
                     }
                     .tint(.red)
                     .onChange(of: lockMorning) { _, _ in model.scheduleNotifications() }
-                }
-            }
-            if !alarmsOnly {
-                Section {
-                    if r.active == nil {
-                        Button { choosingSteps = true } label: {
-                            HStack(spacing: 12) {
-                                RowIcon(symbol: "checklist", tint: .blue)
-                                Text("今朝だけ工程を選ぶ").font(.subheadline).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                        }
-                            .tint(.primary)
-                            .disabled(r.enabledSteps.isEmpty)
-                            .accessibilityLabel("今朝だけ工程を選ぶ")
-                            .accessibilityIdentifier("morning.chooseSteps")
-                    }
-                    NavigationLink { MorningWeekView() } label: {
-                        HStack(spacing: 12) {
-                            RowIcon(symbol: "calendar", tint: .indigo)
-                            Text("今後の朝を確認").font(.subheadline)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-
-            // 起床アラーム：朝の画面では1行（押すと詳細）。詳細の画面とベータでは中身をそのまま
-            if !beta && !alarmsOnly && showAlarms {
-                Section {
-                    NavigationLink { MorningHomeView(alarmsOnly: true) } label: { alarmSummaryRow(r) }
                 }
             }
             if alarmsOnly || beta {
@@ -208,7 +206,7 @@ struct MorningHomeView: View {
             }
             }
 
-            if !alarmsOnly {
+            if only == .steps || (beta && !detail) {
             Section {
                 let starts = stepStarts(r)
                 ForEach(r.steps) { s in
@@ -253,7 +251,7 @@ struct MorningHomeView: View {
             }
             }
 
-            if !alarmsOnly && !r.history.isEmpty && (beta || showHistory) {
+            if !r.history.isEmpty && (only == .history || (beta && !detail)) {
                 Section(beta ? "最近の朝" : "最近の朝（\(historyDays)回）") {
                     let recent = Array(r.history.prefix(beta ? 7 : historyDays))
                     let maxMs = max(1, recent.map { $0.elapsed(now: $0.finishedAt ?? $0.cancelledAt ?? $0.startedAt) }.max() ?? 1)
@@ -290,9 +288,10 @@ struct MorningHomeView: View {
             }
             }
         }
-        .navigationTitle(alarmsOnly ? "起床アラーム" : "朝")
+        .navigationTitle(alarmsOnly ? "起床アラーム" : only == .steps ? "工程の計画" : only == .history ? "最近の朝" : "朝")
+        .navigationBarTitleDisplayMode(detail ? .inline : .automatic)
         .toolbar {
-            if !beta && !alarmsOnly {
+            if !beta && !detail {
                 ToolbarItem(placement: .primaryAction) {
                     Button { customizing = true } label: { Image(systemName: "slider.horizontal.3") }
                         .accessibilityLabel("朝をカスタマイズ")
