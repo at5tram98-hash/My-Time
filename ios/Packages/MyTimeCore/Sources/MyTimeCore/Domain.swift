@@ -195,7 +195,9 @@ public func applyTaskAction(_ t: MTTask, _ action: TaskAction, at: EpochMs) thro
     case .undoResume:
         n.status = .paused; n.intervals.removeLast()
     case .undoStart:
-        n.status = .notStarted; n.intervals = []; n.actualStart = nil; n.actualEnd = nil; n.manualProgress = nil
+        n.status = .notStarted; n.intervals = []; n.actualStart = nil; n.actualEnd = nil
+        // 開始前に記録した％は残す（開始後に記録した分だけ消す）
+        if let p = t.manualProgress, let s = t.actualStart, p.at >= s { n.manualProgress = nil }
     }
     n.updatedAt = at
     return TaskTransition(task: n, action: action.rawValue, from: t.status, to: n.status, at: at, detail: [:])

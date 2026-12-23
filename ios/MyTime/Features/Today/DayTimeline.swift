@@ -764,7 +764,9 @@ struct DayTimeline: View {
 
     // MARK: 長押しのカード（タップ＝詳細、長押し＝このカード → さらに詳しく）
 
-    private func quickLook(_ b: Block) -> some View {
+    private func quickLook(_ source: Block) -> some View {
+        // 遅れて現在まで伸ばした札でも、カードには本来の終了を出す
+        let b: Block = { var x = source; x.end = x.plannedEnd; return x }()
         let master = parseOccurrenceId(b.refId)?.masterId ?? b.refId
         let event = b.kind == .event ? model.events.first { $0.id == master } : nil
         let task = b.kind != .event ? model.tasks.first { $0.id == b.refId } : nil
@@ -837,7 +839,7 @@ struct DayTimeline: View {
                         }
                         Button {
                             menuFor = nil
-                            model.perform("完了しました", undo: { try model.repo.taskAction(task.id, .undoFinish) }) {
+                            model.perform("完了しました", undo: { if task.status == .notStarted && task.specType != .morning { try model.repo.saveTask(task, isNew: false) } else { try model.repo.taskAction(task.id, .undoFinish) } }) {
                                 if task.status == .notStarted { try model.repo.taskAction(task.id, .start) }
                                 try model.repo.taskAction(task.id, .finish)
                             }
@@ -1218,8 +1220,9 @@ struct TimelineBlock: View {
         // 本体：タップで開く、長押し→上下で移動、動かさずに離すとメニュー
         .overlay { pressRecognizer(edge: nil) }
         // 短い札には端のつまみを付けない（つまみが札を覆って押せなくなる）
-        .overlay(alignment: .top) { if block.movable && !compact { handle(.top) } }
-        .overlay(alignment: .bottom) { if block.movable && !compact { handle(.bottom) } }
+        // 日をまたいで切れている端は、本当の開始・終了ではないのでつかませない
+        .overlay(alignment: .top) { if block.movable && !compact && !block.placed.clippedStart { handle(.top) } }
+        .overlay(alignment: .bottom) { if block.movable && !compact && !block.placed.clippedEnd { handle(.bottom) } }
         .scaleEffect(lifted && !reduceMotion ? 1.03 : 1)
         .shadow(color: .black.opacity(lifted || drag.active ? 0.18 : 0), radius: 8, y: 4)
         .animation(reduceMotion ? nil : Motion.pop, value: lifted)

@@ -506,7 +506,7 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
             title = defaultTitle(.shift, workplace)
         }
         // 「歯医者」「映画」のような書いたままの言葉を、種類の名前（通院・予約 など）に置き換えない
-        if (spec != nil && title.count <= 1) || (spec == .outing && title.hasSuffix("かける")) { title = "" }
+        if (title.count <= 1 && (spec != nil || !title.contains(where: \.isLetter))) || (spec == .outing && title.hasSuffix("かける")) { title = "" }
         for i in 0..<r.count {
             var reasons: [String] = []
             let base = title.isEmpty ? defaultTitle(spec, workplace) : title

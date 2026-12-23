@@ -12,6 +12,18 @@ final class RepositoryTests: XCTestCase {
         repo = Repository(store: store, clock: { [unowned self] in now })
     }
 
+    func testUndoStartKeepsProgressRecordedBeforeStarting() throws {
+        for (offset, kept) in [(-MINUTE, true), (MINUTE, false)] {
+            var t = MTTask.make(title: "課題", now: now)
+            if offset < 0 { t.manualProgress = .init(value: 0.4, at: now + offset, workedMsAtSample: 0) }
+            try repo.saveTask(t, isNew: true)
+            try repo.taskAction(t.id, .start)
+            if offset > 0 { var x = repo.task(t.id)!; x.manualProgress = .init(value: 0.4, at: now + offset, workedMsAtSample: 0); try repo.saveTask(x, isNew: false) }
+            try repo.taskAction(t.id, .undoStart)
+            XCTAssertEqual(repo.task(t.id)?.manualProgress != nil, kept)
+        }
+    }
+
     func testCreateEditPersistWithLogAndOutbox() throws {
         try repo.ensureDefaults()
         try repo.ensureDefaults()

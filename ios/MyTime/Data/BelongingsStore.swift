@@ -108,7 +108,7 @@ extension AppModel {
             sources.append((key, task.title))
         }
         // この出発だけの持ち物（今回だけ）
-        sources.append(("once:\(context.id)", "今回だけ"))
+        sources.append((onceBelongingsSource(for: context), "今回だけ"))
         var seen = Set<String>()
         return sources.filter { seen.insert($0.key).inserted }
     }
@@ -199,16 +199,21 @@ extension AppModel {
     func addOnceBelonging(_ name: String, context: BelongingsCheckContext) -> Bool {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return false }
-        let key = "once:\(context.id)"
+        let key = onceBelongingsSource(for: context)
         let existing = belongingsBook.items.first { $0.name == n && $0.archivedAt == nil }
         let sel = belongingsSelection(source: key) + [existing ?? BelongingItem(name: n)]
         return perform { try repo.saveBelongingsSelection(sel, source: key) }
     }
 
+    /// 今回だけの持ち物の置き場所。朝の準備のあとの確認は、前の晩にその日へ足した分と同じ所を使う
+    func onceBelongingsSource(for context: BelongingsCheckContext) -> String {
+        context.id.hasPrefix("morning:") ? "once:day:\(dayKey(context.at))" : "once:\(context.id)"
+    }
+
     /// 今回だけの持ち物から外す
     @discardableResult
     func removeOnceBelonging(_ id: String, context: BelongingsCheckContext) -> Bool {
-        let key = "once:\(context.id)"
+        let key = onceBelongingsSource(for: context)
         return perform { try repo.saveBelongingsSelection(belongingsSelection(source: key).filter { $0.id != id }, source: key) }
     }
 

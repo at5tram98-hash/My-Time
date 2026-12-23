@@ -363,7 +363,7 @@ struct QuickAddView: View {
         case .move(let q, let toDay):
             let targets = searchItems(q, events: [], tasks: model.tasks).compactMap { h in model.tasks.first { $0.id == h.id && !$0.isDone && $0.kind == .do } }
             guard !targets.isEmpty else { return .proposal(nil, applied: false) }
-            var busy = busyItems(events: model.visibleEvents(from: toDay, to: model.time.addDays(toDay, 1)), tasks: model.tasks.filter { t in !targets.contains { $0.id == t.id } }).slots
+            var busy = busyItems(events: model.visibleEvents(from: toDay, to: model.time.addDays(toDay, 1)), tasks: model.tasks.filter { t in !targets.contains { $0.id == t.id } }, subtasks: model.subtasks).slots
             var changes: [PlanChange] = []
             for t in targets {
                 let minutes = t.plannedStart.flatMap { s in t.plannedEnd.map { Int(($0 - s) / MINUTE) } } ?? t.estimateMinutes ?? 30

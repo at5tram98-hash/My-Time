@@ -200,4 +200,19 @@ final class ClaudeFocusUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap(); sleep(1); shot("f-back")
         XCTAssertFalse(app.staticTexts["進行中"].exists, "押しただけで始まっている")
     }
+
+    /// 夜の準備を最後まで終えても、最後の工程へ戻れる
+    func testNightReturnsToLastStep() {
+        launch(["-tab", "tasks"])
+        let start = app.buttons["flow.next"].firstMatch
+        guard start.waitForExistence(timeout: 5), start.label.contains("夜") else { return }
+        start.tap(); sleep(1)
+        let back = app.buttons["最後の工程に戻る"].firstMatch
+        let finish = app.buttons["夜の準備を完了"].firstMatch
+        for _ in 0..<10 where !finish.exists { app.buttons["完了"].firstMatch.tap(); usleep(900_000) }
+        finish.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 3)); shot("n-end")
+        back.tap(); sleep(1); shot("n-back")
+        XCTAssertTrue(finish.exists)
+    }
 }

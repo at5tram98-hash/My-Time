@@ -27,14 +27,7 @@ extension AppModel {
             // 初めての開始と再開は、取り消し方が違う（再開の取り消しは一時停止へ戻すだけ）
             let resume = t.status == .paused
             perform(resume ? "再開しました" : "開始しました",
-                    undo: {
-                        try self.repo.taskAction(t.id, resume ? .undoResume : .undoStart)
-                        // 開始の取り消しは実績も消すので、開始前に記録した％を戻す
-                        if !resume, let p = t.manualProgress, var back = self.repo.task(t.id) {
-                            back.manualProgress = p
-                            try self.repo.saveTask(back, isNew: false)
-                        }
-                    }) {
+                    undo: { try self.repo.taskAction(t.id, resume ? .undoResume : .undoStart) }) {
                 try self.repo.taskAction(t.id, resume ? .resume : .start)
             }
         }

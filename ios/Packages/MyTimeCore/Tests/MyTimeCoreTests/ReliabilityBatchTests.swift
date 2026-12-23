@@ -65,6 +65,7 @@ final class ReadingBatchTests: XCTestCase {
 
     func testTitleKeepsFirstLetter() {
         XCTAssertEqual(first("明日18時に塾")?.title, "塾")
+        XCTAssertNotEqual(first("明日18時！")?.title, "！")
         XCTAssertEqual(first("はがきを出す")?.title, "はがきを出す")
         XCTAssertEqual(first("明日はがきを出す")?.title.hasSuffix("がきを出す"), true)
         XCTAssertEqual(first("もちを買う")?.title, "もちを買う")

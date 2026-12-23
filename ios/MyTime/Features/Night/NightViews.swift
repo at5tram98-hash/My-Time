@@ -184,7 +184,7 @@ struct NightHomeView: View {
                     .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(PressableStyle())
-            .disabled(n.enabledSteps.isEmpty)
+            .disabled(run == nil && n.enabledSteps.isEmpty)
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -393,6 +393,21 @@ struct NightRunView: View {
                 Text("\(Int(last.elapsed(now: model.now) / MINUTE))分で\(last.measuredCount)工程").font(.headline).foregroundStyle(.secondary).monospacedDigit()
             }
             Button("閉じる") { dismiss() }.font(.headline).padding(.top, 6)
+            if let last, !stopped, !last.steps.isEmpty {
+                Button("最後の工程に戻る") {
+                    var r = model.night
+                    guard r.active == nil, let i = r.history.firstIndex(where: { $0.id == last.id }) else { return }
+                    var run = r.history.remove(at: i)
+                    // 終えてから戻るまでの時間は、準備の経過に入れない
+                    if let end = run.finishedAt { run.pausedTotal += max(0, model.now - end) }
+                    run.back(now: model.now)
+                    r.active = run
+                    guard model.saveNight(r) else { return }
+                    model.nightTaskAction(.undoFinish, startedAt: run.startedAt)
+                    model.nightTaskAction(.resume, startedAt: run.startedAt)
+                }
+                .font(.subheadline)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))

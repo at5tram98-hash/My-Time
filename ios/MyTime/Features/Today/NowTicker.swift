@@ -156,7 +156,7 @@ struct NowTicker: View {
     private func nextGap(_ events: [EventOccurrence], d1: EpochMs) -> (start: EpochMs, minutes: Int)? {
         var cursor = ((now / (5 * MINUTE)) + 1) * 5 * MINUTE
         for o in events.sorted(by: { $0.start < $1.start }) where o.end > cursor {
-            if o.start > cursor { return (cursor, Int((o.start - cursor) / MINUTE)) }
+            if o.start - cursor >= 30 * MINUTE { return (cursor, Int((o.start - cursor) / MINUTE)) }
             cursor = max(cursor, o.end)
         }
         let end = min(d1, model.time.startOfDay(now) + 23 * HOUR)

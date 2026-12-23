@@ -806,6 +806,8 @@ extension AppModel {
             }
             if key.hasPrefix("task:") { return tasks.first { "task:\($0.id)" == key }?.title }
             if key.hasPrefix("workplace:") { return employers.first { "workplace:\($0.id)" == key }.map { "\($0.name)の既定" } }
+            if key == "class:all" { return "授業すべて" }
+            if key.hasPrefix("class:name:") { return String(key.dropFirst("class:name:".count)) }
             return nil
         }
         return labels.isEmpty ? "共通の持ち物" : labels.prefix(3).joined(separator: "・")

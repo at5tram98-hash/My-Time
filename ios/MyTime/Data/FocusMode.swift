@@ -281,6 +281,8 @@ final class FocusMode {
     // MARK: 予定の時刻の監視（DeviceActivity。同時に20件までなので、近いものから）
 
     private func schedule(model: AppModel, now: EpochMs) {
+        // 保存先を開けず空のデータで動いているときは、前に登録した監視を消さない
+        guard model.storeFailure == nil else { return }
         let next = targets(model: model, from: now, to: now + 7 * DAY)
         let plans = (next.map { FocusPlan(id: $0.id, title: $0.title, start: Double($0.since), until: Double($0.until)) }).prefix(16)
         if FocusShared.plans != Array(plans) { FocusShared.plans = Array(plans) }
