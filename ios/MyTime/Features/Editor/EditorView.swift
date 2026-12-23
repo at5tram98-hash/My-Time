@@ -711,7 +711,7 @@ struct EditorView: View {
         // 締切は種類を選んだタスクだけ（選んでいないときは出さない）
         if kind == .task && (spec != nil || hasDeadline || keepDeadlineRow) && !(spec?.isExamLike ?? false) {
             Section {
-                Toggle(isOn: Binding(get: { hasDeadline }, set: { on in withAnimation { hasDeadline = on; if on { keepDeadlineRow = true } } })) { rowLabel("締切", "flag.checkered", .red) }
+                Toggle(isOn: Binding(get: { hasDeadline }, set: { on in autoDeadline = false; withAnimation { hasDeadline = on; if on { keepDeadlineRow = true } } })) { rowLabel("締切", "flag.checkered", .red) }
                 if hasDeadline { DatePicker("締切", selection: $deadline).onAppear { keepDeadlineRow = true } }
             }
         }

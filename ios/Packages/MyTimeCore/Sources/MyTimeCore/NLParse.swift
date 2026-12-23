@@ -213,7 +213,7 @@ func takeTimes(_ s: String) -> TimeHit? {
     if let m = Rx("\(HM)\\s*(?:〜|-|から|より)\\s*(?:翌日?\\s*)?\(HM)(?:まで)?").match(s) {
         guard let a = toMin(m[1], m[2]!, m[3], m[4], m[5]), let endHour = m[7].flatMap(Int.init) else { return nil }
         let nextDay = m.whole.contains("翌")
-        let assumed: String? = if nextDay || (a.min >= 18 * 60 && endHour < 7) {
+        let assumed: String? = if nextDay || (a.min >= 18 * 60 && endHour < 7) || (a.min >= 24 * 60 && endHour < 12) {
             "午前"
         } else if a.min >= 12 * 60 && endHour < 12 {
             "午後"
@@ -506,7 +506,7 @@ private func createCandidates(_ text: String, ctx: ParseContext) -> (candidates:
             title = defaultTitle(.shift, workplace)
         }
         // 「歯医者」「映画」のような書いたままの言葉を、種類の名前（通院・予約 など）に置き換えない
-        if title.count <= 1 || (spec == .outing && title.hasSuffix("かける")) { title = "" }
+        if (spec != nil && title.count <= 1) || (spec == .outing && title.hasSuffix("かける")) { title = "" }
         for i in 0..<r.count {
             var reasons: [String] = []
             let base = title.isEmpty ? defaultTitle(spec, workplace) : title

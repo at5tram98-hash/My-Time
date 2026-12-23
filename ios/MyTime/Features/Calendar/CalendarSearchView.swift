@@ -123,7 +123,10 @@ struct CalendarSearchView: View {
                                             if t.kind == .check {
                                                 model.perform("確認しました", undo: { try model.repo.toggleCheck(t.id) }) { try model.repo.toggleCheck(t.id) }
                                             } else {
-                                                model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) { try model.repo.taskAction(t.id, .finish) }
+                                                model.perform("完了しました", undo: { if t.specType == .morning { try model.repo.taskAction(t.id, .undoFinish) } else { try model.repo.saveTask(t, isNew: false) } }) {
+                                                    if t.status == .notStarted && t.specType != .morning { try model.repo.taskAction(t.id, .start) }
+                                                    try model.repo.taskAction(t.id, .finish)
+                                                }
                                             }
                                         } label: {
                                             Label(t.kind == .check ? "確認した" : "完了", systemImage: "checkmark")
@@ -216,8 +219,9 @@ struct CalendarSearchView: View {
                            past: !o.event.allDay && o.end <= now,
                            ongoing: !o.event.allDay && o.start <= now && now < o.end,
                            symbol: o.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol }))
-            if out.count > 200 { break }
         }
+        // 多すぎるときは、今日に近いものから200件を残す（古い順に打ち切ると、これからの予定が出ない）
+        if out.count > 200 { out = Array(out.sorted { abs($0.at - now) < abs($1.at - now) }.prefix(200)) }
         // タスクはカテゴリーでも探せる（タスクの一覧の検索と同じ）
         for task in scope == "event" ? [] : model.tasks where match(task.title + " " + task.notes + " " + (task.category ?? "")) && (includePast || !task.isDone) {
             let anchor = taskAnchor(task) ?? task.onDay ?? task.deadline

@@ -906,7 +906,10 @@ struct AgendaList: View {
                         if t.kind == .check {
                             model.perform(t.checked ? "未確認に戻しました" : "確認しました", undo: { try model.repo.toggleCheck(t.id) }) { try model.repo.toggleCheck(t.id) }
                         } else if t.status != .done {
-                            model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) { try model.repo.taskAction(t.id, .finish) }
+                            model.perform("完了しました", undo: { if t.specType == .morning { try model.repo.taskAction(t.id, .undoFinish) } else { try model.repo.saveTask(t, isNew: false) } }) {
+                                if t.status == .notStarted && t.specType != .morning { try model.repo.taskAction(t.id, .start) }
+                                try model.repo.taskAction(t.id, .finish)
+                            }
                         }
                     } label: { Label(t.isDone ? "済み" : "完了", systemImage: "checkmark") }
                     .tint(.green)
@@ -916,7 +919,10 @@ struct AgendaList: View {
         case .due(let t, let at):
             dueRow(t, at: at)
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    Button { model.perform("完了しました", undo: { try model.repo.taskAction(t.id, .undoFinish) }) { try model.repo.taskAction(t.id, .finish) } } label: {
+                    Button { model.perform("完了しました", undo: { if t.specType == .morning { try model.repo.taskAction(t.id, .undoFinish) } else { try model.repo.saveTask(t, isNew: false) } }) {
+                        if t.status == .notStarted && t.specType != .morning { try model.repo.taskAction(t.id, .start) }
+                        try model.repo.taskAction(t.id, .finish)
+                    } } label: {
                         Label("完了", systemImage: "checkmark")
                     }.tint(.green)
                 }

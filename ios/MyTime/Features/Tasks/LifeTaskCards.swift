@@ -163,7 +163,9 @@ struct LifeTaskRows: View {
             let f = m.forecast(run: r, now: model.now)
             return "準備中 \(r.index + 1)/\(r.steps.count)・\(c.name)" + (f.estimatedFinishAt.map { "・\(model.hm($0))に終わる見込み" } ?? "")
         }
-        if let n = m.alarms.compactMap({ $0.next(after: model.now, time: model.time) }).min() {
+        let awakeAt = BetaSettings.isEnabled ? nil : model.wakeRule.awakeAt
+        let manualWakes: [EpochMs] = m.alarms.compactMap { $0.next(after: model.now, suppressingDay: awakeAt, time: model.time) }
+        if let n = (manualWakes + model.autoWakeAlarms.map(\.at)).min() {
             let t = model.time
             let d = t.isSameDay(n, model.now) ? "今日" : t.isSameDay(n, t.addDays(model.now, 1)) ? "明日" : t.dayLabel(n)
             return "起床 \(d) \(model.hm(n))・\(m.enabledSteps.count)工程"

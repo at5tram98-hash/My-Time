@@ -58,7 +58,13 @@ final class ReadingBatchTests: XCTestCase {
         XCTAssertEqual(first("明日の夜11時から1時まで通話").map { $0.end! - $0.start! }, 2 * HOUR)
     }
 
+    func testSleepPastMidnight() {
+        let c = first("今日の夜12時から7時まで睡眠")
+        XCTAssertEqual(c?.start, day + 24 * HOUR); XCTAssertEqual(c?.end, day + 31 * HOUR)
+    }
+
     func testTitleKeepsFirstLetter() {
+        XCTAssertEqual(first("明日18時に塾")?.title, "塾")
         XCTAssertEqual(first("はがきを出す")?.title, "はがきを出す")
         XCTAssertEqual(first("明日はがきを出す")?.title.hasSuffix("がきを出す"), true)
         XCTAssertEqual(first("もちを買う")?.title, "もちを買う")

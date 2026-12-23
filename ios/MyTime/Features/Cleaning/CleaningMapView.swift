@@ -328,10 +328,12 @@ struct CleaningAreaSheet: View {
             .sensoryFeedback(.selection, trigger: feedback)
         }
     }
+    @Environment(Router.self) private var router
     private func start() {
         if let session = model.cleaning.active {
             if model.addCleaningArea(areaID, to: session.id) { feedback += 1 }
-        } else if model.startCleaning(areaIDs: [areaID], itemIDs: nil, linkedTaskID: nil) {
+        } else if model.startCleaning(areaIDs: [areaID], itemIDs: nil, linkedTaskID: router.cleaningTaskID) {
+            router.cleaningTaskID = nil
             feedback += 1
         }
     }

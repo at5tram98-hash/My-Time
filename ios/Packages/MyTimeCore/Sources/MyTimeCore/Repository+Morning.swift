@@ -251,11 +251,18 @@ public extension Repository {
                     run.belongingsPresentedAt = nil
                     run.pausedTotal += max(0, at - ended)
                     run.pausedAt = at
+                    var measured: EpochMs = 0
                     if !run.steps.isEmpty {
-                        run.index = max(0, run.steps.count - 1)
-                        run.records.removeAll { $0.stepId == run.steps[run.index].id }
+                        // まとめて完了したときに0秒のスキップになった工程は、まだの状態へ戻す
+                        let untouched = run.records.reversed().prefix(while: { $0.skipped && $0.ms == 0 }).count
+                        run.index = max(0, run.steps.count - 1 - untouched)
+                        let currentID = run.steps[run.index].id
+                        let reopened = Set(run.steps[run.index...].map(\.id))
+                        // 戻った工程は、すでに計った分から続ける
+                        measured = run.records.last(where: { $0.stepId == currentID })?.ms ?? 0
+                        run.records.removeAll { reopened.contains($0.stepId) }
                     }
-                    run.stepStartedAt = at
+                    run.stepStartedAt = at - measured
                     run.stepPaused = 0
                     routine.active = run
                 }

@@ -19,9 +19,10 @@ extension AppModel {
             router?.openTasks(.morningRun)
         case .cleaning:
             // タスクは、清掃する場所を決めて清掃を始めたときに一緒に開始する（ここでは変えない）
-            if cleaning.active == nil { router?.cleaningTaskID = t.status == .done ? nil : t.id }
             router?.closeAll()
             router?.openTasks(cleaning.active != nil ? .cleaningRun : .cleaning)
+            // 結び付けは画面を開いたあとに（tasksPath が変わると外れるため）
+            if cleaning.active == nil { router?.cleaningTaskID = t.status == .done ? nil : t.id }
         default:
             // 初めての開始と再開は、取り消し方が違う（再開の取り消しは一時停止へ戻すだけ）
             let resume = t.status == .paused

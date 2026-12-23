@@ -167,4 +167,26 @@ final class ClaudeFocusUITests: XCTestCase {
         any("review.night.\(day)").tap(); sleep(2); shot("r-day")
         app.staticTexts["夜"].firstMatch.exists ? () : XCTFail("夜の記録がない")
     }
+
+    /// 月の表示で過去の月へ移動し、一覧で未開始のタスクを完了する
+    func testPastMonthAndListComplete() {
+        launch(["-tab", "calendar", "-calendarMode", "month"])
+        let c = Calendar(identifier: .gregorian), past = c.date(byAdding: .month, value: -1, to: Date())!
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.436, dy: 0.095)).tap(); sleep(1); shot("m-menu")
+        let jump = app.buttons["日付を指定して移動"].firstMatch
+        if jump.waitForExistence(timeout: 3) {
+            jump.tap(); sleep(1)
+            app.datePickers.firstMatch.swipeRight()
+            sleep(1)
+            let day = app.datePickers.staticTexts["15"].firstMatch
+            day.exists ? day.tap() : app.datePickers.buttons.matching(NSPredicate(format: "label CONTAINS %@", "15日")).firstMatch.tap()
+            app.buttons["移動"].firstMatch.tap(); sleep(2); shot("m-past")
+            print("移動先", c.component(.month, from: past))
+        } else { XCTFail("移動がない") }
+        launch(["-tab", "calendar", "-calendarMode", "list"]); shot("l-0")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "ドイツ語の課題")).firstMatch
+        if row.waitForExistence(timeout: 3) { row.swipeRight(velocity: .fast); sleep(1)
+            let done = app.buttons["完了"].firstMatch; if done.exists { done.tap() }; sleep(1); shot("l-done") }
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
 }

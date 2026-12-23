@@ -171,7 +171,10 @@ struct MonthView: View {
     }
 
     private func monthOffset(_ day: EpochMs) -> Int {
-        max(range.lowerBound, min(range.upperBound, cal.dateComponents([.month], from: monthStart(0), to: model.time.date(day)).month ?? 0))
+        let date = model.time.date(day)
+        // 1日どうしで比べる（月の途中の日と比べると、過去の月が1つ先に切り捨てられる）
+        let first = cal.dateInterval(of: .month, for: date)?.start ?? date
+        return max(range.lowerBound, min(range.upperBound, cal.dateComponents([.month], from: monthStart(0), to: first).month ?? 0))
     }
 
     private var weekdayHeader: some View {
@@ -189,7 +192,7 @@ struct MonthView: View {
 
     /// その日のある週へ（行が高いときも、選んだ日が画面に入るように）
     private func scrollToWeek(_ day: EpochMs, proxy: ScrollViewProxy, animated: Bool) {
-        let m = max(range.lowerBound, min(range.upperBound, cal.dateComponents([.month], from: monthStart(0), to: model.time.date(day)).month ?? 0))
+        let m = monthOffset(day)
         let first = model.time.ms(monthStart(m))
         let w = (model.time.weekday(first) + cal.component(.day, from: model.time.date(day)) - 1) / 7
         let key = "w\(m)-\(w)"

@@ -1137,7 +1137,8 @@ struct MorningTodayHero: View {
                     slackLine(plan: plan, finish: finish, now: now, running: run != nil)
                 }
                 // 準備は済んだが、その朝の持ち物がまだ残っていれば、持ち物の確認をいちばん大きな操作にする
-                let bagLeft = todayDone.flatMap { d in d.finishedAt.map { end in
+                // 今日の持ち物の確認（持ち物センター・タイルと同じ数え方）がそろっていれば、残りは出さない
+                let bagLeft = BelongingsList.leftCount(model: model).left == 0 ? 0 : todayDone.flatMap { d in d.finishedAt.map { end in
                     model.belongingsItems(for: .morning(runID: d.id, finishedAt: end)).filter { !$0.done }.count } } ?? 0
                 if run == nil, let d = todayDone, bagLeft > 0 {
                     primary("持ち物を確認・あと\(bagLeft)個", symbol: "bag.fill") { bagRun = d }

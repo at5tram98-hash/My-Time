@@ -235,7 +235,9 @@ struct MorningWakeOptionsView: View {
                 Button("保存") {
                     storedDays = days
                     storedLead = lead
-                    storedQuietDay = skipTomorrow ? Double(tomorrow) : 0
+                    // 明日の分を外したときだけ消す（0時を過ぎて「今日」になった休みは残す）
+                    if skipTomorrow { storedQuietDay = Double(tomorrow) }
+                    else if storedQuietDay == Double(tomorrow) { storedQuietDay = 0 }
                     model.refreshWakeOptions()
                     dismiss()
                 }

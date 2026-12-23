@@ -149,7 +149,10 @@ final class Router {
     }
     /// その他タブの表示中の画面（余白のチップから振り返りを直接開くため）
     var morePath: [MoreRoute] = []
-    var tasksPath: [TasksRoute] = []
+    var tasksPath: [TasksRoute] = [] {
+        // 清掃の画面を離れたら、始めなかった清掃タスクとの結び付けを残さない
+        didSet { if !tasksPath.contains(.cleaning) { cleaningTaskID = nil } }
+    }
     func openTasks(_ r: TasksRoute) { tasksPath = [r]; tab = .tasks }
     /// タスクタブを、その絞り込み（「今日」など）で開く
     func openTaskFilter(_ rawValue: String) {

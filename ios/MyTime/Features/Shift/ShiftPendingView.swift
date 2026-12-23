@@ -26,8 +26,14 @@ extension AppModel {
             try repo.store.transaction {
                 for o in targets {
                     // 繰り返しは、選んだ回だけを変える
-                    if let original = o.originalStart {
-                        try repo.editOccurrence(masterId: o.masterId, originalStart: original, start: o.start, end: o.end, overrides: ["shiftPending": .bool(pending)])
+                    if let original = o.originalStart, var m = repo.event(o.masterId) {
+                        // 時刻は書かない（書くと、あとでシリーズの終わりを変えてもこの回だけ前の時刻のまま残る）
+                        var one = m.exceptions.last { $0.originalStart == original && $0.kind == .override } ?? RecurrenceException(originalStart: original, kind: .override)
+                        let old = one.raw["mcpOverrides"] ?? .object([:])
+                        one.raw = one.raw.merging(.object(["mcpOverrides": old.merging(.object(["shiftPending": .bool(pending)]))]))
+                        m.exceptions.removeAll { $0.originalStart == original }
+                        m.exceptions.append(one)
+                        try repo.saveEvent(m, isNew: false)
                     } else if var e = repo.event(o.masterId) {
                         var x = e.extra?.objectValue ?? [:]
                         x["shiftPending"] = pending ? .bool(true) : nil
@@ -43,7 +49,7 @@ extension AppModel {
     /// 調整中のシフトの数（繰り返しは、印を付けた回ごとに数える）
     var pendingShiftCount: Int {
         events.reduce(0) { n, e in
-            n + (isShiftPending(e) ? 1 : e.exceptions.filter { $0.raw["mcpOverrides"]?["shiftPending"]?.boolValue == true }.count)
+            n + (isShiftPending(e) ? 1 : e.exceptions.filter { $0.raw["mcpOverrides"]?["shiftPending"]?.boolValue == true && $0.raw["struck"]?.boolValue != true }.count)
         }
     }
 }
