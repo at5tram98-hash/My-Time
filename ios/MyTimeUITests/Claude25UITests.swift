@@ -138,6 +138,7 @@ final class Claude25UITests: XCTestCase {
         shot("tasks-list")
         app.buttons["その他"].firstMatch.tap(); sleep(2)
         // 通知は「その他 › 通知」の1か所（f59f706 から）
+        app.buttons["more.notice"].tap(); sleep(1)
         let s = app.buttons["more.notify"]
         for _ in 0..<4 where !s.isHittable { app.swipeUp(); usleep(400_000) }
         shot("more"); s.tap(); sleep(2)
@@ -373,9 +374,11 @@ final class Claude25UITests: XCTestCase {
     func testLiveEventShows() {
         app.launchArguments = ["-inMemory", "-liveEventFixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
         app.launch(); sleep(4)
+        app.buttons["more.notice"].tap(); sleep(1)
         let live = app.staticTexts["ロック画面の表示"].firstMatch
         for _ in 0..<8 where !live.isHittable { app.swipeUp(); sleep(1) }
         live.tap(); sleep(2)
+        app.buttons["live.status"].tap(); sleep(1)
         let reconcile = app.buttons["live.reconcile"]
         for _ in 0..<10 where !reconcile.isHittable { app.swipeUp(); sleep(1) }
         reconcile.tap(); sleep(3)
@@ -404,6 +407,7 @@ final class Claude25UITests: XCTestCase {
         app.terminate()
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
         app.launch(); sleep(4)
+        app.buttons["more.notice"].tap(); sleep(1)
         let notify = app.buttons["more.notify"]
         for _ in 0..<8 where !notify.isHittable { app.swipeUp(); sleep(1) }
         notify.tap(); sleep(2)
@@ -413,7 +417,8 @@ final class Claude25UITests: XCTestCase {
         for _ in 0..<8 where !chime.exists { app.swipeUp(); sleep(1) }
         XCTAssertTrue(chime.exists, "通知の音も通知の画面に")
         shot("one-notify-2")
-        app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(2)
+        for _ in 0..<2 { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+        app.staticTexts["場所と移動"].firstMatch.tap(); sleep(1)
         let travel = app.staticTexts["移動と通学"].firstMatch
         for _ in 0..<8 where !travel.isHittable { app.swipeDown(); sleep(1) }
         travel.tap(); sleep(2)
@@ -491,6 +496,7 @@ final class Claude25UITests: XCTestCase {
     func testSchoolCommute() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "more"]
         app.launch(); sleep(4)
+        app.staticTexts["場所と移動"].firstMatch.tap(); sleep(1)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "移動と通学")).firstMatch
         for _ in 0..<4 where !row.isHittable { app.swipeUp(); usleep(500_000) }
         shot("school-more")

@@ -71,6 +71,9 @@ final class ClaudeFixesUITests: XCTestCase {
         }
         ev.tap()
         let list = app.collectionViews.firstMatch
+        let type = app.staticTexts["授業"].firstMatch
+        for _ in 0..<4 where !type.isHittable { list.swipeUp(velocity: .slow); sleep(1) }
+        type.tap(); sleep(1)
         let toggle = app.buttons["classQuizToggle"]
         for _ in 0..<6 where !(toggle.exists && toggle.isHittable) { list.swipeUp(velocity: .slow); sleep(1) }
         shot("quiz-off")
@@ -78,6 +81,7 @@ final class ClaudeFixesUITests: XCTestCase {
         let field = app.textFields.matching(NSPredicate(format: "placeholderValue BEGINSWITH %@", "範囲")).firstMatch
         if field.waitForExistence(timeout: 3) { field.tap(); field.typeText("第5回\n"); sleep(1) }
         shot("quiz-on")
+        app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
         app.buttons["閉じる"].firstMatch.tap()
         sleep(2)
         shot("quiz-calendar")

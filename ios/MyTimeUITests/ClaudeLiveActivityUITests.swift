@@ -14,10 +14,11 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["その他"].waitForExistence(timeout: 20))
         app.tabBars.buttons["その他"].tap()
+        tap(app.buttons["more.notice"])
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "ロック画面の表示が無い"); row.tap()
-        let preview = app.buttons["表示の見本（9種類）"]
+        let preview = app.buttons["live.preview"]
         for i in 0..<16 where !(preview.exists && preview.isHittable) { app.swipeUp(velocity: i < 8 ? .default : .slow) }
         XCTAssertTrue(preview.waitForExistence(timeout: 5)); preview.tap()
 
@@ -51,32 +52,19 @@ final class ClaudeLiveActivityUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["その他"].waitForExistence(timeout: 20))
         app.tabBars.buttons["その他"].tap()
+        tap(app.buttons["more.notice"])
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
-        // 2.5：授業は始まるまで。見本の授業は15分前に始まっているので、まず出ていないこと
-        let cls0 = any("授業：ドイツ語基礎")
+        // 「授業中・勤務中も出す」をオフにすると、始まった授業（15分前に始まっている）は出ない
+        toggleDuring()
+        let cls = any("授業：ドイツ語基礎")
         reconcileOnce()
         capture("la-class-started-hidden")
-        XCTAssertFalse(cls0.exists, "始まった授業が出たまま")
-        // 「授業中・勤務中も出す」でこのカレンダーをオンにすると、終わるまで出る
-        let section = any("授業中・勤務中も出す")
-        for _ in 0..<10 where !(section.exists && section.isHittable) { edgeScroll(up: true) }
-        let toggles = app.switches.allElementsBoundByIndex.filter { $0.frame.minY > section.frame.maxY }
-        XCTAssertFalse(toggles.isEmpty, "カレンダーの切り替えが無い")
-        toggles.first?.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        sleep(1)
-        let reconcile = any("いま照合する")
-        for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
-        sleep(2)
-        let cls = any("授業：ドイツ語基礎")
-        // 設定の保存を待って、出るまで照合を押し直す（最大3回）
-        for _ in 0..<3 where !cls.exists {
-            for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
-            tap(reconcile)
-            sleep(2)
-            for _ in 0..<6 where !cls.waitForExistence(timeout: 1) { edgeScroll(up: false) }
-        }
+        XCTAssertFalse(cls.exists, "始まった授業が出たまま")
+        // オンに戻すと、終わるまで出る
+        back(); toggleDuring()
+        reconcileUntil(cls)
         XCTAssertTrue(cls.waitForExistence(timeout: 10), "授業の Live Activity が出ていない")
         capture("la-reconcile")
         XCTAssertTrue(cls.label.contains("次:グローバル経済"), "次の授業が入っていない：\(cls.label)")
@@ -101,12 +89,28 @@ final class ClaudeLiveActivityUITests: XCTestCase {
     private func openLiveSettings() {
         for _ in 0..<3 where !app.tabBars.buttons["その他"].isHittable { app.navigationBars.buttons.firstMatch.tap() }
         tap(app.tabBars.buttons["その他"])
+        tap(app.buttons["more.notice"])
         let row = any("ロック画面の表示")
         for _ in 0..<10 where !(row.exists && row.isHittable) { app.swipeUp() }
         tap(row)
     }
 
+    /// 照合は「いまの表示」の先
+    private func openStatus() {
+        let status = app.buttons["live.status"]
+        for _ in 0..<4 where status.exists && !status.isHittable { edgeScroll(up: true) }
+        if status.exists { status.tap(); sleep(1) }
+    }
+
+    private func back() { app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1) }
+    private func toggleDuring() {
+        tap(any("授業中・勤務中も出す"))
+        app.switches.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap(); sleep(1)
+        back()
+    }
+
     private func reconcileOnce() {
+        openStatus()
         let reconcile = any("いま照合する")
         for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
         if reconcile.exists { reconcile.tap() }
@@ -114,6 +118,7 @@ final class ClaudeLiveActivityUITests: XCTestCase {
     }
 
     private func reconcileUntil(_ item: XCUIElement) {
+        openStatus()
         let reconcile = any("いま照合する")
         for _ in 0..<3 where !item.exists {
             for _ in 0..<8 where !(reconcile.exists && reconcile.isHittable) { edgeScroll(up: true) }
