@@ -338,10 +338,15 @@ struct DayTimeline: View {
                 .frame(height: hourHeight, alignment: .top)
                 // 広げたときは30分の目盛りをうすく（時刻を読み取りやすく）
                 .overlay(alignment: .leading) {
-                    if hourHeight >= 80 {
-                        Rectangle().fill(Color(.separator).opacity(0.25)).frame(height: 0.5)
-                            .padding(.leading, Self.gutter - 2)
-                            .transition(.opacity)
+                    if hourHeight >= 72 {
+                        HStack(spacing: 6) {
+                            // 30分ごとの時刻（12:30 など）。正時より小さく薄く。「いま」の赤い時刻と重なるときは出さない
+                            Text("\(h):30").font(.system(size: 10)).monospacedDigit().foregroundStyle(.tertiary)
+                                .frame(width: Self.gutter - 8, alignment: .trailing)
+                                .opacity(!beta && nearNowLabel(h, 30) ? 0 : 1)
+                            Rectangle().fill(Color(.separator).opacity(0.25)).frame(height: 0.5)
+                        }
+                        .transition(.opacity)
                     }
                 }
                 .id(beta ? "h\(h)" : "grid-\(h)")
@@ -351,9 +356,9 @@ struct DayTimeline: View {
         .accessibilityHidden(true)
     }
 
-    private func nearNowLabel(_ h: Int) -> Bool {
+    private func nearNowLabel(_ h: Int, _ m: Int = 0) -> Bool {
         guard model.time.isSameDay(day, now) else { return false }
-        return abs(h * 60 - model.time.minutesOfDay(now)) < Int(14 * 60 / hourHeight) + 1
+        return abs(h * 60 + m - model.time.minutesOfDay(now)) < Int(14 * 60 / hourHeight) + 1
     }
 
     /// 自分の予定のない時間（1時間以上）。7時〜23時、今日はいまから先だけ
