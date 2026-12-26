@@ -14,6 +14,34 @@ enum RunSwipe {
     }
 }
 
+private struct RunDragKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+extension EnvironmentValues {
+    /// 朝・夜の実行画面を横になぞっている量
+    var runDrag: CGFloat { get { self[RunDragKey.self] } set { self[RunDragKey.self] = newValue } }
+}
+
+/// 朝・夜の実行画面のどこでも横になぞれるようにする。
+/// なぞりの量はここだけで持つ（画面の本体に持つと、指が動くたびに画面全体と終了見込みを計算し直してしまう）
+struct RunSwipeArea: ViewModifier {
+    var paused: Bool
+    var onEnd: (CGSize) -> Void
+    @GestureState(resetTransaction: Transaction(animation: Motion.pop)) private var drag: CGFloat = 0
+    func body(content: Content) -> some View {
+        content.environment(\.runDrag, drag)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 40)
+                .updating($drag) { v, s, _ in s = paused ? 0 : RunSwipe.horizontal(v.translation) }
+                .onEnded { onEnd($0.translation) })
+    }
+}
+
+/// 工程の名前が、なぞっている指に少しついてくる
+struct FollowsRunDrag: ViewModifier {
+    var canGoBack: Bool
+    @Environment(\.runDrag) private var drag
+    func body(content: Content) -> some View { content.offset(x: RunSwipe.offset(drag, canGoBack: canGoBack)) }
+}
+
 /// 朝・夜の実行画面の下の操作（同じ形）。
 /// - 動いているとき：大きな「完了」＋ 戻る／一時停止／スキップ
 /// - 止めているとき：大きな「再開」（止めている時間も見せる）＋ 戻る／止めたまま完了／スキップ

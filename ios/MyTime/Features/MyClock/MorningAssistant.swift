@@ -84,14 +84,21 @@ struct MorningAssistantDriver: View {
     @Environment(AppModel.self) private var model
     let run: MorningRun
     let now: EpochMs
+    private final class Memo { var key = ""; var leave: EpochMs?; var estimate: EpochMs? }
+    @State private var memo = Memo()
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
             .onChange(of: now / 1000, initial: true) { _, _ in
-                let r = model.morning
-                let leave = model.morningPlanning(on: model.time.startOfDay(run.startedAt)).plan?.leaveAt
-                let est = run.current.flatMap { cur in r.average(stepId: cur.id)?.ms ?? r.estimatedDuration(of: cur) }
-                MorningAssistant.shared.tick(run: run, leaveAt: leave, estimate: est, now: now, hm: model.hm)
+                // 出発の時刻と目安は、読み直したときと工程が進んだときだけ計算する
+                let key = "\(model.dataRevision)|\(run.id)|\(run.index)"
+                if memo.key != key {
+                    let r = model.morning
+                    memo.leave = model.morningPlanning(on: model.time.startOfDay(run.startedAt)).plan?.leaveAt
+                    memo.estimate = run.current.flatMap { cur in r.average(stepId: cur.id)?.ms ?? r.estimatedDuration(of: cur) }
+                    memo.key = key
+                }
+                MorningAssistant.shared.tick(run: run, leaveAt: memo.leave, estimate: memo.estimate, now: now, hm: model.hm)
             }
     }
 }

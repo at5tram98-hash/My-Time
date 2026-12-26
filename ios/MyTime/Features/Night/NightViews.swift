@@ -249,8 +249,6 @@ struct NightRunView: View {
     @State private var confirmStop = false
     /// この画面が出ている間だけ true（遅れて動く処理が、閉じたあとにタブバーを隠さないように）
     @State private var onScreen = false
-    /// なぞっている指に、工程の名前が少しついてくる
-    @GestureState(resetTransaction: Transaction(animation: Motion.pop)) private var drag: CGFloat = 0
 
     var body: some View {
         Group {
@@ -325,7 +323,7 @@ struct NightRunView: View {
                         .foregroundStyle(run.isPaused ? .secondary : .primary)
                     if let m = cur.plannedMinutes { Text("目安 \(m)分").font(.caption).foregroundStyle(.secondary) }
                 }
-                .offset(x: RunSwipe.offset(drag, canGoBack: run.index > 0))
+                .modifier(FollowsRunDrag(canGoBack: run.index > 0))
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
                 }
@@ -344,12 +342,9 @@ struct NightRunView: View {
                         onSkip: { withAnimation(.snappy) { model.advanceNight(skipped: true) } })
         }
         .padding()
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 40).updating($drag) { v, s, _ in
-            s = run.isPaused ? 0 : RunSwipe.horizontal(v.translation)
-        }.onEnded { v in
-            guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
-            if v.translation.width < 0 { complete() } else if run.index > 0 { model.controlNight { $0.back(now: model.now) } }
+        .modifier(RunSwipeArea(paused: run.isPaused) { t in
+            guard !run.isPaused, abs(t.width) > abs(t.height) * 1.5 else { return }
+            if t.width < 0 { complete() } else if run.index > 0 { model.controlNight { $0.back(now: model.now) } }
         })
         .background(alignment: .top) {
             // 進むほど上から夜の色が広がる（朝の朝日と対になる）

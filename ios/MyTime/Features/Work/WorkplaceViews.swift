@@ -360,7 +360,7 @@ enum PayrollMath {
     }
 
     static func lines(model: AppModel, from: EpochMs, to: EpochMs) -> [ShiftLine] {
-        let occurrences = expandAll(model.analysisEvents, from: from, to: to, time: model.time)
+        let occurrences = model.allOccurrences(from: from, to: to, archived: true)
             .filter { $0.event.calendarId == MTCalendar.selfId && $0.start >= from && $0.start < to }
         return Payroll.lines(occurrences: occurrences, employers: model.employers, time: model.time)
     }

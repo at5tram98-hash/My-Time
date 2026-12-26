@@ -730,8 +730,6 @@ struct MorningRunView: View {
     @State private var finished: MorningRun?
     @State private var belongingsRun: MorningRun?
     @State private var confirmPause = false
-    /// なぞっている指に、工程の名前が少しついてくる
-    @GestureState(resetTransaction: Transaction(animation: Motion.pop)) private var drag: CGFloat = 0
 
     var body: some View {
         Group {
@@ -931,7 +929,7 @@ struct MorningRunView: View {
                         Text("目安 \(formatSeconds(estimate))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .offset(x: RunSwipe.offset(drag, canGoBack: run.index > 0))
+                .modifier(FollowsRunDrag(canGoBack: run.index > 0))
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
                 }
@@ -971,13 +969,10 @@ struct MorningRunView: View {
         }
         .padding()
         // 画面のどこでも：左へなぞると完了、右へなぞると前の工程へ
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 40).updating($drag) { v, s, _ in
-            s = run.isPaused ? 0 : RunSwipe.horizontal(v.translation)
-        }.onEnded { v in
+        .modifier(RunSwipeArea(paused: run.isPaused) { t in
             // 止めているときはなぞっても進めない（再開を押してから）
-            guard !run.isPaused, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
-            if v.translation.width < 0 { completeCurrent(run) }
+            guard !run.isPaused, abs(t.width) > abs(t.height) * 1.5 else { return }
+            if t.width < 0 { completeCurrent(run) }
             else if run.index > 0, model.controlMorning(runID: run.id, index: run.index, action: .back) { feedback += 1 }
         })
         .background(alignment: .top) {

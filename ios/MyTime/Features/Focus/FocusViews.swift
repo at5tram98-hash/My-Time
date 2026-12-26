@@ -20,7 +20,7 @@ struct FocusCover: View {
             Color.black.ignoresSafeArea()
             RadialGradient(colors: [tint.opacity(0.55), .clear], center: .init(x: 0.5, y: 0.36), startRadius: 10, endRadius: 420)
                 .opacity(breathe ? 1 : 0.65).ignoresSafeArea()
-                .animation(reduceMotion ? nil : .easeInOut(duration: 3.2).repeatForever(autoreverses: true), value: breathe)
+                .animation(reduceMotion || Motion.calm ? nil : .easeInOut(duration: 3.2).repeatForever(autoreverses: true), value: breathe)
             if let target {
                 VStack(spacing: 0) {
                     HStack {

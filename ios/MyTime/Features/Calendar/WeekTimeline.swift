@@ -38,6 +38,8 @@ struct WeekTimeline: View {
         return model.time.addDays(l, -pad)
     }
     private var columns: Int { visible + pad * 2 }
+    /// 並べる日。番号ではなく日付で見分ける（横へめくったとき、重なる日の列は作り直さずにそのまま使う）
+    private var dayList: [EpochMs] { let b = base; return (0..<columns).map { model.time.addDays(b, $0) } }
 
     var body: some View {
         GeometryReader { geo in
@@ -52,8 +54,8 @@ struct WeekTimeline: View {
                             gutterColumn
                             ZStack(alignment: .topLeading) {
                                 HStack(spacing: 0) {
-                                    ForEach(0..<columns, id: \.self) { i in
-                                        dayColumn(model.time.addDays(base, i), width: colW)
+                                    ForEach(dayList, id: \.self) { d in
+                                        dayColumn(d, width: colW)
                                     }
                                 }
                                 .modifier(WeekSlideOffset(base: x, slide: slide))
@@ -158,8 +160,7 @@ struct WeekTimeline: View {
             .frame(width: Self.gutter)
             .accessibilityLabel(visible == 3 ? "7日表示にする" : "3日表示にする")
             HStack(spacing: 0) {
-                ForEach(0..<columns, id: \.self) { k in
-                    let d = model.time.addDays(base, k)
+                ForEach(dayList, id: \.self) { d in
                     let i = model.time.weekday(d)
                     let today = model.time.isSameDay(d, now)
                     let allDay = dayData(d).allDay
@@ -272,6 +273,8 @@ struct WeekTimeline: View {
         let key = "\(model.departureRevision)|\(beta)|\(Prefs.hideOthers)|\(Prefs.dimOthers)|\(Prefs.minimizeOthers)|\(now / MINUTE)"
         if cache.key != key { cache.key = key; cache.days = [:] }
         if let hit = cache.days[d] { return hit }
+        // 並ぶ日をまとめて1回だけ展開し、1日分はそこから切り出す
+        if cache.days.isEmpty || d < base || d >= model.time.addDays(base, columns) { _ = model.visibleEvents(from: base, to: model.time.addDays(base, columns)) }
         let events = model.visibleEvents(from: d, to: model.time.addDays(d, 1), includeStruck: true)
         let list = items(d, events: events)
         let timed = list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }

@@ -119,8 +119,33 @@ struct DayTimeline: View {
         var text: String
     }
 
+    /// 札の並びなど、時刻の間隔に関係しない計算の覚え（変えても画面を描き直さない入れ物）
+    private final class Still {
+        var revision = -1
+        var day: EpochMs = 0
+        var blocks: [Block] = []
+        var wakes: [Checkpoint] = []
+        var gaps: [(EpochMs, EpochMs)] = []
+        var others: [(EventOccurrence, Int)] = []
+    }
+    @State private var still = Still()
+    /// ピンチ・なぞって作る・札を動かしている間は、並びの計算を1回で済ませる（指の動きのたびに全部の札を組み立て直さない）。
+    /// 途中で保存や同期が入ったら作り直す
+    private func refreshStill() {
+        let revision = model.departureRevision
+        let moving = pinchBase != nil || creating != nil || dragging
+        if moving && still.revision == revision && still.day == day { return }
+        still.others = minimizedOthers()
+        still.blocks = makeBlocks()
+        still.gaps = beta ? [] : freeGaps()
+        still.wakes = beta ? [] : wakeMarks
+        still.revision = revision
+        still.day = day
+    }
+
     var body: some View {
-        let blocks = makeBlocks()
+        let _ = refreshStill()
+        let blocks = still.blocks
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 ZStack(alignment: .topLeading) {
@@ -157,7 +182,7 @@ struct DayTimeline: View {
                                         .allowsHitTesting(false)
                                 }
                                 // 空き時間（1時間以上）：押すとその時間で予定を作る
-                                ForEach(freeGaps(), id: \.0) { g in
+                                ForEach(still.gaps, id: \.0) { g in
                                     FreeGapChip(minutes: Int((g.1 - g.0) / MINUTE)) {
                                         router.open(.editor(EditorSeed(kind: .event, start: g.0, end: min(g.1, g.0 + HOUR))))
                                     }
@@ -168,8 +193,9 @@ struct DayTimeline: View {
                                 }
                             }
                             ForEach(blocks) { b in
+                                let cardWidth = max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3)
                                 TimelineBlock(
-                                    block: b, hourHeight: hourHeight,
+                                    block: b, hourHeight: hourHeight, cardWidth: cardWidth,
                                     conflicts: { s, e in blocks.contains { o in o.id != b.id && o.lane == b.lane && !o.faded && !o.struck && o.person == nil && o.kind != .session && o.start < e && s < o.end } },
                                     onMove: { move(b, to: $0) },
                                     onResize: { s, e in resize(b, start: s, end: e) },
@@ -179,14 +205,14 @@ struct DayTimeline: View {
                                     onDragging: { dragging = $0 },
                                     onSwipeDay: onSwipeDay
                                 )
-                                .frame(width: max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3), height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
+                                .frame(width: cardWidth, height: max(beta ? 2 : 22, CGFloat(b.placed.height) / 60 * hourHeight - 2))
                                 .modifier(BlockZoom(block: b))
                                 .offset(x: Self.gutter + laneX(b.lane, width) + laneWidth(b.lane, width) * CGFloat(b.placed.column) / CGFloat(b.placed.columns) + 1, y: CGFloat(b.placed.top) / 60 * hourHeight + 1)
                                 // 日を開いたとき、朝から順に札がふわっと出る（ベータだけ。日をめくるたびに出直すとちらつく）
                                 .modifier(BetaAppear(enabled: beta, delay: min(0.25, Double(b.placed.top) / 1440 * 0.35)))
                             }
                             // ほかの人の予定を「小さく」：予定のレーンの右端に、人の色の細い帯（押すと中身）
-                            ForEach(minimizedOthers(), id: \.0.id) { o, col in
+                            ForEach(still.others, id: \.0.id) { o, col in
                                 let top = CGFloat(max(0, Int((max(o.start, day) - day) / MINUTE))) / 60 * hourHeight
                                 let bottom = CGFloat(min(24 * 60, Int((min(o.end, model.time.addDays(day, 1)) - day) / MINUTE))) / 60 * hourHeight
                                 OtherSlimBar(occurrence: o, height: max(14, bottom - top - 2)) { peek = o }
@@ -213,7 +239,7 @@ struct DayTimeline: View {
                                     .offset(y: CGFloat(model.time.minutesOfDay(c.at)) / 60 * hourHeight - 9)
                             }
                             // 起床アラーム：その曜日に鳴るアラームを「起床」の線で。押すと朝の画面
-                            ForEach(wakeMarks, id: \.id) { c in
+                            ForEach(beta ? wakeMarks : still.wakes, id: \.id) { c in
                                 let nearNow = beta && model.time.isSameDay(day, now) && abs(CGFloat(c.at - now) / CGFloat(HOUR) * hourHeight) < 20
                                 CheckpointLine(checkpoint: c, width: max(40, laneWidth(0, width)), gutter: Self.gutter, nearNow: nearNow, tint: beta ? .orange : .yellow, symbol: "alarm.fill") {
                                     router.openTasks(model.morning.active != nil ? .morningRun : .morning)
@@ -397,7 +423,7 @@ struct DayTimeline: View {
 
     /// 細い帯の分だけ、予定のレーンの右を空ける
     private var slimReserve: CGFloat {
-        let n = (minimizedOthers().map(\.1).max() ?? -1) + 1
+        let n = (still.others.map(\.1).max() ?? -1) + 1
         return n == 0 ? 0 : CGFloat(n) * 9 + 4
     }
 
@@ -966,6 +992,8 @@ struct TimelineBlock: View {
     @Environment(\.colorScheme) private var colorScheme
     var block: DayTimeline.Block
     var hourHeight: CGFloat
+    /// 札の幅（重なって細くなったときは、名前を「…」だけにせず記号と時刻だけにする）
+    var cardWidth: CGFloat
     /// 仮の位置が他と重なるか（重なっても保存はできる。赤い枠で知らせるだけ）
     var conflicts: (EpochMs, EpochMs) -> Bool
     /// 保存したら true を返す（false なら札はばねで元の位置へ戻る）
@@ -996,8 +1024,6 @@ struct TimelineBlock: View {
     @State private var lifted = false
     /// 長押しが始まった時刻（長押しのあとに離したときは、タップとして詳細を開かない）
     @State private var lastPress = Date.distantPast
-    /// 札の幅（重なって細くなったときは、名前を「…」だけにせず記号と時刻だけにする）
-    @State private var cardWidth: CGFloat = 0
 
     private var stepMinutes: Int { Int((drag.dy / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded()) * Int(DayTimeline.snap) }
 
@@ -1168,7 +1194,6 @@ struct TimelineBlock: View {
             .padding(.horizontal, narrow ? 3 : 6).padding(.vertical, compact ? 0 : 3)
             Spacer(minLength: 0)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { cardWidth = $0 }
         // 札は時間の長さいっぱいに広げる（中身の高さに縮まないように）
         let decorated = content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(fg)
@@ -1307,9 +1332,9 @@ struct TimelineBlock: View {
             onChanged: { _, t in
                 lastPress = Date()
                 guard block.movable else { return }
-                drag.dy = t.height
+                // 15分の目盛りをまたいだときだけ書く（間の動きでは見た目が変わらないのに、毎回札を組み立て直さない）
                 let m = Int((t.height / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded())
-                if m != snapped { snapped = m; snapTick += 1 }
+                if m != snapped { snapped = m; snapTick += 1; drag.dy = t.height }
             },
             onEnded: { _, t in
                 lastPress = Date()
@@ -1431,7 +1456,7 @@ struct NowPulse: View {
         }
         .frame(width: 8, height: 8)
         .onAppear {
-            guard !reduceMotion else { return }
+            guard !reduceMotion, !Motion.calm else { return }
             withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { on = true }
         }
         .accessibilityHidden(true)
@@ -1508,6 +1533,8 @@ struct HeaderFoldTracker: ViewModifier {
     /// （@State だと1フレームごとに書き直しが走り、スクロールがカクつく原因になっていた）
     private final class Track { var anchor: CGFloat = 0; var last: CGFloat = 0; var byFinger = false }
     @State private var track = Track()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private func fold(_ on: Bool) { withAnimation(reduceMotion ? nil : SmartHDR.foldMotion) { router.calendarHeaderFolded = on } }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *), enabled {
@@ -1518,13 +1545,13 @@ struct HeaderFoldTracker: ViewModifier {
                     let dy = y - t.last
                     t.last = y
                     if y <= 4 {
-                        if router.calendarHeaderFolded { router.calendarHeaderFolded = false }
+                        if router.calendarHeaderFolded { fold(false) }
                         t.anchor = y; return
                     }
                     if dy > 0 {
-                        if router.calendarHeaderFolded { t.anchor = y } else if y - t.anchor >= 40 { router.calendarHeaderFolded = true; t.anchor = y }
+                        if router.calendarHeaderFolded { t.anchor = y } else if y - t.anchor >= 40 { fold(true); t.anchor = y }
                     } else if dy < 0 {
-                        if !router.calendarHeaderFolded { t.anchor = y } else if t.anchor - y >= 320 { router.calendarHeaderFolded = false; t.anchor = y }
+                        if !router.calendarHeaderFolded { t.anchor = y } else if t.anchor - y >= 320 { fold(false); t.anchor = y }
                     }
                 }
                 .onScrollPhaseChange { _, p in track.byFinger = p == .interacting || p == .decelerating }

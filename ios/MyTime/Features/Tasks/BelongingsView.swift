@@ -83,7 +83,7 @@ extension AppModel {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let book = belongingsBook
         let d0 = time.startOfDay(context.at)
-        let occurrences = expandAll(events, from: d0, to: time.addDays(d0, 2), time: time)
+        let occurrences = allOccurrences(from: d0, to: time.addDays(d0, 2))
         struct Draft { var id: String; var title: String; var subtitle: String?; var symbol: String; var tint: Color; var at: EpochMs?; var keys: [String]; var once = false }
         var drafts: [Draft] = []
         for source in belongingsSources(for: context) {

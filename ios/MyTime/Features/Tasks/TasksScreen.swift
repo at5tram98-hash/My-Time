@@ -365,7 +365,7 @@ struct TasksScreen: View {
                     Text(today.isEmpty ? "今日のタスクはありません" : "今日のタスクはすべて完了").font(.body.weight(.semibold))
                 }
                 // カレンダーの次の予定（押すとカレンダーのその時刻へ）
-                if let ev = model.myEvents(from: model.now, to: model.time.addDays(d0, 1)).filter({ !$0.event.allDay && $0.start > model.now }).min(by: { $0.start < $1.start }) {
+                if let ev = model.myEvents(from: d0, to: model.time.addDays(d0, 1)).filter({ !$0.event.allDay && $0.start > model.now }).min(by: { $0.start < $1.start }) {
                     Button { router.openCalendar(at: ev.start, model: model) } label: {
                         // 予定の色は記号だけに（黄色などの明るい色では文字が読めない）
                         Label {
@@ -433,18 +433,19 @@ struct TasksScreen: View {
 
     /// 絞り込み：平らなチップ。選んだものだけ塗る（印はなめらかに移動する）
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let n = counts
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 // 「期限切れ」は、あるとき（または選んでいるとき）だけ出す
-                ForEach(Filter.allCases.filter { $0 != .late || filter == .late || count(.late) > 0 }) { f in
+                ForEach(Filter.allCases.filter { $0 != .late || filter == .late || n[.late, default: 0] > 0 }) { f in
                     let on = filter == f
                     Button { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { filter = f } } label: {
                         HStack(spacing: 4) {
                             Image(systemName: f.symbol).imageScale(.small)
                             Text(f.rawValue).lineLimit(1).fixedSize()
                             // 0件の数は選んでいるときだけ出す（並びを静かに）
-                            if on || count(f) > 0 {
-                                Text("\(count(f))").monospacedDigit().foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary)
+                            if on || n[f, default: 0] > 0 {
+                                Text("\(n[f, default: 0])").monospacedDigit().foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary)
                                     .contentTransition(.numericText())
                             }
                         }
@@ -740,12 +741,16 @@ struct TasksScreen: View {
         }
     }
 
-    private func matches(_ t: MTTask, _ f: Filter) -> Bool {
+    private func matches(_ t: MTTask, _ f: Filter, d0: EpochMs, d1: EpochMs) -> Bool {
         // 朝・夜・清掃・持ち物の確認はMy Work（上のタイル）で扱う。ふつうのタスクの一覧には並べない（済みの一覧には残す）
         if f != .done && (t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .cleaning) { return false }
         switch f {
         case .open: return !t.isDone
-        case .today: return tasksForDay([t], day: model.time.startOfDay(model.now), time: model.time).isEmpty == false || (!t.isDone && t.onDay.map { model.time.isSameDay($0, model.now) } == true)
+        case .today:
+            if !t.isDone, let d = t.onDay, d >= d0, d < d1 { return true }
+            // 今日にかかっていないものは、日の計算をせずに外す
+            guard let s = t.kind == .check ? t.checkAt : t.plannedStart, s < d1 else { return false }
+            return !tasksForDay([t], day: d0, time: model.time).isEmpty
         case .inbox: return t.kind == .do && !t.isDone && t.plannedStart == nil && t.onDay == nil
         case .late: return isLate(t)
         case .check: return t.kind == .check && !t.checked
@@ -762,7 +767,29 @@ struct TasksScreen: View {
         return false
     }
 
-    private func count(_ f: Filter) -> Int { model.tasks.filter { matches($0, f) }.count }
+    /// 絞り込みごとの件数（1回の走査でまとめて数える）
+    private var counts: [Filter: Int] {
+        let d0 = model.time.startOfDay(model.now), d1 = model.time.addDays(d0, 1)
+        var out: [Filter: Int] = [:]
+        for t in model.tasks { for f in Filter.allCases where matches(t, f, d0: d0, d1: d1) { out[f, default: 0] += 1 } }
+        return out
+    }
+
+    /// 検索用にそろえた文字の覚え（変えても画面を描き直さない入れ物）。1文字ごとに全タスクを変換し直さない
+    private final class SearchIndex { var revision = -1; var text: [String: String] = [:] }
+    @State private var searchIndex = SearchIndex()
+    private func searchText() -> [String: String] {
+        _ = (model.tasks, model.subtasks)   // 覚えた分を使うときも見張る（変わったら描き直す）
+        if searchIndex.revision != model.dataRevision {
+            // サブタスクの名前でも見つかる
+            let subs = Dictionary(grouping: model.subtasks, by: \.taskId)
+            searchIndex.text = Dictionary(model.tasks.map { t in
+                (t.id, Self.normalize(t.title + " " + t.notes + " " + (t.category ?? "") + " " + (subs[t.id] ?? []).map(\.title).joined(separator: " ")))
+            }, uniquingKeysWith: { a, _ in a })
+            searchIndex.revision = model.dataRevision
+        }
+        return searchIndex.text
+    }
 
     /// 検索の文字をそろえる（全角・半角、大文字・小文字、ひらがな・カタカナを同じに）
     static func normalize(_ s: String) -> String {
@@ -774,13 +801,12 @@ struct TasksScreen: View {
         // 空白で区切った語をすべて含むもの
         let words = Self.normalize(query).split(whereSeparator: { $0 == " " || $0 == "　" }).map(String.init)
         // 検索中は絞り込みに関係なく、すべてのタスクから探す（済んだものも見つかる）
+        let index = words.isEmpty ? [:] : searchText()
+        let d0 = model.time.startOfDay(model.now), d1 = model.time.addDays(d0, 1)
         return model.tasks
-            .filter { words.isEmpty ? matches($0, filter) : true }
             .filter { t in
-                guard !words.isEmpty else { return true }
-                // サブタスクの名前でも見つかる
-                let subs = model.subtasks(of: t.id).map(\.title).joined(separator: " ")
-                let hay = Self.normalize(t.title + " " + t.notes + " " + (t.category ?? "") + " " + subs)
+                guard !words.isEmpty else { return matches(t, filter, d0: d0, d1: d1) }
+                let hay = index[t.id] ?? ""
                 return words.allSatisfy { hay.contains($0) }
             }
             .sorted { a, b in

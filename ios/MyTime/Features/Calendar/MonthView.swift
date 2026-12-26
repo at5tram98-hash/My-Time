@@ -55,7 +55,9 @@ struct MonthView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(range, id: \.self) { m in
-                            monthBlock(m).id(m)
+                            StillMonth(key: monthKey(m)) { monthBlock(m) }
+                                .equatable()
+                                .id(m)
                                 // 行の高さを変えている間に、出入りする月が薄く重なって見えないように
                                 .transition(.identity)
                                 .background {
@@ -218,6 +220,11 @@ struct MonthView: View {
     }
 
     // MARK: 1か月
+
+    /// 月の見た目を決めるもの。これが同じ月は、見出しの月が変わっても描き直さない
+    private func monthKey(_ m: Int) -> String {
+        "\(m)|\(row)|\(m == topOffset)|\(colorScheme == .dark)|\(beta)|\(showRoutine)|\(Prefs.string(Prefs.otherPeople, "faint"))|\(model.departureRevision)|\(model.now / MINUTE)"
+    }
 
     private func monthBlock(_ offset: Int) -> some View {
         let start = monthStart(offset)
@@ -723,4 +730,12 @@ extension View {
         } label: { self }
         .buttonStyle(ChipPressStyle())
     }
+}
+
+/// 1か月分の入れ物。鍵が同じ間は、中身を作り直さない（月の境目を越えるたびに全部の月のマスを描き直さない）
+private struct StillMonth<Content: View>: View, Equatable {
+    var key: String
+    @ViewBuilder var content: () -> Content
+    static func == (a: Self, b: Self) -> Bool { a.key == b.key }
+    var body: some View { content() }
 }

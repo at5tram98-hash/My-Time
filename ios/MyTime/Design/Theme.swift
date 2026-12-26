@@ -53,6 +53,9 @@ extension View {
 /// アニメーションの共通値。「視差効果を減らす」がオンのときは、動かさずに短いクロスフェード（0.15秒）にする
 enum Motion {
     private static var reduce: Bool { UIAccessibility.isReduceMotionEnabled }
+    /// 低電力モードの間は、飾りとしてずっと動き続けるもの（脈打つ印・横切る光など）を止める。
+    /// 画面の切り替えやスクロールに力を残すため。押したときの動きはそのまま
+    static var calm: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
     private static let fade = Animation.easeInOut(duration: 0.15)
     static var sheet: Animation { reduce ? fade : .spring(response: 0.42, dampingFraction: 0.86) }
     static var pop: Animation { reduce ? fade : .spring(response: 0.32, dampingFraction: 0.78) }

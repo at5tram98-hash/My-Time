@@ -33,7 +33,7 @@ struct TaskDetailView: View {
                         let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
                         BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
                     default:
-                        TimelineView(.periodic(from: .now, by: task.status == .running ? 1 : 30)) { ctx in
+                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
                             form(task, now: model.time.ms(ctx.date))
                         }
                     }
@@ -149,11 +149,15 @@ struct TaskDetailView: View {
                     }
                     if task.status == .running || task.status == .paused {
                         // 経過時間を大きく（秒まで）
-                        Text(clock(workedMs(task, at: now)))
-                            .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
-                            .foregroundStyle(task.status == .running ? Color.green : .secondary)
-                            .contentTransition(.numericText())
-                            .accessibilityLabel("作業した時間 \(formatDuration(workedMs(task, at: now)))")
+                        // 毎秒変わるのはここだけ（一覧全体を毎秒作り直さない）
+                        TimelineView(.periodic(from: .now, by: task.status == .running ? 1 : 30)) { c in
+                            let worked = workedMs(task, at: model.time.ms(c.date))
+                            Text(clock(worked))
+                                .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(task.status == .running ? Color.green : .secondary)
+                                .contentTransition(.numericText())
+                                .accessibilityLabel("作業した時間 \(formatDuration(worked))")
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -353,7 +357,12 @@ struct TaskDetailView: View {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
             if avail.contains(.undoStart) && task.status == .running && FocusMode.shared.session?.id.hasPrefix("task:\(task.id)@") != true && workedMs(task, at: model.now) < 2 * MINUTE {
-                Button("開始を取り消す") { run(task, .undoStart) }.font(.footnote).buttonStyle(.borderless)
+                // 2分を過ぎたらすぐ消す（記録のある作業を取り消させない）
+                TimelineView(.periodic(from: .now, by: 1)) { c in
+                    if workedMs(task, at: model.time.ms(c.date)) < 2 * MINUTE {
+                        Button("開始を取り消す") { run(task, .undoStart) }.font(.footnote).buttonStyle(.borderless)
+                    }
+                }
             }
         }
     }

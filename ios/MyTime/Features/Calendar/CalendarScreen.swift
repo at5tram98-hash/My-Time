@@ -433,7 +433,7 @@ struct CalendarScreen: View {
         zoomingOut = to > from
         zoomAnchor = .center
         // 表示を変えたら、畳んだ Smart HDR とタブバーを戻す
-        router.calendarHeaderFolded = false
+        withAnimation(reduceMotion ? nil : SmartHDR.foldMotion) { router.calendarHeaderFolded = false }
         if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
         // 表示を切り替えるときは、いつも今日の場所をとらえる（年・月・週・日のどれでも今日が見える）
         selected = Date()
@@ -569,7 +569,7 @@ struct CalendarScreen: View {
     }
 
     private func goToday() {
-        router.calendarHeaderFolded = false
+        withAnimation(reduceMotion ? nil : SmartHDR.foldMotion) { router.calendarHeaderFolded = false }
         aim(at: Date())
         steer(Motion.sheet) {
             showYear = false
@@ -674,7 +674,7 @@ struct CalendarScreen: View {
             if !beta {
                 allDayChips(day).padding(.top, 6)
                 if isToday && showTodayFocus {
-                    SmartHDR(now: now, folded: router.calendarHeaderFolded)
+                    FoldingSmartHDR(now: now)
                         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8)
                 }
             }
@@ -689,7 +689,6 @@ struct CalendarScreen: View {
                 go(to: model.time.calendar.date(byAdding: .day, value: n < 0 ? 1 : -1, to: selected) ?? selected)
             })
             }
-            .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: router.calendarHeaderFolded)
             .id(day)
             .transition(reduceMotion ? .opacity : beta ? .betaReveal : .push(from: swipeEdge))
         }

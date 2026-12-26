@@ -13,6 +13,8 @@ struct DayPlanView: View {
     @State private var draftMessage: String?
     @State private var pickingFreeSlot = false
     @State private var chosenFreeSlot: TimeSlot?
+    /// 入力中の目標（1文字ごとに保存すると引っかかるので、手が止まってから保存する）
+    @State private var goalDraft: String?
 
     var body: some View {
         let plan = model.dayPlan(day) ?? DayPlan()
@@ -82,7 +84,13 @@ struct DayPlanView: View {
             }
         }
         .onAppear { if day == 0 { day = model.time.addDays(model.time.startOfDay(model.now), 1) } }
-        .onChange(of: day) { draftMessage = nil }
+        .onChange(of: day) { old, _ in draftMessage = nil; commitGoal(on: old) }
+        .task(id: goalDraft) {
+            guard goalDraft != nil else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { commitGoal(on: day) }
+        }
+        .onDisappear { commitGoal(on: day) }
         .sheet(isPresented: $pickingFreeSlot, onDismiss: openChosenFreeSlot) {
             DayPlanFreeSlotsView(day: day, draft: plan) { slot in
                 chosenFreeSlot = slot
@@ -109,6 +117,7 @@ struct DayPlanView: View {
             } else {
                 SlideToConfirm(title: plan.items.isEmpty ? "計画を入れると承認できます" : "スライドして承認（\(plan.items.count)件）",
                                symbol: "checkmark.seal.fill", tint: .green, enabled: !plan.items.isEmpty, doneText: "承認しました") {
+                    commitGoal(on: day)
                     guard model.approveDayPlan(day) > 0 else { return false }
                     approvedFeedback += 1
                     return true
@@ -133,10 +142,20 @@ struct DayPlanView: View {
 
     // MARK: 目標・分析・道具
 
+    private func commitGoal(on day: EpochMs) {
+        guard let goal = goalDraft else { return }
+        goalDraft = nil
+        var p = model.dayPlan(day) ?? DayPlan()
+        guard p.goal != goal, !p.isApproved else { return }
+        p.goal = goal
+        _ = model.saveDayPlan(day, p.isEmpty ? nil : p)
+    }
+
     private func goalField(_ plan: DayPlan) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "target").foregroundStyle(.indigo)
-            TextField("この日の目標（例：レポートを仕上げる）", text: Binding(get: { plan.goal }, set: { v in update(plan) { $0.goal = v } }))
+            TextField("この日の目標（例：レポートを仕上げる）", text: Binding(get: { goalDraft ?? plan.goal }, set: { goalDraft = $0 }))
+                .onSubmit { commitGoal(on: day) }
                 .font(.subheadline)
                 .disabled(plan.isApproved)
         }

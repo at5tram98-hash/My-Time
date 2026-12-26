@@ -503,12 +503,20 @@ struct SubScheduleView: View {
     }
 
     /// 前に使った名前（ほかの予定の詳細スケジュールから）と、よくある名前
+    private final class UsedNames { var revision = -1; var names: [SubItem.Lane: [String]] = [:] }
+    @State private var usedNames = UsedNames()
     private var quickNames: [String] {
-        var count: [String: Int] = [:]
         // この予定にもうある名前（「発表（2人目）」など、その回だけの名前）は出さない。休憩などの決まった名前は出す
         let here = Set(items.map(\.title))
-        for e in model.events where e.id != eventId { for it in SubSchedule.items(e.extra) where it.lane == quickLane && !it.title.isEmpty && !here.contains(it.title) { count[it.title, default: 0] += 1 } }
-        let used = count.sorted { $0.value > $1.value }.map(\.key)
+        _ = model.events   // 覚えた分を使うときも見張る
+        if usedNames.revision != model.dataRevision {
+            // ほかの予定の中身は、読み直したときだけ数える（ピンチの間、毎回すべての予定を読み直さない）
+            var count: [SubItem.Lane: [String: Int]] = [:]
+            for e in model.events where e.id != eventId { for it in SubSchedule.items(e.extra) where !it.title.isEmpty { count[it.lane, default: [:]][it.title, default: 0] += 1 } }
+            usedNames.names = count.mapValues { $0.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key) }
+            usedNames.revision = model.dataRevision
+        }
+        let used = (usedNames.names[quickLane] ?? []).filter { !here.contains($0) }
         let base = quickLane == .event ? ["移動", "受付", "準備", "休憩", "昼ごはん", "片付け", "振り返り"] : ["資料を開く", "メモを取る", "質問する", "写真を撮る", "提出する", "連絡する"]
         var seen = Set<String>()
         return (used + base).filter { seen.insert($0).inserted }.prefix(12).map { $0 }

@@ -149,6 +149,17 @@ struct MyClockOverlay: View {
     @State private var lastSecond: Int?
     @State private var rangFor: String?
 
+    /// 対象の一覧の覚え（変えても画面を描き直さない入れ物）。見えない時計が毎秒、朝の計画と持ち物を計算し直さないように
+    private final class Targets { var revision = -1; var at: EpochMs = 0; var list: [MyClockTarget] = [] }
+    @State private var cache = Targets()
+    /// データが変わったときと10秒ごとにだけ作り直す（1時間先までの対象が入っているので、15秒前からの判定に間に合う）
+    private func targets(_ now: EpochMs) -> [MyClockTarget] {
+        if cache.revision != model.dataRevision || now - cache.at >= 10_000 || now < cache.at {
+            cache.list = model.myClockTargets(now: now); cache.revision = model.dataRevision; cache.at = now
+        }
+        return cache.list
+    }
+
     /// 小さな時計を出し始める（秒）
     static let showFrom = 5 * 60
     /// 大きな時計にする（秒）
@@ -159,7 +170,7 @@ struct MyClockOverlay: View {
         // アプリを開いている間は、10秒前からのカチッと0秒のチャイムだけここで鳴らす
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let now = model.time.ms(ctx.date)
-            let target = model.myClockTargets(now: now).first { t in
+            let target = targets(now).first { t in
                 t.at - now <= 15 * 1000 && now - t.at < 5 * 1000
             }
             Color.clear

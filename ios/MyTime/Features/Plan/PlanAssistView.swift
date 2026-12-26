@@ -44,8 +44,7 @@ struct PlanAssistView: View {
         let today = model.time.startOfDay(now)
         let to = model.time.addDays(today, horizon.rawValue)
         let planningDay = model.time.addDays(today, selectedPlanDay.rawValue)
-        let events = expandAll(model.events, from: model.time.addDays(today, -1),
-                               to: model.time.addDays(to, 3), time: model.time)
+        let events = model.allOccurrences(from: model.time.addDays(today, -1), to: model.time.addDays(to, 3))
             .filter { $0.event.calendarId == selectedCalendar }
         let tasks = model.tasks.filter { ($0.calendarId ?? MTCalendar.selfId) == selectedCalendar }
         let issues = detectIssues(events: events, tasks: tasks, subtasks: model.subtasks, now: now,

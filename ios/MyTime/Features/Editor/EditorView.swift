@@ -890,7 +890,7 @@ struct EditorView: View {
     private var placeHistory: [PlaceValue] {
         var seen = Set<String>(), out: [PlaceValue] = []
         for v in model.settings.placeHistory { if let p = PlaceValue(v), seen.insert(p.name).inserted { out.append(p) } }
-        for e in model.events.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+        for e in recentEvents {
             if let p = PlaceValue(e.extra?["place"]), seen.insert(p.name).inserted { out.append(p) }
             if out.count >= 20 { break }
         }
@@ -1054,19 +1054,32 @@ struct EditorView: View {
     /// 前に使った名前（入力中の文字で絞り込む）。選ぶと長さ・カレンダー・場所も前回と同じにする
     private struct Suggestion: Identifiable { var id: String { title }; var title: String; var minutes: Int?; var calendarId: String?; var place: PlaceValue?; var travel: Int? }
 
+    /// 新しい順に並べた予定・タスクの覚え（1文字ごと・時間のバーを動かすたびに並べ直さない）
+    private final class Recent { var revision = -1; var events: [MTEvent] = []; var tasks: [MTTask] = [] }
+    @State private var recent = Recent()
+    private func refreshRecent() {
+        _ = (model.events, model.tasks)   // 覚えた分を使うときも見張る
+        guard recent.revision != model.dataRevision else { return }
+        recent.revision = model.dataRevision
+        recent.events = model.events.sorted { $0.updatedAt > $1.updatedAt }
+        recent.tasks = model.tasks.sorted { $0.updatedAt > $1.updatedAt }
+    }
+    private var recentEvents: [MTEvent] { refreshRecent(); return recent.events }
+    private var recentTasks: [MTTask] { refreshRecent(); return recent.tasks }
+
     private var suggestions: [Suggestion] {
         if closing { return [] }
         let q = title.trimmingCharacters(in: .whitespaces)
         var seen = Set<String>(), out: [Suggestion] = []
         if kind == .event {
-            for e in model.events.sorted(by: { $0.updatedAt > $1.updatedAt }) where !e.title.isEmpty && !seen.contains(e.title) {
+            for e in recentEvents where !e.title.isEmpty && !seen.contains(e.title) {
                 if !q.isEmpty && (!e.title.localizedCaseInsensitiveContains(q) || e.title == q) { continue }
                 seen.insert(e.title)
                 out.append(Suggestion(title: e.title, minutes: e.allDay ? nil : Int((e.end - e.start) / MINUTE), calendarId: e.calendarId, place: PlaceValue(e.extra?["place"]), travel: e.travelMinutes))
                 if out.count >= 6 { break }
             }
         } else {
-            for t in model.tasks.sorted(by: { $0.updatedAt > $1.updatedAt }) where !t.title.isEmpty && !seen.contains(t.title) {
+            for t in recentTasks where !t.title.isEmpty && !seen.contains(t.title) {
                 if !q.isEmpty && (!t.title.localizedCaseInsensitiveContains(q) || t.title == q) { continue }
                 seen.insert(t.title)
                 out.append(Suggestion(title: t.title, minutes: t.plannedStart.flatMap { s in t.plannedEnd.map { Int(($0 - s) / MINUTE) } }, calendarId: nil, place: nil, travel: nil))
@@ -1451,9 +1464,12 @@ struct EditorView: View {
         if ok {
             saved += 1
             dismiss()
-            // 場所の履歴は閉じてから（設定の保存でもう一度読み直すため、閉じるのを待たせない）
+            // 場所の履歴は、閉じる動きが終わってから（設定の保存でもう一度読み直すため、動きの途中で引っかからないように）
             let p = place
-            DispatchQueue.main.async { rememberPlace(p) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                rememberPlace(p)
+            }
         } else {
             closing = false
         }

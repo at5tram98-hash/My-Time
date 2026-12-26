@@ -212,6 +212,8 @@ struct RootView: View {
     @Environment(\.myTimeBeta) private var beta
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    /// 前面に戻ったときの片づけ・配置・照合
+    @State private var resume: Task<Void, Never>?
     @State private var router = Router()
     /// 押した札から詳細のシートへ広がる動きを結ぶ
     @Namespace private var zoomSpace
@@ -269,10 +271,11 @@ struct RootView: View {
         .onChange(of: router.tasksPath) { _, _ in if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } } }
         .onChange(of: router.morePath) { _, _ in if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } } }
         .onChange(of: beta) { model.scheduleNotifications() }
-        .onChange(of: model.events) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
-        .onChange(of: model.tasks) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
-        .onChange(of: model.calendars) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
-        .onChange(of: model.specDisplay) { _, _ in audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        // 予定・タスクが変わったら、押した直後の動きが終わってから案内を作り直す（続けて変わった分は1回にまとめる）
+        .task(id: model.departureRevision) {
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { audio.replaceSchedule(events: audioEvents, tasks: model.tasks) }
+        }
         .onChange(of: model.pendingMorningCompletion?.id) { _, _ in presentPendingMorningBelongings() }
         .onChange(of: router.stack.isEmpty) { _, empty in if empty { presentPendingMorningBelongings() } }
         .onChange(of: router.showControlCenter) { _, shown in if !shown { presentPendingMorningBelongings() } }
@@ -382,13 +385,21 @@ struct RootView: View {
                 router.tabBarHidden = false
                 TabBarSlider.set(hidden: false, reduceMotion: true)
             }
+            resume?.cancel()
             if phase == .active {
-                AutoCleanup.run(model: model)
-                model.autoStartDueTasks()
-                model.autoPlaceMornings()
-                LiveActivityCoordinator.shared.startTicking(model: model)
-                Task { await AlarmService.sync(model: model) }
-                presentPendingMorningBelongings()
+                // iOS がアプリを開く動きを止めないように、少し待ってから1つずつ進める
+                resume = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    AutoCleanup.run(model: model); await Task.yield()
+                    model.autoStartDueTasks(); await Task.yield()
+                    model.autoPlaceMornings()
+                    presentPendingMorningBelongings()
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    LiveActivityCoordinator.shared.startTicking(model: model)
+                    await AlarmService.sync(model: model)
+                }
             } else {
                 LiveActivityCoordinator.shared.stopTicking()
             }

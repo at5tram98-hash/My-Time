@@ -1,6 +1,13 @@
 import SwiftUI
 import MyTimeCore
 
+/// 畳み・開きだけを見張る入れ物。スクロール中に畳んでも、時間軸の札までは描き直さない
+struct FoldingSmartHDR: View {
+    @Environment(Router.self) private var router
+    var now: EpochMs
+    var body: some View { SmartHDR(now: now, folded: router.calendarHeaderFolded) }
+}
+
 /// Smart HDR：カレンダーの「今日」の上に出す、いまの1件。
 /// 一度に2つの情報を並べない（騒がしくしない）。次にやること・持ち物・チェックポイント・今日のタスクを
 /// 同じ枠で1件ずつ、約5秒ごとに入れ替える（前の1件を消してから次を出す。旧と新を重ねて読ませない）。
@@ -9,6 +16,7 @@ import MyTimeCore
 /// - VoiceOver・バックグラウンドでは入れ替えない。点を押すと次へ。「今日の流れ」で帯グラフを開ける
 /// 高さは全候補のいちばん高いものにそろえ、下の時刻軸が入れ替えのたびに上下しないようにする
 struct SmartHDR: View {
+    static let foldMotion: Animation = .spring(response: 0.45, dampingFraction: 0.88)
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,7 +38,7 @@ struct SmartHDR: View {
             ZStack(alignment: .topLeading) {
                 ForEach(slots) { slot in
                     let on = slot.id == current?.id
-                    slotView(slot)
+                    slotView(slot, on: on)
                         // 前の1件はすぐ消え、次の1件は少し遅れて下からすっと出る（重ねて読ませない）
                         .opacity(on ? 1 : 0)
                         .offset(y: on || reduceMotion ? 0 : 6)
@@ -197,7 +205,7 @@ struct SmartHDR: View {
     }
 
     @ViewBuilder
-    private func slotView(_ slot: Slot) -> some View {
+    private func slotView(_ slot: Slot, on: Bool) -> some View {
         switch slot.kind {
         case .now:
             if let next = slot.next {
@@ -208,7 +216,7 @@ struct SmartHDR: View {
                 router.openTasks(.morningRun)
             }
         case .bring:
-            row(symbol: "bag.fill", tint: .brown, caption: "持ち物の確認がまだ・あと\(slot.count)個", title: slot.title, detail: slot.detail, action: "確認する", shimmer: true) {
+            row(symbol: "bag.fill", tint: .brown, caption: "持ち物の確認がまだ・あと\(slot.count)個", title: slot.title, detail: slot.detail, action: "確認する", shimmer: on) {
                 router.openTasks(.belongings)
             }
         case .checkpoint:
@@ -349,6 +357,7 @@ struct SoftGlow: ViewModifier {
             .opacity(on ? (phase ? 1 : 0.45) : 1)
             .onAppear {
                 guard on else { return }
+                guard !Motion.calm else { phase = true; return }
                 withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { phase = true }
             }
     }
@@ -363,7 +372,7 @@ struct BagNudge: ViewModifier {
             .rotationEffect(.degrees(on && tick % 2 == 1 ? 8 : 0), anchor: .top)
             .animation(.spring(response: 0.25, dampingFraction: 0.3), value: tick)
             .task {
-                guard on else { return }
+                guard on, !Motion.calm else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(tick % 2 == 0 ? 3.5 : 0.18))
                     tick += 1
@@ -388,7 +397,9 @@ struct Shimmer: ViewModifier {
                 }
                 .clipShape(Capsule())
                 .allowsHitTesting(false)
-                .onAppear { withAnimation(.easeInOut(duration: 1.6).delay(0.6).repeatForever(autoreverses: false)) { x = 1 } }
+                .onAppear { guard !Motion.calm else { return }; withAnimation(.easeInOut(duration: 1.6).delay(0.6).repeatForever(autoreverses: false)) { x = 1 } }
+                // 見えなくなったら止め、次に出たときは最初から流す
+                .onDisappear { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { x = -1 } }
             }
         }
     }
