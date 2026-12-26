@@ -215,4 +215,20 @@ final class ClaudeFocusUITests: XCTestCase {
         back.tap(); sleep(1); shot("n-back")
         XCTAssertTrue(finish.exists)
     }
+
+    /// なめらかさの目安：同じ操作をくり返したときにアプリが使う CPU 時間（少ないほど低電力モードでも引っかかりにくい）
+    private func measureCPU(_ extra: [String], _ work: () -> Void) {
+        launch(extra); sleep(3)
+        let o = XCTMeasureOptions(); o.iterationCount = 3
+        measure(metrics: [XCTCPUMetric(application: app)], options: o) { work() }
+    }
+    func testSmoothDay() { measureCPU(["-tab", "calendar", "-calendarMode", "day"]) {
+        for _ in 0..<2 { app.swipeUp(velocity: .fast); app.swipeDown(velocity: .fast); app.swipeLeft(velocity: .fast); app.swipeRight(velocity: .fast) }
+    } }
+    func testSmoothMonth() { measureCPU(["-tab", "calendar", "-calendarMode", "month"]) {
+        for _ in 0..<2 { app.swipeUp(velocity: .fast); app.swipeUp(velocity: .fast); app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast) }
+    } }
+    func testSmoothMyWork() { measureCPU(["-tab", "tasks"]) {
+        for _ in 0..<2 { app.swipeUp(velocity: .fast); app.swipeUp(velocity: .fast); app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast) }
+    } }
 }
