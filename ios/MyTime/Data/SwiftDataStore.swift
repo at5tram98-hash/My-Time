@@ -61,7 +61,7 @@ enum MyTimeSchema {
 final class SwiftDataStore: RecordStore {
     let context: ModelContext
     private var inTransaction = false
-    /// 種類ごとの解析済みの中身。1回の保存のあとの読み直しで同じ全件を何度も解析しない。書き込み・巻き戻しで捨てる
+    /// 種類ごとの解析済みの中身。1回の保存のあとの読み直しで同じ全件を何度も解析しない。書き込みではその1件だけ替え、巻き戻しで捨てる
     private var parsed: [EntityName: [JSONValue]] = [:]
     private var parsedSettings: JSONValue??
     private func forget() { parsed = [:]; parsedSettings = nil }
@@ -94,7 +94,11 @@ final class SwiftDataStore: RecordStore {
     func get(_ entity: EntityName, id: String) -> JSONValue? { record(entity, id).flatMap { decode($0.json) } }
 
     func put(_ entity: EntityName, id: String, json: JSONValue) {
-        parsed[entity] = nil
+        // 覚えた中身は捨てず、その1件だけ入れ替える（1件の保存のたびに全件を解析し直すと、操作が引っかかる）
+        if var list = parsed.removeValue(forKey: entity) {
+            if let i = list.firstIndex(where: { $0["id"]?.stringValue == id }) { list[i] = json } else { list.append(json) }
+            parsed[entity] = list
+        }
         if let r = record(entity, id) {
             r.json = json.data
             r.updatedAt = .now
@@ -105,7 +109,10 @@ final class SwiftDataStore: RecordStore {
     }
 
     func delete(_ entity: EntityName, id: String) {
-        parsed[entity] = nil
+        if var list = parsed.removeValue(forKey: entity) {
+            list.removeAll { $0["id"]?.stringValue == id }
+            parsed[entity] = list
+        }
         if let r = record(entity, id) { context.delete(r) }
         saveIfNeeded()
     }
@@ -156,7 +163,7 @@ final class SwiftDataStore: RecordStore {
     }
 
     func putSettings(_ value: JSONValue) {
-        parsedSettings = nil
+        parsedSettings = .some(value)
         var d = FetchDescriptor<StoredSettings>()
         d.fetchLimit = 1
         if let s = (try? context.fetch(d))?.first { s.json = value.data } else { context.insert(StoredSettings(json: value.data)) }

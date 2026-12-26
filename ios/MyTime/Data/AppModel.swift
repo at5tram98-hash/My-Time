@@ -21,6 +21,8 @@ final class AppModel {
     private(set) var events: [MTEvent] = []
     /// 出発の決まり（授業の出発時刻など）を変えたら増やす。出発を出す画面が描き直される
     var departureRevision = 0
+    /// 読み直すたびに必ず増える番号（同期・起床アラームの覚えの鍵。画面からは見張らない）
+    @ObservationIgnored private(set) var dataRevision = 0
     /// 自動削除で片づけた予定・タスク（1か月は分析のために中に残す）
     private(set) var archivedTasks: [MTTask] = []
     private(set) var archivedEvents: [MTEvent] = []
@@ -67,55 +69,74 @@ final class AppModel {
         AppModel(store: SwiftDataStore(context: container.mainContext))
     }
 
-    func reload() {
+    /// 表示の設定（端末の中だけの値）を変えたあとに外から呼ぶときは、必ず描き直す。
+    /// 保存のあと（onlyChanges）は、変わったものだけを入れ替える（持ち物に印を付けただけで、カレンダー全体を描き直さない）
+    func reload(onlyChanges: Bool = false) {
         // カレンダーは「自分」「みお」の2つ（取り込みで増えても、ここでまとめる。済んでいれば何もしない）
         _ = try? repo.consolidateCalendars()
         Prefs.apply()
-        load()
+        load(force: !onlyChanges)
         // 朝の自動配置（予定を変えたらすぐ付いて動く）。変えたら読み直す
         // UI テストでは -autoPlace を付けたときだけ朝・夜を自動で置く
-        if !isPreview || ProcessInfo.processInfo.arguments.contains("-autoPlace") {
+        if autoPlaces {
             let m = placeMornings(), n = placeNights()
-            if m || n { load() }
+            if m || n { load(force: false) }
         }
         scheduleNotifications()
         chatGPT.changed(self)
-        // 起床アラームは読み直しの後で（保存がまた読み直しを呼ぶため、入れ子にしない）
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+        // 起床アラームは読み直しの後で（保存がまた読み直しを呼ぶため、入れ子にしない）。
+        // 開いている間は、押した直後の動きと重ならないよう少し待ち、続けて押した分は1回にまとめる
+        followUp?.cancel()
+        followUp = Task { @MainActor [weak self] in
+            if self?.isPreview == false, UIApplication.shared.applicationState == .active { try? await Task.sleep(for: .milliseconds(450)) }
+            guard let self, !Task.isCancelled else { return }
             self.syncWakeAlarms()
             // タスクの完了・移動・削除を、集中モードの制限と監視にも合わせる
             FocusMode.shared.reconcile(model: self)
         }
     }
+    @ObservationIgnored private var followUp: Task<Void, Never>?
+    /// 朝・夜を自動で置くか（UI テストでは -autoPlace を付けたときだけ）
+    var autoPlaces: Bool { !isPreview || ProcessInfo.processInfo.arguments.contains("-autoPlace") }
 
-    private func load() {
+    private func load(force: Bool) {
+        dataRevision &+= 1
+        var changed = force
+        func set<T: Equatable>(_ path: ReferenceWritableKeyPath<AppModel, T>, _ value: T) {
+            if force || self[keyPath: path] != value { self[keyPath: path] = value; changed = true }
+        }
         // 出発の決まりが同じ日の授業の並びを見られるように（読み直すたびに覚えた分を捨てる）
-        departureRevision &+= 1
         Departure.setDayProvider(time: time) { [weak self] day in
             guard let self, Thread.isMainThread else { return nil }
             return MainActor.assumeIsolated { self.visibleEvents(from: day, to: day + DAY) }
         }
         let allTasks = repo.tasks(), allEvents = repo.events()
-        tasks = allTasks.filter { !$0.isArchived }
-        archivedTasks = allTasks.filter(\.isArchived)
-        events = allEvents.filter { !$0.isArchived }
-        archivedEvents = allEvents.filter(\.isArchived)
+        set(\.tasks, allTasks.filter { !$0.isArchived })
+        set(\.archivedTasks, allTasks.filter(\.isArchived))
+        set(\.events, allEvents.filter { !$0.isArchived })
+        set(\.archivedEvents, allEvents.filter(\.isArchived))
         spans = [:]
-        calendars = repo.calendars()
-        subtasks = repo.subtasks()
-        employers = repo.employers()
-        belongingsCatalog = (try? repo.belongingsSnapshot(time: time)) ?? BelongingsBook()
-        studioTypes = repo.studioTypes()
-        settings = repo.settings()
+        set(\.calendars, repo.calendars())
+        set(\.subtasks, repo.subtasks())
+        set(\.employers, repo.employers())
+        set(\.studioTypes, repo.studioTypes())
+        // 設定と持ち物は、カレンダーの札には関わらない（番号を進めない）
+        let book = (try? repo.belongingsSnapshot(time: time)) ?? BelongingsBook()
+        if force || belongingsCatalog != book { belongingsCatalog = book }
+        let saved = repo.settings()
+        if force || settings != saved { settings = saved }
         lifeCache = [:]
-        wakeRule = SmartWakeSettings.read(beta: BetaSettings.isEnabled)
+        let rule = SmartWakeSettings.read(beta: BetaSettings.isEnabled)
+        if force || wakeRule != rule { wakeRule = rule }
         var disp: [SpecTypeId: String] = [:]
         for (k, v) in settings.raw["iosSpecSettings"]?.objectValue ?? [:] {
             if let t = SpecTypeId(rawValue: k), let d = v["calendarDisplay"]?.stringValue, d != "normal" { disp[t] = d }
         }
-        specDisplay = disp
+        set(\.specDisplay, disp)
+        if lastDeparture != Departure.settings { lastDeparture = Departure.settings; changed = true }
+        if changed { departureRevision &+= 1 }
     }
+    @ObservationIgnored private var lastDeparture: DepartureSettings?
 
     // MARK: 朝の自動配置（予定・タスクと起床アラームで同じ計算を使う）
 
@@ -169,7 +190,20 @@ final class AppModel {
     }
 
     /// 補正の時刻が自動の時刻より後になることがあるため、候補は当日の過去分を保持する。
+    /// 次に読み直すまで使い回す（7日分の計画を、画面を描くたびに計算し直さない）
     private var wakeCandidates: [WakeAlarm] {
+        _ = (tasks, events, settings, calendars)   // 覚えた分を返すときも見張る（変わったら描き直す）
+        let margins = "\(MorningAuto.belongingsMinutes)|\(MorningAuto.leadMinutes)|\(MorningAuto.wakeMargin)|\(MorningAuto.firstAlarmLead)|\(Departure.settings)|\(UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true)"
+        let key = WakeKey(revision: dataRevision, day: time.startOfDay(now), beta: BetaSettings.isEnabled, rule: wakeRule, margins: margins)
+        if let m = wakeMemo, m.key == key { return m.value }
+        let value = makeWakeCandidates()
+        wakeMemo = (key, value)
+        return value
+    }
+    private struct WakeKey: Equatable { var revision: Int; var day: EpochMs; var beta: Bool; var rule: WakeScheduleRule; var margins: String }
+    @ObservationIgnored private var wakeMemo: (key: WakeKey, value: [WakeAlarm])?
+
+    private func makeWakeCandidates() -> [WakeAlarm] {
         guard UserDefaults.standard.object(forKey: Self.autoWakeKey) as? Bool ?? true else { return [] }
         let beta = BetaSettings.isEnabled
         let rules = wakeRule
@@ -238,13 +272,16 @@ final class AppModel {
             let first = time.startOfDay(now)
             let all = expandAll(events.filter { $0.calendarId == MTCalendar.selfId },
                                 from: time.addDays(first, -1), to: time.addDays(first, 8), time: time)
+            // 全タスクも1回だけ読み、置き直したときだけ読み直す
+            var known = repo.tasks()
+            let buffer = morning.bufferMinutes
             for offset in 0..<7 {
                 let day = time.addDays(first, offset)
                 // 前日から続く予定も衝突判定に含める。
                 let lo = time.addDays(day, -1), hi = time.addDays(day, 1)
                 let occurrences = all.filter { $0.start < hi && $0.end > lo }
                 if try repo.autoPlaceMorning(day: day, events: occurrences, minutes: estimate.minutes,
-                                             unknownSteps: estimate.unknown, bufferMinutes: morning.bufferMinutes, time: time) != nil { changed = true }
+                                             unknownSteps: estimate.unknown, bufferMinutes: buffer, time: time, tasks: known) != nil { changed = true; known = repo.tasks() }
             }
         } catch {
             errorMessage = "朝の自動配置を保存できませんでした。\(Self.reason(error))"
@@ -293,7 +330,7 @@ final class AppModel {
         do {
             try body()
             // reload() の中で朝の配置と起床アラームの同期も済む（以前は続けてもう一度配置していた）
-            reload()
+            reload(onlyChanges: true)
             // ロック画面・Dynamic Island もすぐ合わせる（予定の取り消し・削除・移動が1分待たずに反映される。まとめて照合）
             LiveActivityCoordinator.shared.refresh(model: self)
             // 取り消せる操作だけを覚えておく（知らせは表示しない）
@@ -331,14 +368,26 @@ final class AppModel {
     private func expanded(from: EpochMs, to: EpochMs, archived: Bool = false) -> [EventOccurrence] {
         // 覚えた分を返すときも events を読む（読まないと、予定が変わっても画面が描き直されない）
         let source = archived ? analysisEvents : events
-        let key = Span(from: from, to: to, archived: archived)
-        if let known = spans[key] { return known }
-        let all = expandAll(source, from: from, to: to, time: time)
-        // 今の時刻から始まる期間は毎回違うので、たまり続けないようにする
-        if spans.count >= 64 { spans.removeAll(keepingCapacity: true) }
-        spans[key] = all
-        return all
+        guard from < to else { return [] }
+        // 日の境目にそろえて展開し、必要な分だけ切り出す（「今から」の問い合わせも、同じ日の間は使い回せる）
+        let lo = time.startOfDay(from), last = time.startOfDay(to)
+        let hi = last == to ? to : time.addDays(last, 1)
+        let key = Span(from: lo, to: hi, archived: archived)
+        let all: [EventOccurrence]
+        if let known = spans[key] { all = known } else {
+            // もっと長い期間を展開してあれば、そこから切り出す
+            if let wide = spans.first(where: { $0.key.archived == archived && $0.key.from <= lo && $0.key.to >= hi })?.value {
+                all = wide.filter { $0.start < hi && $0.end > lo }
+            } else {
+                all = expandAll(source, from: lo, to: hi, time: time)
+            }
+            if spans.count >= 64 { spans.removeAll(keepingCapacity: true) }
+            spans[key] = all
+        }
+        return lo == from && hi == to ? all : all.filter { $0.start < to && $0.end > from }
     }
+    /// すべての人・種類の回（絞り込みなし）。次に読み直すまで使い回す
+    func allOccurrences(from: EpochMs, to: EpochMs, archived: Bool = false) -> [EventOccurrence] { expanded(from: from, to: to, archived: archived) }
 
     func subtasks(of taskId: String) -> [MTSubtask] { subtasks.filter { $0.taskId == taskId } }
     func calendar(_ id: String?) -> MTCalendar? { calendars.first { $0.id == id } }
@@ -412,7 +461,7 @@ final class AppModel {
         if let e = (repo.store as? SwiftDataStore)?.lastSaveError {
             errorMessage = "保存できませんでした。変更は元に戻しました。（\(Diagnostics.describe(e))）"
         }
-        reload()
+        reload(onlyChanges: true)
     }
 
     /// 直前の設定の保存が成功したか

@@ -78,7 +78,7 @@ extension AppModel {
         let book = belongingsBook
         let occurrences = context.sourceKeys == nil
             ? myEvents(from: d0, to: d1)
-            : expandAll(events, from: d0, to: d1, time: time)
+            : allOccurrences(from: d0, to: d1)
         for occurrence in occurrences where !occurrence.isStruck && !occurrence.event.isArchived &&
             (context.sourceKeys?.contains("event:\(occurrence.masterId)") ?? true) {
             if let key = context.occurrenceKey, key != (occurrence.originalStart.map(String.init) ?? "one") { continue }

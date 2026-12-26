@@ -173,7 +173,8 @@ final class ChatGPTLiveConnection {
             // Bound one check so background time remains available for the next iOS refresh.
             for round in 0...3 {
                 guard token == generation, !Task.isCancelled else { return false }
-                let snapshot = currentSnapshot(model)
+                let snapshot = await currentSnapshot(model)
+                guard token == generation, !Task.isCancelled else { return false }
                 let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
                 let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
                 guard token == generation, !Task.isCancelled else { return false }
@@ -325,24 +326,48 @@ final class ChatGPTLiveConnection {
 
     /// 前面では15秒ごとに確かめる。そのたびに4か月分を展開して照合の値を計算すると、操作中に引っかかるため、
     /// 読み直しも日付の変わり目も無ければ前の中身を使う（念のため2分ごとに作り直す）
-    private func currentSnapshot(_ model: AppModel) -> JSONValue {
-        let day = model.time.startOfDay(model.now), at = Date()
-        if let built, built.revision == model.departureRevision, built.day == day,
+    /// 作るのは裏で（値を写して渡すだけ。操作中の画面を止めない）
+    private func currentSnapshot(_ model: AppModel) async -> JSONValue {
+        let day = model.time.startOfDay(model.now), at = Date(), revision = model.dataRevision
+        if let built, built.revision == revision, built.day == day,
            (0..<120).contains(at.timeIntervalSince(built.at)) { return built.value }
-        let value = makeSnapshot(model)
-        built = (model.departureRevision, day, at, value)
+        let store = model.repo.store
+        let copy = FrozenStore(Dictionary(uniqueKeysWithValues: EntityName.allCases.map { ($0, store.all($0)) }), store.settings())
+        let events = model.events, time = model.time
+        let value = await Task.detached(priority: .utility) {
+            Self.makeSnapshot(Repository(store: copy), events: events, today: day, time: time)
+        }.value
+        built = (revision, day, at, value)
         return value
     }
 
-    private func makeSnapshot(_ model: AppModel) -> JSONValue {
-        let today = model.time.startOfDay(model.now)
-        let from = model.time.addDays(today, -30)
-        let to = model.time.addDays(today, 91)
-        let snapshot = ChatGPTTransfer.snapshot(model.repo, kinds: Set(ChatGPTTransfer.Kind.allCases), from: from, to: to)
+    /// 裏で読むための写し（書き込みは何もしない。作ったあとは変わらない）
+    private final class FrozenStore: RecordStore, @unchecked Sendable {
+        private let tables: [EntityName: [JSONValue]], app: JSONValue?
+        init(_ tables: [EntityName: [JSONValue]], _ app: JSONValue?) { self.tables = tables; self.app = app }
+        func all(_ entity: EntityName) -> [JSONValue] { tables[entity] ?? [] }
+        func get(_ entity: EntityName, id: String) -> JSONValue? { all(entity).first { $0["id"]?.stringValue == id } }
+        func settings() -> JSONValue? { app }
+        func logs() -> [JSONValue] { [] }
+        func recentLogs(limit: Int) -> [JSONValue] { [] }
+        func outbox() -> [JSONValue] { [] }
+        func outboxCount() -> Int { 0 }
+        func put(_ entity: EntityName, id: String, json: JSONValue) {}
+        func delete(_ entity: EntityName, id: String) {}
+        func appendLog(_ entry: JSONValue) {}
+        func appendOutbox(_ entry: JSONValue) {}
+        func putSettings(_ value: JSONValue) {}
+        func transaction(_ body: () throws -> Void) throws { try body() }
+    }
+
+    private nonisolated static func makeSnapshot(_ repo: Repository, events source: [MTEvent], today: EpochMs, time: DomainTime) -> JSONValue {
+        let from = time.addDays(today, -30)
+        let to = time.addDays(today, 91)
+        let snapshot = ChatGPTTransfer.snapshot(repo, kinds: Set(ChatGPTTransfer.Kind.allCases), from: from, to: to)
         let events = snapshot["event"]?.arrayValue ?? []
         let summaries = Dictionary(events.compactMap { item in item["id"]?.stringValue.map { ($0, item) } },
                                    uniquingKeysWith: { first, _ in first })
-        let occurrences: [JSONValue] = expandAll(model.events, from: from, to: to, time: model.time).compactMap { occurrence in
+        let occurrences: [JSONValue] = expandAll(source, from: from, to: to, time: time).compactMap { occurrence in
             guard !occurrence.isStruck, let summary = summaries[occurrence.masterId] else { return nil }
             var fields = ChatGPTTransfer.occurrenceFields(occurrence.event)
             fields["id"] = summary["id"]
@@ -362,9 +387,9 @@ final class ChatGPTLiveConnection {
         var wire = snapshot.objectValue ?? [:]
         wire.removeValue(forKey: "event")
         wire["occurrences"] = .array(occurrences)
-        let checkpoints = model.repo.settings().raw[ChatGPTTransfer.checkpointsKey]?.arrayValue ?? []
+        let checkpoints = repo.settings().raw[ChatGPTTransfer.checkpointsKey]?.arrayValue ?? []
         wire["checkpointOccurrences"] = .array((-30...90).flatMap { delta in
-            ChatGPTTransfer.checkpoints(checkpoints, on: model.time.addDays(today, delta), time: model.time, forSync: true)
+            ChatGPTTransfer.checkpoints(checkpoints, on: time.addDays(today, delta), time: time, forSync: true)
         })
         return .object(wire)
     }
@@ -372,7 +397,7 @@ final class ChatGPTLiveConnection {
     private func request(_ path: String, data: JSONValue = .object([:]), authenticated: Bool = true) async throws -> JSONValue {
         var req = URLRequest(url: Self.endpoint.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
         req.httpMethod = "POST"
-        req.httpBody = data.data
+        req.httpBody = await Task.detached(priority: .utility) { data.data }.value
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if authenticated {
             guard let token else { throw RepositoryError("iPhoneの接続が必要です") }

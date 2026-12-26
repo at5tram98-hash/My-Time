@@ -95,7 +95,8 @@ extension AppModel {
         let ok = setLifeValue(.night, r, message: message)
         if ok {
             // 曜日・時刻・工程が変わったらカレンダーの夜も置き直す
-            if placeNights() { reload() }
+            // （ふだんは保存の読み直しの中で済んでいる。自動の配置を止めているテストのときだけここで置く）
+            if !autoPlaces, placeNights() { reload() }
             scheduleNotifications()
         }
         return ok
@@ -131,10 +132,12 @@ extension AppModel {
         let n = night
         // 0時を過ぎても、4時までは昨夜の分を片付けない（これから始める夜の分として残す）
         var changed = (try? repo.pruneStaleNights(before: n.nightDay(of: now, time: time), time: time)) == true
+        // 見込みと全タスクは1回だけ用意する（置き直すのはその日の分だけなので、日ごとに読み直さない）
+        let minutes = n.estimateMinutes(), steps = n.enabledSteps.count, known = repo.tasks()
         for offset in 0..<7 {
             let day = time.addDays(time.startOfDay(now), offset)
             if (try? repo.autoPlaceNight(day: day, startMinute: n.startMinute, weekdays: n.weekdays,
-                                         minutes: n.estimateMinutes(), steps: n.enabledSteps.count, time: time)) == true { changed = true }
+                                         minutes: minutes, steps: steps, time: time, tasks: known)) == true { changed = true }
         }
         return changed
     }

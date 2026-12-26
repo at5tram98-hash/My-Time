@@ -31,9 +31,9 @@ public extension Repository {
     /// 始めた・済んだ・手で動かした分はそのまま残す
     @discardableResult
     func autoPlaceNight(day: EpochMs, startMinute: Int?, weekdays: Set<Int>, minutes: Int, steps: Int,
-                        time: DomainTime = .current) throws -> Bool {
+                        time: DomainTime = .current, tasks known: [MTTask]? = nil) throws -> Bool {
         let day = time.startOfDay(day)
-        let mine = tasks().filter { $0.isAutoNight && NightAuto.dayKey($0) == day }.sorted { $0.id < $1.id }
+        let mine = (known ?? tasks()).filter { $0.isAutoNight && NightAuto.dayKey($0) == day }.sorted { $0.id < $1.id }
         let editable = mine.filter(NightAuto.canReposition)
         let protected = mine.count != editable.count
         let wanted: (EpochMs, EpochMs)? = {

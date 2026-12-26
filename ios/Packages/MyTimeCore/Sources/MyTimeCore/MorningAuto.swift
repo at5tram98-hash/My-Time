@@ -219,9 +219,9 @@ public extension Repository {
     /// 手動固定・開始済み・完了済みは保つ。入力が無効になった生成分だけを除く。
     @discardableResult
     func autoPlaceMorning(day: EpochMs, events: [EventOccurrence], minutes: Int, unknownSteps: Int = 0,
-                          bufferMinutes: Int = 0, time: DomainTime = .current) throws -> MTTask? {
+                          bufferMinutes: Int = 0, time: DomainTime = .current, tasks known: [MTTask]? = nil) throws -> MTTask? {
         let day = time.startOfDay(day), dayEnd = time.addDays(day, 1)
-        let all = tasks()
+        let all = known ?? tasks()
         let generated = all.filter {
             $0.isAutoMorning && (MorningAuto.dayKey($0) == day ||
                 $0.extra?["autoMorning"]?["anchorStart"]?.intValue.map { time.isSameDay($0, day) } == true)
