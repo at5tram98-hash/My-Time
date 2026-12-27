@@ -193,7 +193,8 @@ public enum AudioGuidanceSchedule {
             let target = "event:\(occurrence.id)"
             append(targetID: target, category: kind, title: occurrence.title, start: occurrence.start,
                    revision: event.updatedAt, timeZone: event.timeZone)
-            if kind != .movement, let start = departure(start: occurrence.start, extra: event.extra, minutes: event.travelMinutes) {
+            // 出発は、予定の出発の決まり（場所なし・続きの授業では出発しない）に従う
+            if kind != .movement, let start = departure(start: occurrence.start, extra: event.extra, minutes: occurrence.departureMinutes) {
                 append(targetID: target, category: .movement, title: occurrence.title, start: start,
                        revision: event.updatedAt, timeZone: event.timeZone)
             }
@@ -203,7 +204,9 @@ public enum AudioGuidanceSchedule {
             let kind = category(task.specType, fallback: .task), target = "task:\(task.id)"
             append(targetID: target, category: kind, title: task.title, start: start,
                    revision: task.updatedAt, timeZone: task.timeZone)
-            if kind != .movement, let start = departure(start: start, extra: task.extra, minutes: task.travelMinutes) {
+            let place = (task.extra?["place"]?["name"]?.stringValue ?? task.location ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let goesOut = !place.isEmpty && place != Departure.settings.home && !Departure.isStayHome(place)
+            if kind != .movement, let start = departure(start: start, extra: task.extra, minutes: goesOut ? task.travelMinutes : nil) {
                 append(targetID: target, category: .movement, title: task.title, start: start,
                        revision: task.updatedAt, timeZone: task.timeZone)
             }

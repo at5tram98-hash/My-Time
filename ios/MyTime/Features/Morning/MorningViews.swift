@@ -384,7 +384,7 @@ struct MorningHomeView: View {
                 LabeledContent(plan.anchor.kind == .task ? "基準のタスク" : "基準の予定", value: plan.anchor.title)
                 LabeledContent("開始", value: model.hm(plan.anchor.start))
                 LabeledContent(beta ? "準備（" + model.calendarMorning(on: day).status(at: model.now) + "）" : "準備", value: "\(model.hm(plan.start))〜\(model.hm(plan.end))")
-                LabeledContent("移動開始", value: model.hm(plan.leaveAt))
+                if plan.departs { LabeledContent("移動開始", value: model.hm(plan.leaveAt)) }
                 Text("持ち物確認2分・余裕\(plan.bufferMinutes)分を含めて配置します")
                     .font(.footnote).foregroundStyle(.secondary)
             } else if let issue = result.issue {
@@ -404,8 +404,8 @@ struct MorningHomeView: View {
                         note: estimate.unknown > 0 ? "\(estimate.unknown)工程は時間が未入力" : "見込み 約\(estimate.minutes)分・持ち物2分・余裕\(result.plan?.bufferMinutes ?? routine.bufferMinutes)分",
                         warn: estimate.unknown > 0)
                 flowRow(symbol: "figure.walk.departure", tint: .orange, title: "出発の目安",
-                        value: result.plan.map { "\(dayPrefix($0.leaveAt))\(model.hm($0.leaveAt))" } ?? "—",
-                        note: result.plan.map { p in (p.anchor.travelMinutes ?? 0) > 0 ? "移動 \(MorningTodayHero.span(p.anchor.travelMinutes ?? 0))" : "移動なし" }
+                        value: result.plan.map { $0.departs ? "\(dayPrefix($0.leaveAt))\(model.hm($0.leaveAt))" : "なし" } ?? "—",
+                        note: result.plan.map { p in (p.anchor.travelMinutes ?? 0) > 0 ? "移動 \(MorningTodayHero.span(p.anchor.travelMinutes ?? 0))" : "出かける予定はありません" }
                             ?? (result.issue.map { $0 == .noAnchor ? "予定に移動時間を入れると出ます" : $0.message } ?? "予定に移動時間を入れると出ます"),
                         warn: result.plan == nil && result.issue != nil && result.issue != .noAnchor)
                 flowRow(symbol: "calendar", tint: .red, title: a?.kind == .task ? "基準のタスク" : "最初の予定",
@@ -1182,7 +1182,7 @@ struct MorningTodayHero: View {
         let untilStart = Int((plan.start - now) / MINUTE)
         if !running && now >= plan.leaveAt {
             // 出発の時刻も過ぎた日中・夜に「12時間おくれそう」と赤く出さない
-            Label("今日の出発の目安 \(model.hm(plan.leaveAt)) は過ぎました", systemImage: "clock")
+            Label(plan.departs ? "今日の出発の目安 \(model.hm(plan.leaveAt)) は過ぎました" : "今日の開始 \(model.hm(plan.anchor.start)) は過ぎました", systemImage: "clock")
                 .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
         } else if !running && untilStart > 90 {
             Label("準備の予定 \(model.hm(plan.start))〜\(model.hm(plan.end))・開始まで約\(Self.span(untilStart))",

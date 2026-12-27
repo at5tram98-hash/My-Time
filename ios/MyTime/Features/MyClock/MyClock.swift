@@ -39,7 +39,7 @@ extension AppModel {
                                      symbol: "moon.stars.fill", tint: .indigo, action: "夜を始める"))
         }
         // 持ち物確認：出発の N 分前（確認がまだの物があるとき）
-        if Prefs.bool(Prefs.bringAlarm, true), let plan = scheduledMorningPlan(on: today) {
+        if Prefs.bool(Prefs.bringAlarm, true), let plan = scheduledMorningPlan(on: today), plan.departs {
             let ctx = belongingsContext(for: plan.leaveAt)
             let left = belongingsItems(for: ctx).filter { !$0.done }
             if !left.isEmpty {

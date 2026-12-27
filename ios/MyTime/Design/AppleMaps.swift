@@ -185,13 +185,14 @@ struct EventMapCard: View {
     }
 
     private var subline: String? {
+        // 出発しない予定（続きの授業・自宅・移動0分）には「◯時に出発」を出さない
+        guard let leave = Departure.leave(for: event, start: start) else { return nil }
         let legs = TravelPlan.legs(event.extra)
         if let f = legs.first {
             let r = legs.first(where: { $0.mode.isRide })
             return "\(model.hm(start + EpochMs(f.departMin) * MINUTE))に出発" + (r.map { "・\($0.from)から\($0.mode.label)" } ?? "")
         }
-        if let m = event.travelMinutes, m > 0 { return "\(model.hm(start - EpochMs(m) * MINUTE))に出発・移動\(durationLabel(m))" }
-        return nil
+        return "\(model.hm(leave.at))に出発・移動\(durationLabel(leave.minutes))"
     }
 }
 

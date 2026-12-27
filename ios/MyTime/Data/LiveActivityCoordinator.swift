@@ -643,7 +643,7 @@ final class LiveActivityCoordinator {
                 let from = plan.start - 10 * MINUTE
                 out.append(Item(
                     candidate: LiveCandidate(id: "morning-pre:\(day)", kind: .morning, showFrom: from, showUntil: plan.start + MINUTE, start: plan.start),
-                    content: .init(title: "朝の準備", headline: "\(time.hm(plan.start))から", detail: "\(time.hm(plan.leaveAt))に出発",
+                    content: .init(title: "朝の準備", headline: "\(time.hm(plan.start))から", detail: plan.leaveLabel(time.hm),
                                    countdownTo: date(plan.start), endsAt: date(plan.start),
                                    tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: false,
                                    compactLeading: "朝まで", phase: "before"),

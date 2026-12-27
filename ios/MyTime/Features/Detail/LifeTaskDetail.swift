@@ -89,7 +89,7 @@ struct MorningTaskDetail: View {
                         case 0:
                             CarouselCard(title: "出発の目安", symbol: "figure.walk.departure", tint: .orange) {
                                 if let plan = result.plan {
-                                    Text("\(model.hm(plan.leaveAt))に出発").font(.title2.weight(.bold)).monospacedDigit()
+                                    Text(plan.leaveLabel(model.hm)).font(.title2.weight(.bold)).monospacedDigit()
                                     Text("\(model.hm(plan.anchor.start)) \(plan.anchor.title)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                 } else {
                                     Text(result.issue?.message ?? "この日は予定がありません").font(.subheadline).foregroundStyle(.secondary)

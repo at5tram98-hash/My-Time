@@ -176,6 +176,31 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
     .meal: [
         .init(key: "shop", label: "お店", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil)
     ],
+    .breakfast: [
+        .init(key: "menu", label: "献立", kind: .text, unit: nil, options: [], placeholder: "例：トースト・目玉焼き", hint: nil),
+        .init(key: "style", label: "用意のしかた", kind: .select, unit: nil, options: ["作る", "作り置き", "買ってある物", "外で食べる"], placeholder: nil, hint: nil),
+        .init(key: "cookMinutes", label: "作る時間", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: "食べる時刻から逆算して、作り始める時刻を出します"),
+        .init(key: "ingredients", label: "材料（持っている物にチェック）", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: "チェックのない物は買い物に回せます")
+    ],
+    .lunch: [
+        .init(key: "menu", label: "献立", kind: .text, unit: nil, options: [], placeholder: "例：お弁当・学食", hint: nil),
+        .init(key: "style", label: "用意のしかた", kind: .select, unit: nil, options: ["お弁当", "学食・社食", "買う", "外で食べる", "作る"], placeholder: nil, hint: nil),
+        .init(key: "cookMinutes", label: "作る時間", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: "食べる時刻から逆算して、作り始める時刻を出します"),
+        .init(key: "ingredients", label: "材料（持っている物にチェック）", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: "チェックのない物は買い物に回せます")
+    ],
+    .dinner: [
+        .init(key: "menu", label: "献立", kind: .text, unit: nil, options: [], placeholder: "例：カレー・サラダ", hint: nil),
+        .init(key: "style", label: "用意のしかた", kind: .select, unit: nil, options: ["作る", "作り置き", "買ってくる", "外で食べる"], placeholder: nil, hint: nil),
+        .init(key: "cookMinutes", label: "作る時間", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: "食べる時刻から逆算して、作り始める時刻を出します"),
+        .init(key: "ingredients", label: "材料（持っている物にチェック）", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: "チェックのない物は買い物に回せます")
+    ],
+    .bath: [
+        .init(key: "bedAt", label: "寝る時刻", kind: .datetime, unit: nil, options: [], placeholder: nil, hint: "寝る1時間半ほど前が目安です")
+    ],
+    .medicine: [
+        .init(key: "medicines", label: "飲む薬", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: nil),
+        .init(key: "timing", label: "飲むとき", kind: .select, unit: nil, options: ["起きてすぐ", "食前", "食後", "寝る前", "決まった時刻"], placeholder: nil, hint: nil)
+    ],
     .belongings: [
         .init(key: "items", label: "持ち物", kind: .checklist, unit: nil, options: [], placeholder: nil, hint: nil),
         .init(key: "destination", label: "行き先", kind: .text, unit: nil, options: [], placeholder: "例：大学・バイト先", hint: nil)

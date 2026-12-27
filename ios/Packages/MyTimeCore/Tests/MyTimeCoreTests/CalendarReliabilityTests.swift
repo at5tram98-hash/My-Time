@@ -246,7 +246,7 @@ final class CalendarReliabilityTests: XCTestCase {
                                 start: now + HOUR, end: now + 2 * HOUR, now: now)
         var far = MTEvent.make(title: "遠くの予定", calendarId: MTCalendar.selfId,
                                start: now + 4 * HOUR, end: now + 5 * HOUR, now: now)
-        far.extra = .object(["travelMinutes": .number(230)])
+        far.extra = .object(["place": .object(["name": "会場".json]), "travelMinutes": .number(230)])
         var cancelled = MTTask.make(title: "中止した作業", now: now)
         cancelled.extra = .object(["cancelled": .bool(true)])
         cancelled.plannedStart = now

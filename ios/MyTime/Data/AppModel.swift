@@ -108,7 +108,8 @@ final class AppModel {
         // 出発の決まりが同じ日の授業の並びを見られるように（読み直すたびに覚えた分を捨てる）
         Departure.setDayProvider(time: time) { [weak self] day in
             guard let self, Thread.isMainThread else { return nil }
-            return MainActor.assumeIsolated { self.visibleEvents(from: day, to: day + DAY) }
+            // 隠した種類の授業も「続き」の判定には要る。日をまたぐ授業のため前の日から
+            return MainActor.assumeIsolated { self.expanded(from: day - DAY, to: day + DAY, archived: false).filter { !$0.isStruck } }
         }
         let allTasks = repo.tasks(), allEvents = repo.events()
         set(\.tasks, allTasks.filter { !$0.isArchived })
@@ -174,7 +175,7 @@ final class AppModel {
         (0..<2).flatMap { offset in
             let day = time.addDays(time.startOfDay(now), offset)
             return MorningAuto.candidates(day: day, events: myEvents(from: day, to: time.addDays(day, 1)), tasks: tasks, time: time)
-        }.filter { $0.start > now }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.first
+        }.filter { $0.start > now && $0.startsMorning }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.first
     }
 
     /// 7日分。固定された朝はその開始を尊重し、生成分は同じ planning の開始で鳴らす。

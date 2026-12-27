@@ -1,6 +1,11 @@
 import Foundation
 import MyTimeCore
 
+extension MorningPlan {
+    /// 朝の締めの言い方。出かけない日（自宅・オンライン）は「出発」と言わない
+    func leaveLabel(_ hm: (EpochMs) -> String) -> String { departs ? "\(hm(leaveAt))に出発" : "\(hm(anchor.start))に開始" }
+}
+
 /// 朝の「決めた時刻」。自動の計算（MorningAuto）より、自分で動かした朝のタスクの時刻を優先する。
 /// 起床アラーム・ロック・知らせ・My Clock・ダイナミックアイランド・持ち物の確認が、同じ時刻に従う。
 extension AppModel {

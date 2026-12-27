@@ -115,7 +115,7 @@ final class PlanAndParseTests: XCTestCase {
 
     func testDetectIssues() {
         let a = ev("授業", at(13), at(14, 30)), b = ev("授業", at(13), at(14, 30)), c = ev("会議", at(14), at(15))
-        let d = ev("勤務", at(15, 10), at(18), extra: .object(["travelMinutes": .number(30)]))
+        let d = ev("勤務", at(15, 10), at(18), extra: .object(["place": .object(["name": "駅前店".json]), "travelMinutes": .number(30)]))
         let t = task("レポート", estimate: 900, due: at(23))
         let issues = detectIssues(events: [a, b, c, d], tasks: [t], subtasks: [], now: NOW, from: day, to: time.addDays(day, 1), time: time)
         let kinds = Set(issues.map(\.kind))

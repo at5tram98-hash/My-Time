@@ -233,20 +233,21 @@ enum NotificationScheduler {
             // 決めた時刻（自分で動かした朝のタスクを優先）に従う
             guard let plan = model.scheduledMorningPlan(on: day) else { continue }
             // 持ち物確認アラーム：出発の N 分前に、確認がまだの物があれば鳴らす
-            if Prefs.bool(Prefs.bringAlarm, true) {
+            // 出かけない日（自宅・オンライン）には持ち物も出発も知らせない
+            if plan.departs && Prefs.bool(Prefs.bringAlarm, true) {
                 let ctx = model.belongingsContext(for: plan.leaveAt)
                 let left = model.belongingsItems(for: ctx).filter { !$0.done }
                 let at = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10)) * MINUTE
                 if !left.isEmpty && at > now {
                     all.append(Plan(id: "bring:\(ctx.id)", title: "持ち物の確認", body: "まだ\(left.count)個：" + left.prefix(4).map(\.name).joined(separator: "・"),
-                                    at: at, alarm: true, subtitle: "\(model.hm(plan.leaveAt))に出発"))
+                                    at: at, alarm: true, subtitle: plan.leaveLabel(model.hm)))
                 }
                 // 何段かで知らせる：前の晩（用意しておく）・出発の時刻（最後のひと声）
                 if !left.isEmpty && Prefs.bool(Prefs.bringLayers, true) {
                     let eve = model.time.addDays(day, -1) + EpochMs(Prefs.int(Prefs.bringEveHour, 21)) * HOUR
                     if eve > now && eve < at {
                         all.append(Plan(id: "bring-eve:\(ctx.id)", title: "明日の持ち物", body: "\(left.count)個：" + left.prefix(5).map(\.name).joined(separator: "・") + "。今夜のうちに用意しておきましょう",
-                                        at: eve, alarm: false, subtitle: "\(model.hm(plan.leaveAt))に出発"))
+                                        at: eve, alarm: false, subtitle: plan.leaveLabel(model.hm)))
                     }
                     if plan.leaveAt > now {
                         all.append(Plan(id: "bring-leave:\(ctx.id)", title: "出発の時刻です", body: "持ち物の確認がまだ\(left.count)個：" + left.prefix(3).map(\.name).joined(separator: "・"),
@@ -262,7 +263,7 @@ enum NotificationScheduler {
                     let at = plan.start + EpochMs(after) * MINUTE
                     guard at > now, at < plan.leaveAt else { continue }
                     all.append(Plan(id: "mnudge:\(day)-\(i)", title: i == 0 ? "朝の準備がまだです" : "そろそろ急ぎましょう",
-                                    body: "\(model.hm(plan.start))に始める予定でした。\(model.hm(plan.leaveAt))に出発です", at: at, alarm: true, subtitle: "\(after)分過ぎ"))
+                                    body: "\(model.hm(plan.start))に始める予定でした。\(plan.leaveLabel(model.hm))です", at: at, alarm: true, subtitle: "\(after)分過ぎ"))
                 }
             }
         }

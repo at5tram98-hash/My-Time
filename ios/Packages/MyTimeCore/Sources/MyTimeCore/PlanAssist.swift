@@ -460,7 +460,7 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         guard let prev = prior, next.start >= from, next.start < to, next.start > now, next.start >= prev.end else { continue }
         let gap = Int((next.start - prev.end) / MINUTE)
         let pa = prev.event.placeName ?? "", pb = next.event.placeName ?? ""
-        if let departure = next.departureTime, departure < prev.end, let travel = next.event.travelMinutes {
+        if let departure = next.departureTime, departure < prev.end, let travel = next.departureMinutes {
             out.append(PlanIssue(id: "travel:\(prev.id):\(next.id)", kind: .travel, severity: .alert, title: "「\(next.title)」に間に合わない恐れ",
                                  reason: "「\(prev.title)」の終了から\(gap)分しかありません（移動に\(travel)分）", confident: true, taskIds: [], eventIds: [prev.id, next.id], proposals: []))
         } else if next.event.travelMinutes != 0, next.departureTime == nil, !pa.isEmpty, !pb.isEmpty, pa != pb, gap < 60 {

@@ -169,7 +169,7 @@ final class AudioGuidanceTests: XCTestCase {
         cleaning.extra = .object(["spec": .object(["type": .string("cleaning")])])
         var travel = MTTask.make(title: "図書館", now: 1, id: "library")
         travel.plannedStart = start + 7_200_000
-        travel.extra = .object(["travelMinutes": .number(15)])
+        travel.extra = .object(["place": .object(["name": .string("図書館")]), "travelMinutes": .number(15)])
         let result = AudioGuidanceSchedule.make(events: [], tasks: [morning, cleaning, travel], settings: .init())
         XCTAssertEqual(result.count, 4)
         XCTAssertEqual(result.first { $0.targetID == "task:morning" }?.category, .morning)

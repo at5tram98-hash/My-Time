@@ -116,7 +116,7 @@ struct MorningWeekView: View {
                 Section {
                     if let plan = result?.plan {
                         LabeledContent("準備", value: "\(model.hm(plan.start))〜\(model.hm(plan.end))")
-                        LabeledContent("出発", value: model.hm(plan.leaveAt))
+                        if plan.departs { LabeledContent("出発", value: model.hm(plan.leaveAt)) }
                         LabeledContent(plan.anchor.title, value: model.hm(plan.anchor.start))
                     } else if let issue = result?.issue {
                         Label(issue.message, systemImage: issue == .noAnchor ? "calendar" : "exclamationmark.circle")

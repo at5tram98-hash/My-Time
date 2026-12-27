@@ -94,4 +94,79 @@ final class DepartureTests: XCTestCase {
         var x = w.event.extra?.objectValue ?? [:]; x["travelMinutes"] = .number(40); w.event.extra = .object(x)
         XCTAssertEqual(Departure.resolve(w, among: [w], settings: s, time: time)?.minutes, 40)
     }
+
+    // MARK: 10：いろいろな1日を想定した確かめ
+
+    private func placed(_ name: String, _ more: [String: JSONValue] = [:]) -> [String: JSONValue] {
+        var x = more; x["place"] = .object(["name": .string(name)]); return x
+    }
+    private func leaves(_ list: [EventOccurrence], _ s: DepartureSettings? = nil) -> [String] {
+        list.filter { Departure.resolve($0, among: list, settings: s ?? settings, time: time) != nil }.map(\.id)
+    }
+
+    /// 家で過ごす日：場所の無い予定には、移動時間が残っていても出発を付けない
+    func testHomeDayHasNoDeparture() {
+        let list = [
+            occ("掃除", at(8), spec: "cleaning"),
+            occ("勉強", at(10), spec: nil, extra: ["travelMinutes": .number(30)]),
+            occ("オンライン会議", at(13), spec: "meeting", extra: placed("オンライン", ["travelMinutes": .number(20)])),
+            occ("映画", at(20), spec: nil, extra: placed("自宅")),
+        ]
+        XCTAssertEqual(leaves(list), [])
+        let saved = Departure.settings
+        defer { Departure.settings = saved; Departure.setDayProvider(time: .current, nil) }
+        Departure.setDayProvider(time: time, nil); Departure.settings = settings
+        for a in MorningAuto.candidates(day: day, events: list, tasks: [], time: time) { XCTAssertEqual(a.travelMinutes, 0, a.id) }
+    }
+
+    /// 授業の日：続く授業・重なった授業・二重に入った同じ授業では、最初の1回だけ出発する
+    func testClassDayDepartsOnce() {
+        XCTAssertEqual(leaves([occ("1限", at(9)), occ("2限", at(10, 45)), occ("3限", at(13, 15)), occ("4限", at(15))]), ["1限"])
+        XCTAssertEqual(leaves([occ("a", at(9)), occ("b", at(9))]), ["a"])
+        XCTAssertEqual(leaves([occ("長い実習", at(9), minutes: 240), occ("途中の講義", at(10, 45))]), ["長い実習"])
+        // 授業のあと、同じ学校での予定も出発しない
+        XCTAssertEqual(leaves([occ("4限", at(15)), occ("相談", at(16, 40), minutes: 30, spec: nil, extra: placed("京都産業大学"))]), ["4限"])
+    }
+
+    /// 授業のあとバイト：学校と勤務先は別の場所なので、どちらも出発する。休憩をはさむ同じ勤務先の続きは出発しない
+    func testClassThenSplitShift() {
+        var a = occ("昼シフト", at(13), minutes: 180, spec: "shift"), b = occ("夜シフト", at(17), minutes: 240, spec: "shift")
+        a.event.employerId = "emp1"; b.event.employerId = "emp1"
+        let s = DepartureSettings(defaultTravelMinutes: 30, employerTravel: ["emp1": 20])
+        XCTAssertEqual(leaves([occ("1限", at(9)), a, b], s), ["1限", "昼シフト"])
+    }
+
+    /// 場所が違う予定が続く日は、それぞれで出発する。終日・中止した予定は出発しない
+    func testErrandsAcrossPlaces() {
+        let list = [occ("歯医者", at(10), minutes: 45, spec: "appointment", extra: placed("駅前歯科")),
+                    occ("買い物", at(11, 30), minutes: 45, spec: "shopping", extra: placed("スーパー")),
+                    occ("お会計の確認", at(12, 20), minutes: 10, spec: nil, extra: placed("スーパー"))]
+        XCTAssertEqual(leaves(list), ["歯医者", "買い物"])
+        let allDay = occ("旅行", at(0), minutes: 1440, spec: "trip", extra: placed("東京", ["allDay": .bool(true)]))
+        XCTAssertEqual(leaves([allDay]), [])
+    }
+
+    /// オンラインの授業・ほかの人の授業・日をまたぐ授業
+    func testOnlineOtherPersonAndMidnightClasses() {
+        XCTAssertEqual(leaves([occ("オンライン授業", at(9), extra: ["meetingUrl": .string("https://example.com/a")])]), [])
+        var other = occ("ほかの人の1限", at(9)); other.event.calendarId = MTCalendar.mioId
+        XCTAssertEqual(leaves([other, occ("2限", at(10, 45))]).contains("2限"), true)
+        let late = occ("夜の講義", at(22, 30), minutes: 120), next = occ("深夜の講義", at(24, 40), minutes: 60)
+        XCTAssertEqual(leaves([late, next]), ["夜の講義"])
+    }
+
+    /// 出かけない朝は「出発」にしない。家のタスクが先にあっても、出かける予定に合わせる
+    func testMorningFollowsOutingNotHomeTask() {
+        let saved = Departure.settings
+        defer { Departure.settings = saved; Departure.setDayProvider(time: .current, nil) }
+        Departure.setDayProvider(time: time, nil); Departure.settings = settings
+        var chore = MTTask.make(title: "洗濯", now: now, id: "chore")
+        chore.plannedStart = at(7); chore.plannedEnd = at(7, 10)
+        let trip = occ("通院", at(11), spec: nil, extra: placed("駅前クリニック"))
+        let plan = MorningAuto.planning(day: day, events: [trip], tasks: [chore], prepMinutes: 20, time: time).plan
+        XCTAssertEqual(plan?.anchor.id, "event:通院"); XCTAssertEqual(plan?.departs, true); XCTAssertEqual(plan?.leaveAt, at(10, 30))
+        let online = occ("オンライン授業", at(9), extra: ["meetingUrl": .string("https://example.com/a")])
+        let home = MorningAuto.planning(day: day, events: [online], tasks: [], prepMinutes: 20, time: time).plan
+        XCTAssertEqual(home?.departs, false)
+    }
 }

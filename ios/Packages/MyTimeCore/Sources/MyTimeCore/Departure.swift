@@ -8,8 +8,11 @@ import Foundation
 // 3. 授業：同じ日の前の授業から 4 時間未満で続くときは出発しない（もう学校にいる）。
 //    その日の最初の授業は、日ごと・曜日ごとに手で決めた出発時刻を使う（無ければ自動の目安）。
 // 4. 移動時間が空のときは、授業と「場所のある予定」に既定の移動時間を使う（◆ が既定で付く）。
+//    場所が無い予定は、移動時間が入っていても出発しない（家でやることに出発を付けない）。
+//    授業は学校、勤務先を選んだシフトは勤務先へ行くものとする。
 // 5. 授業は1つの授業で入れた移動時間を全授業に、バイトはバイト先ごとの移動時間を全シフトに引き継ぐ。
 //    授業で場所が空なら学校（既定：京都産業大学）へ行くものとする。
+// 6. 同じ場所の予定が続くとき（間が 4 時間未満）は、もうそこにいるので出発しない。
 
 /// 出発の時刻（予定ごと）
 public struct DepartureLeave: Equatable, Sendable {
@@ -53,7 +56,9 @@ public struct DepartureSettings: Equatable, Sendable {
     /// 予定の行き先（授業で場所が空なら学校）
     public func destination(of e: MTEvent) -> String {
         let p = (e.placeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if p.isEmpty && Departure.isClass(e) { return classPlace }
+        // オンラインの授業（会議のリンクだけで場所が無い）は学校へ行かない
+        let online = !(e.extra?["meetingUrl"]?.stringValue ?? "").isEmpty
+        if p.isEmpty && Departure.isClass(e) && !online { return classPlace }
         return p
     }
 }
@@ -94,6 +99,13 @@ public enum Departure {
         return resolve(o, among: list ?? [o], settings: settings, time: time)
     }
 
+    /// 予定とその回の開始から（回そのものを持っていない画面用）
+    public static func leave(for e: MTEvent, start: EpochMs) -> DepartureLeave? {
+        let recurring = e.recurrence != nil
+        return leave(for: EventOccurrence(id: recurring ? "\(e.id)@\(start)" : e.id, masterId: e.id, originalStart: recurring ? start : nil,
+                                          event: e, start: start, end: start + max(MINUTE, e.end - e.start), title: e.title))
+    }
+
     /// 授業が前の授業から続いているか（続いていれば出発しない）
     public static func continuesClass(_ o: EventOccurrence) -> Bool {
         lock.lock(); let time = _time, settings = _settings, provider = _provider; lock.unlock()
@@ -117,6 +129,11 @@ public enum Departure {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = from.isEmpty ? settings.home : from
         if !place.isEmpty, place == origin { return nil }
+        // 場所が無ければ出発しない（前に入れた移動時間が残っていても）。勤務先を選んだシフトは勤務先へ行く
+        let hasEmployer = !(o.event.employerId ?? "").isEmpty
+        if place.isEmpty, !hasEmployer { return nil }
+        // オンラインや家での予定
+        if isStayHome(place) { return nil }
 
         if isClass(o.event) {
             let prev = previousClass(o, among: list, time: time)
@@ -133,6 +150,8 @@ public enum Departure {
             guard let travel = explicit ?? settings.classTravelMinutes ?? settings.defaultTravelMinutes, travel > 0 else { return nil }
             return DepartureLeave(at: o.start - EpochMs(travel) * MINUTE, minutes: travel, manual: false, from: origin)
         }
+        // 同じ場所の予定が続くときは、もうそこにいる
+        if staysAtSamePlace(o, place: place, among: list, settings: settings, time: time) { return nil }
         // バイト：そのバイト先で決めた移動時間をすべてのシフトに引き継ぐ
         if explicit == nil, let id = o.event.employerId, let m = settings.employerTravel[id] {
             guard m > 0 else { return nil }
@@ -145,17 +164,35 @@ public enum Departure {
         return DepartureLeave(at: o.start - duration, minutes: travel, manual: false, from: origin)
     }
 
+    /// 家やオンラインを表す場所の名前（出かけない）
+    static func isStayHome(_ place: String) -> Bool {
+        let p = place.precomposedStringWithCompatibilityMapping.lowercased()
+        return ["自宅", "家", "自室", "うち", "オンライン", "リモート", "在宅", "online", "zoom", "teams", "google meet"].contains(p)
+    }
+
+    /// 同じ場所（または同じ勤務先）の予定が、続きとみなす間隔のうちに終わっているか
+    static func staysAtSamePlace(_ o: EventOccurrence, place: String, among list: [EventOccurrence], settings: DepartureSettings, time: DomainTime) -> Bool {
+        list.contains {
+            guard $0.id != o.id, $0.event.calendarId == o.event.calendarId, !$0.isStruck, !$0.event.allDay, $0.end > $0.start, time.isSameDay($0.start, o.start),
+                  $0.start < o.start || ($0.start == o.start && $0.id < o.id),
+                  o.start - $0.end < EpochMs(settings.classGapHours) * HOUR else { return false }
+            if !place.isEmpty { return settings.destination(of: $0.event) == place }
+            return $0.event.employerId != nil && $0.event.employerId == o.event.employerId
+        }
+    }
+
     /// 授業か（種類が「大学の授業」か、時間割から入れた授業）
     public static func isClass(_ e: MTEvent) -> Bool {
         let c = e.classInfo; let hasInfo: Bool = { if case .null = c ?? .null { return false }; return c != nil }()
-        return e.specType == .class || hasInfo
+        return e.specType == .class || e.specType == .seminar || hasInfo
     }
 
-    /// 同じ日の、この授業より前に終わる授業のうち一番遅いもの
+    /// 同じ日の、この授業より前に始まる授業のうち、一番遅く終わるもの。
+    /// 時間が重なる授業・同じ授業が二重に入っているときも「続き」とみなす（同じ時刻なら1つだけが出発する）
     static func previousClass(_ o: EventOccurrence, among list: [EventOccurrence], time: DomainTime) -> EventOccurrence? {
         list.filter {
-            $0.id != o.id && isClass($0.event) && !$0.isStruck && !$0.event.allDay &&
-            $0.start < o.start && $0.end <= o.start + 5 * MINUTE && time.isSameDay($0.start, o.start)
+            $0.id != o.id && $0.event.calendarId == o.event.calendarId && isClass($0.event) && !$0.isStruck && !$0.event.allDay &&
+            ($0.start < o.start || ($0.start == o.start && $0.id < o.id)) && time.addDays(time.startOfDay($0.start), 1) >= time.startOfDay(o.start)
         }.max { $0.end < $1.end }
     }
 }

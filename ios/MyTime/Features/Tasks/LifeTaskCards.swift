@@ -375,7 +375,7 @@ struct MyWorkFlow: View {
         if showBelongings {
             let b = BelongingsList.leftCount(model: model)
             if b.groups > 0 {
-                out.append(Step(id: "bring", title: "持ち物", symbol: "bag.fill", tint: .brown, at: plan?.leaveAt, done: b.left == 0, running: false, passed: plan.map { now > $0.leaveAt + HOUR } ?? false, start: "持ち物を確認する") { router.tasksPath = [.belongings] })
+                out.append(Step(id: "bring", title: "持ち物", symbol: "bag.fill", tint: .brown, at: plan.flatMap { $0.departs ? $0.leaveAt : nil }, done: b.left == 0, running: false, passed: plan.map { now > $0.leaveAt + HOUR } ?? false, start: "持ち物を確認する") { router.tasksPath = [.belongings] })
             }
         }
         if showCleaning {

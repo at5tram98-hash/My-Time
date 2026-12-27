@@ -14,6 +14,8 @@ public enum SpecTypeId: String, CaseIterable, Sendable {
     case planning, work
     /// 2.5 で追加（S31〜S40）
     case talk, happening, focus, meeting, interview, club, seminar, meal, beauty, nap
+    /// 10 で追加（S41〜S45）：毎日の生活
+    case breakfast, lunch, dinner, bath, medicine
 }
 
 public enum SpecGroup: String, CaseIterable, Sendable {
@@ -83,6 +85,11 @@ public let SPEC_DEFS: [SpecDef] = [
     .init(id: .beauty, code: "S38", name: "美容院・身だしなみ", group: .life, symbol: "scissors", color: "#FF2D55", isEvent: true, isCheck: false, blurb: "予約の時刻から出発の目安を出します"),
     .init(id: .focus, code: "S39", name: "集中作業", group: .self, symbol: "scope", color: "#5E5CE6", isEvent: false, isCheck: false, blurb: "通知を減らして、決めた時間だけ1つのことに向かいます"),
     .init(id: .nap, code: "S40", name: "仮眠・休憩", group: .self, symbol: "bed.double.fill", color: "#8E8E93", isEvent: false, isCheck: false, blurb: "短く休んで、起きる時刻を守ります"),
+    .init(id: .breakfast, code: "S41", name: "朝ごはん", group: .life, symbol: "cup.and.saucer.fill", color: "#FF9F0A", isEvent: false, isCheck: false, blurb: "献立と材料を決めて、作り始める時刻を出します"),
+    .init(id: .lunch, code: "S42", name: "昼ごはん", group: .life, symbol: "takeoutbag.and.cup.and.straw.fill", color: "#34C759", isEvent: false, isCheck: false, blurb: "お弁当・学食・外食など、どこで食べるかを決めます"),
+    .init(id: .dinner, code: "S43", name: "晩ごはん", group: .life, symbol: "fork.knife.circle.fill", color: "#FF6B35", isEvent: false, isCheck: false, blurb: "献立と材料を決めて、作り始める時刻と足りない物を出します"),
+    .init(id: .bath, code: "S44", name: "お風呂", group: .life, symbol: "bathtub.fill", color: "#64D2FF", isEvent: false, isCheck: false, blurb: "寝る時刻から、入る時刻を決めます"),
+    .init(id: .medicine, code: "S45", name: "薬・体調", group: .life, symbol: "pills.fill", color: "#FF2D55", isEvent: false, isCheck: true, blurb: "飲む薬と量を、飲んだらチェックします"),
 ]
 
 /// 種類を選ぶ画面に出すもの（読書と「朝・帰宅・就寝ルーティン」は廃止。朝は S27「朝」に一本化。
@@ -90,9 +97,15 @@ public let SPEC_DEFS: [SpecDef] = [
 /// 2.5：TOEIC・語学／資格試験／レポート・論文も「大学の授業」にまとめた（授業の「内容」で選ぶ）
 public let SPEC_MERGED: Set<SpecTypeId> = [.reading, .routine, .groupWork, .presentation, .certification, .language, .report]
 
+/// 10：種類から外したもの（選ぶ画面・自動判定・AI 連携の新規には出さない。前に作ったデータは名前とアイコンつきで読める）
+public let SPEC_REMOVED: Set<SpecTypeId> = [.interview, .talk, .seminar, .club, .project]
+
 /// 「大学の授業」の内容（授業の専用の項目 details.kind）
 public let CLASS_KINDS = ["授業", "レポート", "プレゼン・発表", "グループ課題", "TOEIC・語学", "資格試験・検定"]
-public let SPEC_PICKABLE: [SpecDef] = SPEC_DEFS.filter { !SPEC_MERGED.contains($0.id) }
+public let SPEC_PICKABLE: [SpecDef] = SPEC_DEFS.filter { !SPEC_MERGED.contains($0.id) && !SPEC_REMOVED.contains($0.id) }
+
+/// 毎日の食事（献立・材料・作り始める時刻を持つ専用のタスク）
+public extension SpecTypeId { var isMeal: Bool { self == .breakfast || self == .lunch || self == .dinner } }
 
 /// 試験系（学習計画を立てる）
 public extension SpecTypeId { var isExamLike: Bool { self == .exam || self == .language || self == .certification } }

@@ -94,7 +94,7 @@ struct MorningAssistantDriver: View {
                 let key = "\(model.dataRevision)|\(run.id)|\(run.index)"
                 if memo.key != key {
                     let r = model.morning
-                    memo.leave = model.morningPlanning(on: model.time.startOfDay(run.startedAt)).plan?.leaveAt
+                    memo.leave = model.morningPlanning(on: model.time.startOfDay(run.startedAt)).plan.flatMap { $0.departs ? $0.leaveAt : nil }
                     memo.estimate = run.current.flatMap { cur in r.average(stepId: cur.id)?.ms ?? r.estimatedDuration(of: cur) }
                     memo.key = key
                 }

@@ -96,7 +96,7 @@ public func nextAction(events: [EventOccurrence], tasks: [MTTask], now: EpochMs,
         return start <= now + 30 * MINUTE && (start >= today || (t.plannedEnd ?? start) > today)
     }.min { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }
     let departures: [(event: EventOccurrence, minutes: Int, at: EpochMs)] = events.compactMap { event in
-        guard event.start > now, let minutes = event.event.travelMinutes, let departure = event.departureTime,
+        guard event.start > now, let leave = Departure.leave(for: event), case let (minutes, departure) = (leave.minutes, leave.at),
               departure <= now + 30 * MINUTE else { return nil }
         return (event, minutes, departure)
     }

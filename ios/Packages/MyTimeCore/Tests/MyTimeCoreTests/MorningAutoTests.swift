@@ -16,13 +16,13 @@ final class MorningAutoTests: XCTestCase {
     @discardableResult func event(_ id: String = "event", start: EpochMs? = nil, travel: Int? = 10) throws -> MTEvent {
         let start = start ?? at(10)
         var event = MTEvent.make(title: "授業", calendarId: MTCalendar.selfId, start: start, end: start + HOUR, now: now, id: id)
-        if let travel { event.extra = .object(["travelMinutes": .number(Double(travel))]) }
+        if let travel { event.extra = .object(["place": .object(["name": "大学".json]), "travelMinutes": .number(Double(travel))]) }
         try repo.saveEvent(event, isNew: true); return event
     }
     @discardableResult func task(_ id: String = "task", start: EpochMs? = nil, travel: Int = 10) throws -> MTTask {
         var task = MTTask.make(title: "提出", now: now, id: id)
         task.plannedStart = start ?? at(10); task.plannedEnd = task.plannedStart! + HOUR
-        task.extra = .object(["travelMinutes": .number(Double(travel))])
+        task.extra = .object(["place": .object(["name": "大学".json]), "travelMinutes": .number(Double(travel))])
         try repo.saveTask(task, isNew: true); return task
     }
     func planning(prep: Int = 20, buffer: Int = 3, unknown: Int = 0) -> MorningPlanningResult {
@@ -106,7 +106,7 @@ final class MorningAutoTests: XCTestCase {
         var first = try event(travel: nil)
         first.extra = .object(["place": .object(["name": "大学".json])]); try repo.saveEvent(first, isNew: false)
         XCTAssertEqual(planning().issue, .unknownTravel)
-        first.extra = .object(["travelMinutes": .number(10)]); try repo.saveEvent(first, isNew: false)
+        first.extra = .object(["place": .object(["name": "大学".json]), "travelMinutes": .number(10)]); try repo.saveEvent(first, isNew: false)
         XCTAssertEqual(planning(unknown: 1).issue, .unknownPreparation)
         let overnight = MTEvent.make(title: "夜間勤務", calendarId: MTCalendar.selfId,
                                     start: time.at(day: time.addDays(day, -1), hour: 23), end: at(9, 30), now: now, id: "overnight")
@@ -116,6 +116,14 @@ final class MorningAutoTests: XCTestCase {
     }
 
     func testHomeTaskDoesNotInventTravelAndPreparationIsNotTruncated() throws {
+        // 家でやるタスクだけの日は、朝の準備も起床アラームも勝手に置かない
+        var home = MTTask.make(title: "洗濯", now: now, id: "home")
+        home.plannedStart = at(8); home.plannedEnd = at(9)
+        home.extra = .object(["travelMinutes": .number(30)])
+        try repo.saveTask(home, isNew: true)
+        XCTAssertEqual(planning().issue, .noAnchor)
+        XCTAssertEqual(MorningAuto.candidates(day: day, events: [], tasks: repo.tasks(), time: time).first?.travelMinutes, 0)
+        try repo.deleteTask("home")
         try task(travel: 0)
         XCTAssertEqual(planning().plan?.start, at(9, 35))
         XCTAssertEqual(planning(prep: 300, buffer: 0).plan?.start, at(4, 58))
@@ -164,7 +172,7 @@ final class MorningAutoTests: XCTestCase {
         var moved = placed; moved.plannedStart = placed.plannedStart! - 15 * MINUTE; moved.plannedEnd = placed.plannedEnd! - 15 * MINUTE
         try repo.saveTask(moved, isNew: false)
         // 出発を早める（移動40分）
-        e.extra = .object(["travelMinutes": .number(40)]); try repo.saveEvent(e, isNew: false)
+        e.extra = .object(["place": .object(["name": "大学".json]), "travelMinutes": .number(40)]); try repo.saveEvent(e, isNew: false)
         _ = try repo.autoPlaceMorning(day: day, events: events(), minutes: 30, time: time)
         XCTAssertEqual(repo.task(placed.id)?.plannedStart, moved.plannedStart, "手で動かしたものは、そのまま")
         XCTAssertTrue(try repo.releaseAutoMorning(day: day, time: time))

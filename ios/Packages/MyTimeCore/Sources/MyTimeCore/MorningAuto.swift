@@ -8,8 +8,12 @@ public struct MorningAnchor: Equatable, Sendable {
     public var title: String
     public var start: EpochMs
     public var travelMinutes: Int?
-    public init(id: String, kind: Kind, title: String, start: EpochMs, travelMinutes: Int?) {
+    /// 朝の自動配置の基準になるか。出かける予定・授業・勤務だけ。
+    /// 家でやるタスクや場所の無い予定に合わせて、勝手に朝の準備や起床アラームを置かない（自分で選べば基準にできる）
+    public var startsMorning: Bool
+    public init(id: String, kind: Kind, title: String, start: EpochMs, travelMinutes: Int?, startsMorning: Bool = true) {
         self.id = id; self.kind = kind; self.title = title; self.start = start; self.travelMinutes = travelMinutes
+        self.startsMorning = startsMorning
     }
 }
 
@@ -21,6 +25,8 @@ public struct MorningPlan: Equatable, Sendable {
     public var prepMinutes: Int
     public var belongingsMinutes: Int
     public var bufferMinutes: Int
+    /// 出かける朝か（移動が無い朝では「出発」と言わない）
+    public var departs: Bool { (anchor.travelMinutes ?? 0) > 0 }
     public init(anchor: MorningAnchor, start: EpochMs, end: EpochMs, leaveAt: EpochMs, prepMinutes: Int, belongingsMinutes: Int, bufferMinutes: Int) {
         self.anchor = anchor; self.start = start; self.end = end; self.leaveAt = leaveAt
         self.prepMinutes = prepMinutes; self.belongingsMinutes = belongingsMinutes; self.bufferMinutes = bufferMinutes
@@ -31,7 +37,7 @@ public enum MorningPlanningIssue: String, Equatable, Sendable {
     case noAnchor, unknownPreparation, unknownTravel, tooEarly, conflict, noSteps
     public var message: String {
         switch self {
-        case .noAnchor: return "時刻のある予定・タスクがありません"
+        case .noAnchor: return "出かける予定・授業・勤務がありません"
         case .unknownPreparation: return "時間が未入力の工程に目安を設定してください"
         case .unknownTravel: return "基準の予定・タスクに移動時間を設定してください"
         case .tooEarly: return "朝の準備に必要な時間を確保できません（4時より前になります）"
@@ -57,10 +63,10 @@ public enum MorningAuto {
 
     public static func candidates(day: EpochMs, events: [EventOccurrence], tasks: [MTTask], time: DomainTime = .current) -> [MorningAnchor] {
         let day = time.startOfDay(day), end = time.addDays(day, 1)
-        func travel(_ minutes: Int?, place: String?) -> Int? {
-            if let minutes { return max(0, minutes) }
-            // 在宅・場所なしに不要な移動を追加しない。場所だけ判明している時は推測しない。
-            return (place ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : nil
+        /// 行き先の無いもの（場所が空・自宅・オンライン）は出かけない
+        func goesOut(_ place: String?) -> Bool {
+            let p = (place ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !p.isEmpty && p != Departure.settings.home && !Departure.isStayHome(p)
         }
         var anchors = events.filter {
             !$0.event.allDay && !$0.isStruck && !$0.event.isArchived && $0.event.calendarId != MTCalendar.mioId &&
@@ -69,8 +75,12 @@ public enum MorningAuto {
         }.map {
             // 出発の決まり（授業の手の時刻・既定の移動時間）があればそれを使う。朝は出発の時刻に間に合うように置く
             let leave = Departure.leave(for: $0)
+            let out = goesOut($0.event.placeName)
+            // 場所だけ分かっていて移動時間が決まらないときは推測しない（nil）
+            let unknown = leave == nil && out && $0.event.travelMinutes == nil && Departure.settings.defaultTravelMinutes == nil
             return MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
-                          travelMinutes: leave.map { $0.minutes } ?? travel($0.event.travelMinutes, place: $0.event.placeName))
+                                 travelMinutes: unknown ? nil : leave?.minutes ?? 0,
+                                 startsMorning: leave != nil || out || Departure.isClass($0.event) || !($0.event.employerId ?? "").isEmpty)
         }
         anchors += tasks.compactMap { task in
             guard task.kind == .do, !task.isDone, !task.isArchived, !task.isCancelled,
@@ -79,16 +89,17 @@ public enum MorningAuto {
                   let start = task.plannedStart, start >= day, start < end else { return nil }
             let place = task.extra?["place"]?["name"]?.stringValue ?? task.location
             // 場所のあるタスクも、移動時間が空なら既定の移動時間で考える
-            let fallback = (place ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || place == Departure.settings.home ? nil : Departure.settings.defaultTravelMinutes
+            let out = goesOut(place)
             return MorningAnchor(id: "task:\(task.id)", kind: .task, title: task.title, start: start,
-                                 travelMinutes: task.travelMinutes ?? fallback ?? travel(nil, place: place))
+                                 travelMinutes: out ? (task.travelMinutes ?? Departure.settings.defaultTravelMinutes).map { max(0, $0) } : 0,
+                                 startsMorning: out)
         }
         return anchors.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
 
     /// 旧呼び出し元との互換。新しい画面・予約は candidates/planning を共用する。
     public static func anchor(day: EpochMs, events: [EventOccurrence], time: DomainTime = .current) -> EpochMs? {
-        candidates(day: day, events: events, tasks: [], time: time).first?.start
+        candidates(day: day, events: events, tasks: [], time: time).first(where: \.startsMorning)?.start
     }
 
     /// 終了 = 基準 − 移動 − 持ち物2分 − 余裕。開始 = 終了 − 準備見込み。
@@ -96,7 +107,7 @@ public enum MorningAuto {
                                 unknownSteps: Int = 0, bufferMinutes: Int = 0, preferredAnchorID: String? = nil,
                                 time: DomainTime = .current) -> MorningPlanningResult {
         let candidates = candidates(day: day, events: events, tasks: tasks, time: time)
-        guard let anchor = candidates.first(where: { $0.id == preferredAnchorID }) ?? candidates.first else {
+        guard let anchor = candidates.first(where: { $0.id == preferredAnchorID }) ?? candidates.first(where: \.startsMorning) else {
             return MorningPlanningResult(plan: nil, issue: .noAnchor)
         }
         guard unknownSteps == 0 else { return MorningPlanningResult(plan: nil, issue: .unknownPreparation) }

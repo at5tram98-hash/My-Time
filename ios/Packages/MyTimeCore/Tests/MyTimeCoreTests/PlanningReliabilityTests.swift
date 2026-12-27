@@ -92,7 +92,7 @@ final class PlanningReliabilityTests: XCTestCase {
     func testPlanShowsTravelOverThreeHoursWhenThereIsNotEnoughTime() {
         let prior = event("前の予定", at(8), at(9))
         var next = event("次の予定", at(13), at(14))
-        next.extra = .object(["travelMinutes": .number(260)])
+        next.extra = .object(["place": .object(["name": "会場".json]), "travelMinutes": .number(260)])
         let occurrences = expandAll([prior, next], from: day, to: at(24), time: time)
         let issues = detectIssues(events: occurrences, tasks: [], subtasks: [], now: at(7), from: day, to: at(24), time: time)
         XCTAssertTrue(issues.contains { $0.kind == .travel && $0.severity == .alert })
@@ -100,7 +100,7 @@ final class PlanningReliabilityTests: XCTestCase {
 
     func testPlanShowsOverlapDuringTravelAndLeavesFixedTasksInPlace() throws {
         var appointment = event("通学先", at(11), at(12))
-        appointment.extra = .object(["travelMinutes": .number(45)])
+        appointment.extra = .object(["place": .object(["name": "会場".json]), "travelMinutes": .number(45)])
         var fixed = task("固定の作業", at(10, 30), at(10, 50))
         fixed.extra = .object(["fixed": .bool(true)])
         let events = expandAll([appointment], from: day, to: at(24), time: time)
@@ -128,7 +128,7 @@ final class PlanningReliabilityTests: XCTestCase {
     func testPlanChecksTravelFromAnAppointmentThatEndedTheNightBefore() {
         let previous = event("late-night", at(23, 30, dayOffset: -1), at(23, 55, dayOffset: -1))
         var next = event("early-morning", at(0, 20), at(1))
-        next.extra = .object(["travelMinutes": .number(35)])
+        next.extra = .object(["place": .object(["name": "会場".json]), "travelMinutes": .number(35)])
         let events = expandAll([next, previous], from: at(22, dayOffset: -1), to: at(24), time: time)
         let issues = detectIssues(events: events, tasks: [], subtasks: [], now: day, from: day, to: at(24), time: time)
         XCTAssertEqual(issues.first { $0.kind == .travel }?.eventIds, [previous.id, next.id])
