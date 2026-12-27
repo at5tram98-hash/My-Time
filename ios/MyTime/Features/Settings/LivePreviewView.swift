@@ -1,7 +1,7 @@
 import SwiftUI
 import MyTimeCore
 
-/// ロック画面・ダイナミックアイランドの見本（9種類）。本物の Live Activity は始めない
+/// ロック画面・ダイナミックアイランドの見本（種類ごとの配置）。本物の Live Activity は始めない
 struct LivePreviewView: View {
     /// 見本の段階：開始前・進行中・終了
     @State private var stage = 0
@@ -103,6 +103,17 @@ struct LivePreviewView: View {
                 x.progressSkipped = 1
                 return x
             }()),
+            Sample(kind: "checkpoint", state: {
+                var x = st("持ち物", headline: "あと3個", detail: "8:40に出発", to: now + 10 * m, ends: now + 10 * m, tint: "#A2845E", symbol: "bag.fill", lead: "3個", phase: "before")
+                x.kindName = "持ち物"; x.layout = "bring"
+                x.items = ["学生証", "ノートPC", "折りたたみ傘"]
+                return x
+            }()),
+            Sample(kind: "task", state: {
+                var x = st("明日の服を出す", from: now - 6 * m, done: 2, total: 6, next: "歯みがき", tint: "#5E5CE6", symbol: "moon.stars.fill", lead: "明日の服", trail: "3/6", phase: "run", canComplete: true, token: "sample:2")
+                x.kindName = "夜の準備"; x.layout = "night"
+                return x
+            }()),
             Sample(kind: "cleaning", state: st("清掃", headline: "浴室・排水口", detail: "残り 5箇所", from: now - 12 * m, done: 3, total: 8, tint: "#30B0C7", symbol: "bubbles.and.sparkles.fill", trail: "3/8", phase: "run")),
             Sample(kind: "transit", state: st("ゼミへ出発", headline: "16:25発", detail: "本館・16:50開始", to: now + 5 * m, ends: now + 5 * m, tint: "#0A84FF", symbol: "figure.walk", lead: "16:25", phase: "before")),
             // 移動の段取りあり：家を出る前は、最初に乗るバス停と時刻を大きく。区間ごとに残りの分
@@ -126,7 +137,11 @@ struct LivePreviewView: View {
                 return x
             }()),
             Sample(kind: "study", state: st("統計学：第3章", detail: "21:00までの予定", from: now - 25 * m, status: "集中", tint: "#5E5CE6", symbol: "book.fill", phase: "run", token: "sample")),
-            Sample(kind: "task", state: st("レポートの下書き", detail: "17:00までの予定", from: now - 40 * m, status: "実行中", tint: "#34C759", symbol: "checklist", phase: "run", token: "sample")),
+            Sample(kind: "task", state: {
+                var x = st("レポートの下書き", detail: "\(clockText(now + 20 * m))までの予定", from: now - 40 * m, status: "実行中", tint: "#34C759", symbol: "checklist", phase: "run", token: "sample")
+                x.layout = "running"; x.startedAt = now - 40 * m; x.plannedEnd = now + 20 * m; x.canPause = true
+                return x
+            }()),
             Sample(kind: "checkpoint", state: st("バスに乗る", headline: "12:45", to: now + 10 * m, ends: now + 10 * m, tint: "#FF9F0A", symbol: "flag.checkered", phase: "before")),
         ]
     }
@@ -149,7 +164,7 @@ private struct ExpandedIslandSample: View {
                 }
                 .labelStyle(LiveLabelStyle())
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(mainText(kind, p, state) ?? state.headline ?? state.title).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                Text(mainText(kind, p, state) ?? state.headline ?? state.title).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     .layoutPriority(1)
                 VStack(alignment: .trailing, spacing: 0) {
                     if p != .ended { Text(phaseLabel(kind, p, state)).font(.caption2).foregroundStyle(.secondary) }

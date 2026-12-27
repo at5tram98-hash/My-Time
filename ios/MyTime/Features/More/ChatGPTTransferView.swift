@@ -142,35 +142,43 @@ struct ChatGPTFileExchangeView: View {
     private func read(_ data: Data, proposal: ChatGPTLiveConnection.Proposal? = nil) {
         preview = nil
         reviewing = proposal
-        do { preview = try ChatGPTTransfer.preview(data, in: model.repo) }
+        do { preview = try ChatGPTTransfer.preview(data, in: model.repo, context: DevicePrefsBridge.context(model)) }
         catch { message = (error as? RepositoryError)?.description ?? error.localizedDescription }
     }
 
     private func apply() {
-        guard let preview, model.storeFailure == nil else { return }
+        guard let shown = preview, model.storeFailure == nil else { return }
         let repo = model.repo
         var count = 0
         var undo: ChatGPTTransfer.Undo?
-        let saved = model.perform("変更ファイルを反映しました", undo: {
-            if let undo { try ChatGPTTransfer.undo(undo, in: repo) }
-        }) {
+        var checked = shown
+        let context = DevicePrefsBridge.context(model)
+        let saved = model.perform {
+            // 確認しているあいだに制限が始まったり設定が変わったりしていないか、今の状態で確かめ直す
+            checked = try ChatGPTTransfer.refreshed(shown, in: repo, context: context)
             try repo.store.transaction {
-                (count, undo) = try ChatGPTTransfer.applyWithUndo(preview, to: repo)
+                (count, undo) = try ChatGPTTransfer.applyWithUndo(checked, to: repo)
                 if let proposal = reviewing {
                     model.chatGPT.recordResult(proposal.id, applied: true, repo: repo)
                 }
             }
         }
         if saved {
-            if count == 0 { model.toast = nil }
+            if let undo, !undo.isEmpty {
+                DevicePrefsBridge.finish(undo, changes: shown.changes, model: model)
+                model.toast = AppModel.Toast(text: "変更を反映しました", undo: { [weak model] in
+                    guard let model else { return }
+                    DevicePrefsBridge.undo(undo, model: model)
+                })
+            }
             message = count == 0 ? "追加する変更はありません" : "\(count)件を反映しました"
             if let reviewing {
-                if count > 0 { model.chatGPT.recordAppliedActivity(preview.changes) }
+                if count > 0 { model.chatGPT.recordAppliedActivity(shown.changes) }
                 model.chatGPT.acknowledgeLocally(reviewing.id)
                 Task { await model.chatGPT.sync(model) }
             }
             reviewing = nil
-            self.preview = nil
+            preview = nil
         }
     }
 
@@ -192,7 +200,7 @@ struct ChatGPTFileExchangeView: View {
                     let before = fieldText(change, key, after: false)
                     let after = fieldText(change, key, after: true)
                     let text = change.action == .edit ? "\(before) → \(after)" : (change.action == .delete ? before : after)
-                    LabeledContent(fieldName(key)) { Text(text).multilineTextAlignment(.trailing) }
+                    LabeledContent(ChatGPTTransfer.fieldLabel(change, key) ?? fieldName(key)) { Text(text).multilineTextAlignment(.trailing) }
                 }
             }
         }
@@ -231,13 +239,14 @@ struct ChatGPTFileExchangeView: View {
             "flagged": "フラグ", "priority": "優先度", "tags": "タグ", "eventId": "内包先の予定",
             "notifyMinutesBefore": "通知（分前）", "autoStartAt": "自動開始", "autoEndAt": "自動終了",
             "subtasks": "サブタスク", "bring": "持ち物", "checked": "確認済み", "status": "状態", "progress": "進捗",
-            "spec": "予定・タスクの種類", "studio": "自分の種類",
+            "spec": "予定・タスクの種類", "studio": "自分の種類", "deadline": "締切", "lockPhone": "デバイスロック",
+            "autoStart": "自動で開始", "subSchedule": "詳細スケジュール",
         ][key] ?? key
     }
 
     private func fieldText(_ change: ChatGPTTransfer.Change, _ key: String, after: Bool) -> String {
         guard let value = change.value(key, afterChange: after), !value.isNull else { return "なし" }
-        if ["start", "end", "plannedStart", "plannedEnd", "checkAt", "at", "onDay", "autoStartAt", "autoEndAt"].contains(key), let at = value.intValue {
+        if ["start", "end", "plannedStart", "plannedEnd", "checkAt", "at", "onDay", "autoStartAt", "autoEndAt", "deadline", "expiresAt", "lastDone", "day"].contains(key), let at = value.intValue {
             let allDay = change.value("allDay", afterChange: after)?.boolValue == true
             if allDay {
                 let day = key == "end" ? at - 1 : at
@@ -255,6 +264,14 @@ struct ChatGPTFileExchangeView: View {
             if key == "kind" { return text == "check" ? "確認" : "実行" }
             return text.isEmpty ? "なし" : text
         }
-        return value.canonical
+        if key == "startMinute", let minute = value.intValue { return "\(minute / 60):" + String(format: "%02d", Int(minute % 60)) }
+        if let number = value.doubleValue { return JSONValue.formatNumber(number) }
+        if let list = value.arrayValue {
+            if key == "weekdays" { return list.compactMap { $0.intValue.map { DomainTime.weekdayJa[Int($0) % 7] } }.joined(separator: "・") }
+            let texts = list.compactMap(\.stringValue)
+            return list.isEmpty ? "なし" : texts.count == list.count ? texts.joined(separator: "・") : "\(list.count)件"
+        }
+        if let first = value["type"]?.stringValue.flatMap(SpecTypeId.init(rawValue:)) { return SPEC_BY_ID[first]?.name ?? first.rawValue }
+        return "変更あり"
     }
 }

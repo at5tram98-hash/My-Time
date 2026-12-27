@@ -12,8 +12,8 @@ struct EditorBelongingsCard: View {
     var employerId: String?
     @Binding var includeWorkplace: Bool
     var tint: Color
-    /// 作成画面では1行（持って行く物と点数）だけ。中身は進んだ先で
-    var asRow = false
+    /// 入力の途中の名前（追加を押さずに保存したとき、入れた物として残すため）
+    var pending: Binding<String>?
     @Environment(AppModel.self) private var model
     @State private var draft = ""
     @State private var added = 0
@@ -64,27 +64,11 @@ struct EditorBelongingsCard: View {
         added += 1
     }
 
-    /// 1行に出す値：この予定の物があれば名前、なければ点数
-    private var summary: String {
-        let total = selection.count + regular.flatMap(\.items).count
-        guard total > 0 else { return "なし" }
-        guard let first = selection.first else { return "\(total)点" }
-        return total == 1 ? name(first) : "\(name(first)) ほか\(total - 1)点"
-    }
-
     var body: some View {
-        if asRow {
-            Section {
-                NavigationLink {
-                    // 名前を打ったまま戻っても、入れた物として残す
-                    Form { card }
-                    .onDisappear { add(draft) }
-                    .navigationTitle("持ち物")
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: { LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown, value: summary) }
-                    .accessibilityIdentifier("editor.belongings")
-            }
-        } else { card }
+        card
+            .onChange(of: draft) { _, d in pending?.wrappedValue = d }
+            // 名前を打ったまま別の分類へ移っても、入れた物として残す
+            .onDisappear { add(draft); pending?.wrappedValue = "" }
     }
 
     private var card: some View {

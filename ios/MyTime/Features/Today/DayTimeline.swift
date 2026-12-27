@@ -872,25 +872,22 @@ struct DayTimeline: View {
                         } label: { quickRow("完了にする", symbol: "checkmark.circle.fill", tint: .green, chevron: false) }
                     }
                 }
-                if b.movable {
-                    Section("時間をずらす") {
-                        HStack(spacing: 8) {
-                            ForEach([(-15, "−15分"), (15, "+15分"), (60, "+1時間"), (24 * 60, "明日へ")], id: \.0) { m, t in
-                                Button(t) { menuFor = nil; move(b, to: b.start + EpochMs(m) * MINUTE) }
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 38)
-                                    .background(Color(.tertiarySystemFill), in: Capsule())
-                                    .buttonStyle(.plain)
-                            }
+                if b.movable && b.kind != .session {
+                    Section {
+                        Button { menuFor = nil; router.open(.shift(b.kind == .event ? .event(b.refId) : .task(b.refId))) } label: {
+                            quickRow("時間をずらす", symbol: "arrow.left.arrow.right", tint: .teal, chevron: true)
                         }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     }
                 }
                 if b.kind == .event || b.kind == .task {
                     Section {
                         if b.kind == .event {
                             Button { menuFor = nil; duplicateEvent(b) } label: { quickRow("すぐ後ろに複製", symbol: "plus.square.on.square", tint: .indigo, chevron: false) }
+                        }
+                        if b.kind == .event {
+                            Button { menuFor = nil; model.convertToTask(occurrenceId: b.refId, router: router) } label: { quickRow("タスクに変える", symbol: "checklist.checked", tint: .cyan, chevron: false) }
+                        } else if let task, ConversionRule.refusal(task) == nil, ConversionRule.times(task, time: model.time) != nil {
+                            Button { menuFor = nil; model.convertToEvent(taskId: task.id, router: router) } label: { quickRow("予定に変える", symbol: "calendar", tint: .cyan, chevron: false) }
                         }
                         Button(role: .destructive) {
                             menuFor = nil

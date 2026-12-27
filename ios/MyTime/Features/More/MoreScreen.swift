@@ -78,7 +78,7 @@ struct MoreScreen: View {
                         Text(initials)
                             .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                             .frame(width: 30, height: 30)
-                            .background(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+                            .background(Color.indigo, in: Circle())
                     }
                     .accessibilityLabel("アカウント")
                 }
@@ -193,6 +193,7 @@ struct GestureGuideView: View {
             Item(symbol: "hand.raised", title: "動かさずに長押し", detail: "開く・編集・複製・削除のメニュー"),
             Item(symbol: "arrow.left.and.right", title: "左右にスワイプ", detail: "前の日・次の日へ（今日の画面）"),
             Item(symbol: "arrow.up.left.and.arrow.down.right", title: "ピンチ", detail: "時刻軸を広げたり縮めたりします"),
+            Item(symbol: "calendar", title: "日付を長押し", detail: "その日にすること・空き時間・忘れそうなことを開きます"),
         ]),
         ("タスク", [
             Item(symbol: "slider.horizontal.below.rectangle", title: "行を長押し→横になぞる", detail: "進み具合（実績）を記録します。100%で完了の確認"),
@@ -204,7 +205,6 @@ struct GestureGuideView: View {
             Item(symbol: "slider.horizontal.3", title: "時間のバーをなぞる", detail: "中ほどで時間ごと移動、端で開始・終了を変更（5分刻み）"),
             Item(symbol: "calendar.day.timeline.left", title: "日付を左右になぞる", detail: "前の日・次の日にします（時刻はそのまま）"),
             Item(symbol: "return", title: "名前を入れて改行", detail: "そのまま追加します"),
-            Item(symbol: "sparkles", title: "アシスタント", detail: "「明日10時から1時間 歯医者」のように書くだけ（カレンダーとタスクの ✦ から）"),
         ]),
         ("取り消し", [
             Item(symbol: "iphone.radiowaves.left.and.right", title: "iPhone を振る", detail: "直前の移動・削除・完了などを元に戻せます（朝の準備の画面では、次の工程へ進みます）"),

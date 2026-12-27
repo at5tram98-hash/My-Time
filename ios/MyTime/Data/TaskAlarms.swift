@@ -5,6 +5,7 @@ import CryptoKit
 import MyTimeCore
 #if canImport(AlarmKit)
 import AlarmKit
+import ActivityKit
 #endif
 
 /// タスクのアラーム。iOS 26 以降は時計アプリと同じ本物のアラーム（AlarmKit）で鳴らす：
@@ -34,11 +35,25 @@ enum TaskAlarms {
         return false
     }
 
+    /// 開始の音（数え下げを切っているときは標準の音）。音を変えたら ID も変わり、予約し直される
+    private static var soundKey: String { Prefs.countdownPlan.enabled ? "|start\(CountdownPlan.soundVersion)" : "" }
+    #if canImport(AlarmKit)
+    @available(iOS 26.0, *)
+    static var startSound: AlertConfiguration.AlertSound { Prefs.countdownPlan.enabled ? .named(CountdownPlan.startSound) : .default }
+    #endif
+
     /// タスクと時刻と名前から決まる ID（同じものは何度予約し直しても同じ。名前を変えたら予約し直す）
     static func alarmID(taskId: String, at: EpochMs, title: String = "") -> UUID {
-        let d = Insecure.MD5.hash(data: Data("mytime-alarm:\(taskId)@\(at)|\(title)".utf8))
+        let d = Insecure.MD5.hash(data: Data("mytime-alarm:\(taskId)@\(at)|\(title)\(soundKey)".utf8))
         let b = Array(d)
         return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
+    /// 起床の音。予告は目覚めの旋律、確認は強い旋律。本番は確実に起きられるよう iPhone のアラーム音
+    /// （「音」で起床の音色を自分で選んだときは、本番もその音）
+    @MainActor static func wakeSound(_ w: WakeAlarm) -> String? {
+        if w.key.hasPrefix(WakeCheck.prefix) { return SoundBox.alarmFile(.wakecheck) }
+        return w.first || SoundBox.choice.scenes[SoundScene.wake.rawValue] != nil ? SoundBox.alarmFile(.wake) : nil
     }
 
     /// 朝のアラームの ID（時刻・曜日・音・スヌーズを変えたら別の ID になり、古いものは取り消される）
@@ -55,6 +70,7 @@ enum TaskAlarms {
 @MainActor
 enum AlarmService {
     static let sounds: [(name: String?, label: String)] = [(nil, "標準"), ("mt_chime.caf", "チャイム"), ("mt_beep.caf", "ビープ"), ("mt_soft.caf", "やわらか")]
+        + SoundTone.allCases.map { (SoundChoice.file($0, SoundScene.wake.rawValue), "目覚め・" + $0.label) }
 
     static func sync(model: AppModel) async {
         // 保存先を開けず空のデータで動いているときは、前に予約したアラームを消さない
@@ -63,7 +79,7 @@ enum AlarmService {
         // 朝の準備を始めた・自動の起床をオフにしたら、鳴っている・スヌーズ中の起床も止める
         let autoWake = UserDefaults.standard.object(forKey: AppModel.autoWakeKey) as? Bool ?? true
         let keepWake = autoWake && !model.morningStarted(on: model.now)
-        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms, focus: FocusMode.shared.targets(model: model, from: model.now, to: model.now + 7 * DAY), keepRingingWake: keepWake, now: model.now, time: model.time)
+        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms + model.wakeChecks, focus: FocusMode.shared.targets(model: model, from: model.now, to: model.now + 7 * DAY), keepRingingWake: keepWake, now: model.now, time: model.time)
     }
 
     /// 予約した自動の起床（アラームの ID → 鳴らす時刻）。時刻を過ぎると計算の一覧から外れるので、スヌーズ中に見分けるために控える
@@ -107,7 +123,7 @@ enum AlarmService {
         let wokeToday = woke.map { time.isSameDay($0, now) } == true
         // 自動の起床（その日の予定に合わせた1回ずつのアラーム）
         for w in wakes where w.at > now && !(wokeToday && !BetaSettings.isEnabled && time.isSameDay(w.at, now)) {
-            wanted[TaskAlarms.alarmID(taskId: "wake-" + w.key, at: w.at)] = .wake(w)
+            wanted[TaskAlarms.alarmID(taskId: "wake-" + w.key, at: w.at, title: TaskAlarms.wakeSound(w) ?? "")] = .wake(w)
         }
         for a in morning.alarms.prefix(MorningRoutine.maxAlarms) where a.enabled {
             guard a.next(after: now, time: time) != nil else { continue }
@@ -171,7 +187,7 @@ enum AlarmService {
                     stopButton: AlarmButton(text: "止める", textColor: .white, systemImageName: "stop.circle.fill")
                 )
                 let attributes = AlarmAttributes<TaskAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: TaskAlarmMetadata(taskId: t.id), tintColor: .orange)
-                let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(at) / 1000)), attributes: attributes)
+                let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(at) / 1000)), attributes: attributes, sound: TaskAlarms.startSound)
                 do { _ = try await manager.schedule(id: id, configuration: config); if let k = keyOf[id] { ok.insert(k) } }
                 catch { failed += 1; Diagnostics.failure("alarm", error, context: "アラームの予約（通知で代わりに知らせます）") }
             case .focus(let f):
@@ -182,20 +198,24 @@ enum AlarmService {
                     secondaryButtonBehavior: .custom
                 )
                 let attributes = AlarmAttributes<TaskAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: TaskAlarmMetadata(taskId: "focus-" + f.id), tintColor: .red)
-                let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(f.since) / 1000)), attributes: attributes, secondaryIntent: OpenFocusIntent())
+                let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>.alarm(schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(f.since) / 1000)), attributes: attributes, secondaryIntent: OpenFocusIntent(), sound: TaskAlarms.startSound)
                 do { _ = try await manager.schedule(id: id, configuration: config); if let k = keyOf[id] { ok.insert(k) } }
                 catch { failed += 1; Diagnostics.failure("alarm", error, context: "集中モードのアラームの予約（通知で代わりに知らせます）") }
             case .wake(let w):
+                // 起きたかの確認は「起きた」でアプリを開き、確かめるまで次の確認も鳴る
+                let check = w.key.hasPrefix(WakeCheck.prefix)
                 let alert = AlarmPresentation.Alert(
-                    title: LocalizedStringResource(stringLiteral: "起床"),
+                    title: LocalizedStringResource(stringLiteral: check ? "起きましたか？" : "起床"),
                     stopButton: AlarmButton(text: "止める", textColor: .white, systemImageName: "stop.circle.fill"),
-                    secondaryButton: AlarmButton(text: "スヌーズ", textColor: .white, systemImageName: "zzz"),
-                    secondaryButtonBehavior: .countdown
+                    secondaryButton: check ? AlarmButton(text: "起きた", textColor: .white, systemImageName: "sun.max.fill")
+                        : AlarmButton(text: "スヌーズ", textColor: .white, systemImageName: "zzz"),
+                    secondaryButtonBehavior: check ? .custom : .countdown
                 )
                 let attributes = AlarmAttributes<TaskAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: TaskAlarmMetadata(taskId: "wake-" + w.key), tintColor: .orange)
                 let config = AlarmManager.AlarmConfiguration<TaskAlarmMetadata>(
-                    countdownDuration: Alarm.CountdownDuration(preAlert: nil, postAlert: 5 * 60),
-                    schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(w.at) / 1000)), attributes: attributes, sound: .default)
+                    countdownDuration: check ? nil : Alarm.CountdownDuration(preAlert: nil, postAlert: 5 * 60),
+                    schedule: .fixed(Date(timeIntervalSince1970: TimeInterval(w.at) / 1000)), attributes: attributes,
+                    secondaryIntent: check ? WakeProofIntent() : nil, sound: TaskAlarms.wakeSound(w).map { .named($0) } ?? .default)
                 do { _ = try await manager.schedule(id: id, configuration: config); if let k = keyOf[id] { ok.insert(k) } }
                 catch { failed += 1; Diagnostics.failure("alarm", error, context: "起床アラームの予約（通知で代わりに知らせます）") }
             case .morning(let a):

@@ -10,58 +10,41 @@ struct FocusCover: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirm = false
-    @State private var breathe = false
     private let focus = FocusMode.shared
 
     var body: some View {
         let target = focus.currentTarget(model: model)
-        let tint = target?.tint ?? .blue
         ZStack {
-            Color.black.ignoresSafeArea()
-            RadialGradient(colors: [tint.opacity(0.55), .clear], center: .init(x: 0.5, y: 0.36), startRadius: 10, endRadius: 420)
-                .opacity(breathe ? 1 : 0.65).ignoresSafeArea()
-                .animation(reduceMotion || Motion.calm ? nil : .easeInOut(duration: 3.2).repeatForever(autoreverses: true), value: breathe)
+            Color(.systemGroupedBackground).ignoresSafeArea()
             if let target {
                 VStack(spacing: 0) {
                     HStack {
-                        Label("集中モード", systemImage: "lock.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                        GlassCircleButton(symbol: "chevron.down", label: "画面を小さくする", action: onMinimize)
+                            .accessibilityIdentifier("focusMinimize")
                         Spacer()
-                        Button(action: onMinimize) {
-                            Image(systemName: "chevron.down").font(.body.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 44, height: 44).background(Circle().fill(.white.opacity(0.12)))
-                        }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel("画面を小さくする").accessibilityIdentifier("focusMinimize")
+                        Label("集中モード", systemImage: "lock.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                        Color.clear.frame(width: 40, height: 40)
                     }
                     Spacer(minLength: 12)
                     dial(target)
-                    Text(target.title).font(.title.weight(.bold)).foregroundStyle(.white)
+                    Text(target.title).font(.title.weight(.bold)).foregroundStyle(.primary)
                         .multilineTextAlignment(.center).lineLimit(3).minimumScaleFactor(0.7).padding(.top, 32)
-                    Text("\(model.hm(target.since))〜\(model.hm(target.until))の予定").font(.subheadline).foregroundStyle(.white.opacity(0.65)).monospacedDigit().padding(.top, 6)
+                    Text("\(model.hm(target.since))〜\(model.hm(target.until))の予定").font(.subheadline).foregroundStyle(.secondary).monospacedDigit().padding(.top, 6)
                     Spacer(minLength: 12)
                     shield
                     if hasSteps(target) {
-                        Button(action: onSteps) {
-                            Text("工程を進める").font(.headline).frame(maxWidth: .infinity).frame(height: 52).foregroundStyle(.white)
-                                .background(Capsule().fill(.white.opacity(0.16)))
-                        }
-                        .buttonStyle(PressableStyle()).accessibilityIdentifier("focusSteps").padding(.top, 20)
+                        RunButton(title: "工程を進める", symbol: "list.bullet", tint: .primary, action: onSteps)
+                            .accessibilityIdentifier("focusSteps").padding(.top, 20)
                     }
-                    Button { confirm = true } label: {
-                        Label("作業完了", systemImage: "checkmark").font(.title3.weight(.bold))
-                            .frame(maxWidth: .infinity).frame(height: 60).foregroundStyle(.black)
-                            .background(Capsule().fill(.white))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityIdentifier("focusComplete")
-                    .padding(.top, hasSteps(target) ? 10 : 20)
+                    RunButton(title: "作業完了", symbol: "checkmark", tint: .green, filled: true) { confirm = true }
+                        .accessibilityIdentifier("focusComplete")
+                        .padding(.top, hasSteps(target) ? 10 : 20)
                 }
                 .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 20)
             }
         }
-        .preferredColorScheme(.dark)
         .interactiveDismissDisabled()
-        .onAppear { breathe = true }
         .sensoryFeedback(.success, trigger: focus.records.count)
         .confirmationDialog("作業は終わりましたか？", isPresented: $confirm, titleVisibility: .visible) {
             Button("完了して制限を解除") { focus.complete(model: model) }
@@ -84,16 +67,16 @@ struct FocusCover: View {
             let ratio = min(1, max(0, Double(now - begin) / Double(max(MINUTE, target.until - begin))))
             let over = Int((now - target.until) / MINUTE)
             ZStack {
-                Circle().stroke(.white.opacity(0.12), lineWidth: 12)
+                Circle().stroke(Color(.tertiarySystemFill), lineWidth: 12)
                 Circle().trim(from: 0, to: ratio)
-                    .stroke(target.tint.gradient, style: StrokeStyle(lineWidth: 12, lineCap: .round)).rotationEffect(.degrees(-90))
+                    .stroke(target.tint, style: StrokeStyle(lineWidth: 12, lineCap: .round)).rotationEffect(.degrees(-90))
                     .animation(reduceMotion ? nil : .smooth, value: ratio)
                 VStack(spacing: 6) {
-                    Image(systemName: target.symbol).font(.title2.weight(.semibold)).foregroundStyle(target.tint).brightness(0.15)
+                    Image(systemName: target.symbol).font(.title2.weight(.semibold)).foregroundStyle(target.tint)
                     Text(FocusTime.clock(now - begin)).font(.system(size: 52, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText())
+                        .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText())
                         .accessibilityIdentifier("focusElapsed")
-                    Text(over > 0 ? "予定を\(durationLabel(over))過ぎています" : "経過").font(.footnote).foregroundStyle(.white.opacity(0.6)).monospacedDigit()
+                    Text(over > 0 ? "予定を\(durationLabel(over))過ぎています" : "経過").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .padding(28)
             }
@@ -110,10 +93,10 @@ struct FocusCover: View {
                         ForEach(Array(focus.selection.applicationTokens.prefix(7)), id: \.self) { Label($0).labelStyle(.iconOnly) }
                     }
                 }
-                Label("\(focus.selectedCount)件を作業完了まで制限中", systemImage: "hand.raised.fill").foregroundStyle(.white.opacity(0.85))
+                Label("\(focus.selectedCount)件を作業完了まで制限中", systemImage: "hand.raised.fill").foregroundStyle(.secondary)
             } else {
                 Label(FocusShared.isEntitled ? "アプリの制限は未設定です" : "この署名ではアプリを制限できません", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.subheadline.weight(.medium))
@@ -133,21 +116,11 @@ struct FocusBar: View {
     private let focus = FocusMode.shared
     var body: some View {
         if let s = focus.session, focus.minimized {
-            Button { withAnimation(.snappy) { focus.minimized = false } } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "lock.fill").font(.footnote.weight(.bold))
-                    Text(s.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer(minLength: 8)
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(FocusTime.clock(model.time.ms(ctx.date) - EpochMs(s.startedAt))).font(.subheadline.weight(.semibold)).monospacedDigit()
-                    }
-                    Image(systemName: "chevron.up").font(.caption.weight(.bold)).opacity(0.7)
+            TopStatusBar(symbol: "lock.fill", title: s.title, tint: focus.currentTarget(model: model)?.tint ?? .blue) {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(FocusTime.clock(model.time.ms(ctx.date) - EpochMs(s.startedAt)))
                 }
-                .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 44)
-                .background(Capsule().fill((focus.currentTarget(model: model)?.tint ?? .blue).gradient))
-                .padding(.horizontal, 12).padding(.vertical, 4)
-            }
-            .buttonStyle(PressableStyle())
+            } action: { withAnimation(.snappy) { focus.minimized = false } }
             .accessibilityIdentifier("focusBar")
             .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -158,6 +131,10 @@ struct FocusBar: View {
 struct DeviceControlView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(FocusMode.morningKey) private var morning = true
+    @AppStorage(Prefs.countdown) private var countdown = true
+    @AppStorage(Prefs.countdownFrom) private var countdownFrom = 180
+    @AppStorage(Prefs.taskAlarmDefault) private var alarmDefault = true
+    @AppStorage(Prefs.taskLockDefault) private var lockDefault = true
     @State private var picking = false
     @State private var draft = FamilyActivitySelection()
     private let focus = FocusMode.shared
@@ -201,6 +178,27 @@ struct DeviceControlView: View {
                     LayerRow(title: "夜の準備", symbol: "moon.stars.fill", tint: .indigo)
                 }
             }
+            Section {
+                Toggle(isOn: $countdown) { LayerRow(title: "音と数字で知らせる", symbol: "timer", tint: .orange) }
+                    .accessibilityIdentifier("device.countdown")
+                if countdown {
+                    Picker(selection: $countdownFrom) {
+                        Text("3分前から").tag(180)
+                        Text("1分前から").tag(60)
+                    } label: { LayerRow(title: "いつから", symbol: "clock.fill", tint: .gray) }
+                    .accessibilityIdentifier("device.countdownFrom")
+                }
+            } header: { Text("始まる前") } footer: { Text("1分前からは1秒ごとに鳴り、10秒前から強くなります。アプリを閉じている間は、近い4件を通知の音で知らせます。") }
+            .onChange(of: countdown) { changed() }
+            .onChange(of: countdownFrom) { changed() }
+            Section {
+                Toggle(isOn: $alarmDefault) { LayerRow(title: "アラーム", symbol: "alarm.fill", tint: .orange) }
+                    .accessibilityIdentifier("device.alarmDefault")
+                Toggle(isOn: $lockDefault) { LayerRow(title: "デバイスロック", symbol: "lock.iphone", tint: .red) }
+                    .accessibilityIdentifier("device.lockDefault")
+            } header: { Text("新しいタスクに付ける") } footer: { Text("食事・お風呂・薬・買い物などは、アラームだけを付けます。作ってあるタスクは変わりません。") }
+            .onChange(of: alarmDefault) { Prefs.apply() }
+            .onChange(of: lockDefault) { Prefs.apply() }
             Section {
                 if next.isEmpty { Text("予定はありません").foregroundStyle(.secondary) }
                 // 毎日の朝・夜は次の1回だけ（同じ名前で埋めない）

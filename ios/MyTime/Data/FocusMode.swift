@@ -195,7 +195,10 @@ final class FocusMode {
         }
         let current = FocusShared.session
         if session != current {
-            if session?.id != current?.id { minimized = false }
+            if session?.id != current?.id {
+                minimized = false
+                if current != nil { SoundBox.play(.lock) }
+            }
             session = current
         }
         if let current {
@@ -273,6 +276,7 @@ final class FocusMode {
         session = nil
         minimized = false
         if approved { FocusShield.clear() }
+        SoundBox.play(.unlock)
         Diagnostics.record("focus", ok: true, "作業完了で制限を解除")
         model.scheduleNotifications()
         LiveActivityCoordinator.shared.refresh(model: model)

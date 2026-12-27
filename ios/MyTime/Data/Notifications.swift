@@ -131,6 +131,24 @@ enum NotificationScheduler {
         return out.filter { $0.at > now }.sorted { $0.at < $1.at }
     }
 
+    /// 数え下げの相手：アラームかロックを付けた、まだ始めていないもの
+    static func countdownTargets(model: AppModel, events: [EventOccurrence], now: EpochMs) -> [CountdownTarget] {
+        var out: [CountdownTarget] = model.tasks.compactMap { t in
+            guard let at = alarmTime(t) ?? lockTime(t), at > now else { return nil }
+            return CountdownTarget(id: t.id, title: t.title, at: at)
+        }
+        for o in events where FocusMode.isOn(o.event.extra) && !o.event.allDay && !o.isStruck && o.start > now {
+            out.append(CountdownTarget(id: o.id, isEvent: true, title: o.title, at: o.start))
+        }
+        return out
+    }
+
+    /// ロックだけを付けたタスクの開始の時刻
+    static func lockTime(_ t: MTTask) -> EpochMs? {
+        guard FocusMode.isOn(t.extra), t.kind == .do, t.status == .notStarted, !t.isDone, !t.isCancelled, !t.isArchived else { return nil }
+        return t.plannedStart
+    }
+
     static func requestAuthorization() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
@@ -227,6 +245,10 @@ enum NotificationScheduler {
             let firstBody = wake.map { "\(model.hm($0.at))が起きる時刻です（あと\(max(0, Int(($0.at - w.at) / MINUTE)))分）" } ?? "もうすぐ起きる時刻です"
             all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? firstBody : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
         }
+        // 起きたと確かめるまでの、もう一度の知らせ（本物のアラームで予約できなかったとき）
+        for w in model.wakeChecks where !AlarmService.confirmed.contains("wake:\(w.key)") {
+            all.append(Plan(id: "morning:wake-\(w.key)", title: "起きましたか？", body: "開いて確かめると、今日の残りの知らせを止めます", at: w.at, alarm: true, subtitle: model.hm(w.at)))
+        }
         // 今日・明日の朝（計画のある日）について
         for offset in 0...1 {
             let day = model.time.addDays(model.time.startOfDay(now), offset)
@@ -256,8 +278,8 @@ enum NotificationScheduler {
                 }
             }
             // 起きられなかったとき：朝の準備を始める時刻を過ぎても始めていなければ、もう一度知らせる
-            // （Device Control がオンなら、同じ時刻に集中モードの知らせが届くので出さない）
-            if Prefs.bool(Prefs.morningNudge, true) && !Prefs.bool(FocusMode.morningKey, true) {
+            // （Device Control でアプリを実際に制限できるときは、その画面で気づけるので出さない）
+            if Prefs.bool(Prefs.morningNudge, true) && !(Prefs.bool(FocusMode.morningKey, true) && FocusMode.shared.canShield) {
                 let startedToday = model.morningStarted(on: day)
                 for (i, after) in [10, 20].enumerated() where !startedToday {
                     let at = plan.start + EpochMs(after) * MINUTE
@@ -274,11 +296,16 @@ enum NotificationScheduler {
             if case .task(let id) = t.kind { all.removeAll { p in p.at >= t.since && (0..<3).contains { p.id == "alarm\($0):\(id)" } } }
             if case .task(let id) = t.kind { all.removeAll { $0.id == "task-reminder:\(id)@\(t.since).atStart" || $0.id == "task-reminder:\(id)@\(t.since).missingStart" } }
             if case .event(let id) = t.kind { all.removeAll { $0.id == "event0:\(id)" } }
-            for k in FocusMode.shared.canShield ? [0] : [0, 10] {
+            // 朝は「朝の準備がまだです」の知らせが同じ役目をする（同じ時刻に2つ出さない）
+            var nudged = false
+            if case .morning = t.kind { nudged = Prefs.bool(Prefs.morningNudge, true) }
+            for k in FocusMode.shared.canShield || nudged ? [0] : [0, 10] {
                 all.append(Plan(id: "lock:\(t.id)-\(k)", title: t.title, body: "「作業完了」を押すまで集中モードが続きます",
                                 at: t.since + EpochMs(k) * MINUTE, alarm: true, subtitle: "集中モードの開始"))
             }
         }
+        // 数え下げ：近い4件だけに、3分前・1分前・30秒前の音を付ける（アプリを開いている間は画面と音が代わりをする）
+        all += Prefs.countdownPlan.notices(countdownTargets(model: model, events: events, now: now), now: now, time: model.time)
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
         func coveredByAlarm(_ p: Plan) -> Bool {
             let c = AlarmService.confirmed
@@ -296,6 +323,14 @@ enum NotificationScheduler {
         let desired = Set(delivery.chosen.map { prefix + $0.id })
         let existing = Dictionary(ownPending.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
         center.removePendingNotificationRequests(withIdentifiers: existing.keys.filter { !desired.contains($0) })
+        // 相手の種類（授業・勤務・食事・薬など）で音を分ける
+        let kinds = Dictionary(model.calendars.map { ($0.id, $0.kind) }, uniquingKeysWith: { a, _ in a })
+        var specs: [String: SpecTypeId] = [:]
+        for t in model.tasks { specs[t.id] = t.specType }
+        for e in events {
+            let kind = kinds[e.event.calendarId]
+            specs[e.id] = e.event.specType ?? (kind == .class ? .class : kind == .job ? .shift : nil)
+        }
         var okCount = 0
         var failCount = 0
         for plan in delivery.chosen {
@@ -305,9 +340,16 @@ enum NotificationScheduler {
             content.title = plan.title
             content.subtitle = plan.subtitle
             content.body = plan.body
-            // 予定・朝・チェックポイントは、ロック中でも分かるようにチャイムの音で
-            let chimed = ["event", "morning", "mnudge", "cp", "clock", "bring", "class", "shift"].contains { plan.id.hasPrefix($0) }
-            content.sound = chimed && Prefs.bool(Prefs.notifyChime, true) ? UNNotificationSound(named: UNNotificationSoundName("mt_chime.caf")) : .default
+            // 0秒：アラームを付けたタスク・ロックの開始は、数え下げの続きの開始音
+            let starts = Prefs.countdownPlan.enabled && (plan.id.hasPrefix("alarm0:") || (plan.id.hasPrefix("lock:") && plan.id.hasSuffix("-0")))
+            if let name = plan.sound ?? (starts ? CountdownPlan.startSound : nil) {
+                content.sound = UNNotificationSound(named: UNNotificationSoundName(name))
+            } else {
+                // 「設定 › 音」で選んだ音色で、場面ごとの旋律を鳴らす
+                let owner = plan.id.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+                let spec = specs[owner] ?? specs[owner.split(separator: "@").first.map(String.init) ?? ""]
+                content.sound = SoundBox.notificationSound(SoundScene.of(noticeID: plan.id, spec: spec))
+            }
             if plan.alarm { content.interruptionLevel = .timeSensitive }
             content.threadIdentifier = "mytime"
             if let link = plan.link() { content.userInfo = ["link": link] }

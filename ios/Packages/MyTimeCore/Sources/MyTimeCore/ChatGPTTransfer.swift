@@ -2,14 +2,35 @@ import Foundation
 
 /// My Time のローカルデータと、ChatGPT で作成した変更ファイルの受け渡し。
 public enum ChatGPTTransfer {
-    public enum Kind: String, CaseIterable, Hashable {
+    public enum Kind: String, CaseIterable, Hashable, Sendable {
         case event, task, checkpoint
+        case workplace, place, setting, notification, deviceControl, morning, night, cleaning, belongings, advice
+        /// 表の1項目だけの変更（field-v1）。変更ファイルの kind には使えない
+        case record
+
+        /// 期間を選んで書き出すもの。ほかの種類は一覧（recordsJSON）で渡す
+        public static let allCases: [Kind] = [.event, .task, .checkpoint]
+        /// 一覧で渡し、AIRecords が読み書きするもの
+        public static let connected: [Kind] = [.workplace, .place, .setting, .notification, .deviceControl, .morning, .night, .cleaning, .belongings, .advice]
+        /// 変更の依頼で使える種類
+        static let requestable: [Kind] = allCases + connected
 
         public var label: String {
             switch self {
             case .event: return "予定"
             case .task: return "タスク"
             case .checkpoint: return "チェックポイント"
+            case .workplace: return "勤務先"
+            case .place: return "場所"
+            case .setting: return "設定"
+            case .notification: return "通知の設定"
+            case .deviceControl: return "デバイスコントロール"
+            case .morning: return "朝の準備"
+            case .night: return "夜の準備"
+            case .cleaning: return "清掃"
+            case .belongings: return "持ち物"
+            case .advice: return "助言"
+            case .record: return "記録"
             }
         }
 
@@ -21,23 +42,27 @@ public enum ChatGPTTransfer {
             case .task:
                 return Set(["title", "notes", "calendarId", "plannedStart", "plannedEnd", "timeZone", "kind",
                         "location", "estimateMinutes", "checkAt", "flagged", "priority", "tags", "icon", "category",
-                        "notifyMinutesBefore", "autoStartAt", "autoEndAt", "eventId", "checked", "repeat"]).union(extraFields)
+                        "notifyMinutesBefore", "autoStartAt", "autoEndAt", "eventId", "checked", "repeat", "deadline"]).union(extraFields)
             case .checkpoint:
                 return ["title", "notes", "at", "alarm", "notifyBefore", "repeat"]
+            default: return []
             }
         }
 
+        /// 説明（editableSchema）に出す項目名
+        var fieldKeys: Set<String> { fields }
+
         fileprivate var extraFields: Set<String> {
-            let common: Set<String> = ["color", "place", "travelMinutes", "meetingUrl", "notifies", "urls", "spec", "studio", "bring"]
+            let common: Set<String> = ["color", "place", "travelMinutes", "meetingUrl", "notifies", "urls", "spec", "studio", "bring", "lockPhone"]
             switch self {
-            case .event: return common.union(["allDay", "shiftPending"])
-            case .task: return common.union(["onDay", "alarm"])
-            case .checkpoint: return []
+            case .event: return common.union(["allDay", "shiftPending", "subSchedule"])
+            case .task: return common.union(["onDay", "alarm", "autoStart"])
+            default: return []
             }
         }
     }
 
-    public enum Action: String {
+    public enum Action: String, Sendable {
         case add, edit, delete, copy
     }
 
@@ -58,22 +83,37 @@ public enum ChatGPTTransfer {
         public var morningRevision: String? = nil
         public var skipped: Bool { action == .copy && after == nil }
 
+        /// 名前の無い記録（アラーム・朝の設定など）の見出し
+        private func recordName(_ record: JSONValue) -> JSONValue? {
+            if let h = record["hour"]?.intValue, let m = record["minute"]?.intValue { return .string("\(h):" + (m < 10 ? "0" : "") + "\(m) のアラーム") }
+            if record["type"]?.stringValue == "day" { return .string("\(id) の工程") }
+            return AIShape.find(kind, record["type"]?.stringValue)?.label.json
+        }
+
         public func value(_ key: String, afterChange: Bool) -> JSONValue? {
             guard let record = afterChange ? after : before else { return nil }
             if key == "progress" { return record[key] ?? record["manualProgress"]?["value"] }
+            if key == "title", !Kind.allCases.contains(kind) {
+                return ["title", "name", "label"].compactMap { record[$0] }.first { $0.stringValue?.isEmpty == false } ?? recordName(record)
+            }
             return ChatGPTTransfer.fields(kind, record)[key] ?? record[key]
         }
     }
 
     public struct Preview {
         public let changes: [Change]
+        fileprivate let context: AIContext
         fileprivate let input: JSONValue
         fileprivate let preparedAt: EpochMs
+        /// 確かめたときの端末の設定
+        var deviceValues: [String: JSONValue] { context.device }
     }
 
     public static let maxBytes = 2_000_000
     public static let checkpointsKey = "iosCheckpoints"
     private static let receiptsKey = "iosChatGPTAppliedFiles"
+    /// 反映済みの印は新しいものから500件（増え続けて設定が重くならないように）
+    static let maxReceipts = 500
     private static let japan = TimeZone(identifier: "Asia/Tokyo")!
 
     /// 設定全体や操作履歴を含めず、選んだ種類と期間だけ書き出す。
@@ -87,7 +127,7 @@ public enum ChatGPTTransfer {
             .object(["id": $0.id.json, "name": $0.name.json, "version": .number(Double($0.version)), "target": $0.target.json]) as JSONValue
         }
         var output: [String: JSONValue] = [
-            "format": "my-time-snapshot-v1".json, "editVersion": .number(2), "from": from.json, "to": to.json,
+            "format": "my-time-snapshot-v1".json, "editVersion": .number(3), "from": from.json, "to": to.json,
             "calendars": .array(calendars), "employers": .array(employers), "studioTypes": .array(studioTypes),
             "timeZone": TimeZone.current.identifier.json,
         ]
@@ -106,6 +146,7 @@ public enum ChatGPTTransfer {
                 case .checkpoint:
                     guard let at = record["at"]?.intValue else { return false }
                     return at < to && (at >= from || record["repeat"]?.stringValue != nil)
+                default: return false
                 }
             }.sorted { ($0["id"]?.stringValue ?? "") < ($1["id"]?.stringValue ?? "") }
             output[kind.rawValue] = .array(items.map { record in
@@ -128,39 +169,55 @@ public enum ChatGPTTransfer {
         return .object(output)
     }
 
-    public static func preview(_ data: Data, in repo: Repository) throws -> Preview {
+    /// context：端末の設定の今の値と、実行中の制限。渡さなければ、端末の設定は既定値として扱う
+    public static func preview(_ data: Data, in repo: Repository, context: AIContext = AIContext()) throws -> Preview {
         guard data.count <= maxBytes else { throw RepositoryError("ファイルは2MBまでです") }
         // Foundation 側の深さ制限を先に適用してから既存の JSON 型で読む。
         _ = try JSONSerialization.jsonObject(with: data)
         let input = try JSONValue.parse(data)
         let now = repo.clock()
-        return Preview(changes: try plan(input, repo, now), input: input, preparedAt: now)
+        return Preview(changes: try plan(input, repo, now, context).changes, context: context, input: input, preparedAt: now)
+    }
+
+    /// 確認の画面を開いているあいだに端末の状態が変わったときのための確かめ直し。中身が変わっていれば断る
+    public static func refreshed(_ preview: Preview, in repo: Repository, context: AIContext) throws -> Preview {
+        guard try plan(preview.input, repo, preview.preparedAt, context).changes == preview.changes else {
+            throw RepositoryError("確認後にデータが変わりました。ファイルを読み込み直してください")
+        }
+        return Preview(changes: preview.changes, context: context, input: preview.input, preparedAt: preview.preparedAt)
     }
 
     /// 確認後に状態を再検証し、既存の保存口から一括反映する。
     @discardableResult
     public static func apply(_ preview: Preview, to repo: Repository) throws -> Int {
+        try applyCollecting(preview, to: repo).count
+    }
+
+    /// device：保存できたあとに、アプリが端末の設定へ書く値
+    static func applyCollecting(_ preview: Preview, to repo: Repository) throws -> (count: Int, device: [String: JSONValue]) {
         var applied = 0
+        var device: [String: JSONValue] = [:]
         try repo.store.transaction {
-            let changes = try plan(preview.input, repo, preview.preparedAt)
+            let (changes, draft) = try plan(preview.input, repo, preview.preparedAt, preview.context)
             guard changes == preview.changes else { throw RepositoryError("確認後にデータが変わりました。ファイルを読み込み直してください") }
             let appliedAt = repo.clock()
+            device = try draft.commit()
             for change in changes where !change.skipped {
-                try write(change, repo, at: appliedAt)
+                if !Kind.connected.contains(change.kind) { try write(change, repo, at: appliedAt) }
                 applied += 1
             }
             if applied > 0, preview.input["format"]?.stringValue == "my-time-changes-v1" {
                 let receipt = revision(preview.input).json
                 repo.updateSettings { settings in
                     let previous = settings.raw[receiptsKey]?.arrayValue ?? []
-                    settings.raw = settings.raw.merging(.object([receiptsKey: .array(previous + [receipt])]))
+                    settings.raw = settings.raw.merging(.object([receiptsKey: .array(Array((previous + [receipt]).suffix(maxReceipts)))]))
                 }
             }
         }
-        return applied
+        return (applied, device)
     }
 
-    private static func activeRecords(_ repo: Repository) -> [Kind: [JSONValue]] {
+    static func activeRecords(_ repo: Repository) -> [Kind: [JSONValue]] {
         [
             .event: repo.events().filter { !$0.isArchived }.map(\.raw),
             .task: repo.tasks().filter { !$0.isArchived }.map(\.raw),
@@ -168,7 +225,7 @@ public enum ChatGPTTransfer {
         ]
     }
 
-    private static func revision(_ record: JSONValue) -> String { SHA256.hex(record.canonical) }
+    static func revision(_ record: JSONValue) -> String { SHA256.hex(record.canonical) }
 
     /// IDなしの追加に使う、ファイル内容と行番号から決まるUUID（v4形式）
     private static func generatedID(_ input: JSONValue, _ index: Int) -> String {
@@ -180,7 +237,7 @@ public enum ChatGPTTransfer {
         return "\(part(0, 8))-\(part(8, 12))-\(part(12, 16))-\(part(16, 20))-\(part(20, 32))".uppercased()
     }
 
-    private static func recordRevision(_ kind: Kind, _ record: JSONValue, _ children: [MTSubtask]) -> String {
+    static func recordRevision(_ kind: Kind, _ record: JSONValue, _ children: [MTSubtask]) -> String {
         if kind != .task || children.isEmpty { return revision(record) }
         return revision(.array([record] + children.sorted { $0.id < $1.id }.map(\.raw)))
     }
@@ -195,7 +252,7 @@ public enum ChatGPTTransfer {
         fields(.event, event.json)
     }
 
-    private static func fields(_ kind: Kind, _ record: JSONValue) -> [String: JSONValue] {
+    static func fields(_ kind: Kind, _ record: JSONValue) -> [String: JSONValue] {
         var values = (record.objectValue ?? [:]).filter { kind.fields.contains($0.key) }
         for key in kind.extraFields { values[key] = record["extra"]?[key] }
         if kind == .event {
@@ -203,13 +260,18 @@ public enum ChatGPTTransfer {
             values["subjectName"] = record["classInfo"]?["subjectName"]
             values["room"] = record["classInfo"]?["room"]
         }
+        if kind == .task { values["deadline"] = MTTask(json: record).deadline.map(\.json) }
         return values
     }
 
-    private static func plan(_ input: JSONValue, _ repo: Repository, _ now: EpochMs) throws -> [Change] {
+    private static func plan(_ input: JSONValue, _ repo: Repository, _ now: EpochMs, _ context: AIContext) throws -> (changes: [Change], draft: AIDraft) {
+        let draft = AIDraft(repo, context)
         let records = activeRecords(repo)
         let calendars = Set(repo.calendars().map(\.id))
-        let employers = Set(repo.employers().map(\.id))
+        // 同じ依頼で先に足した勤務先も、予定から選べるようにする
+        let employers = Set(repo.employers().map(\.id) + (input["changes"]?.arrayValue ?? []).compactMap { entry -> String? in
+            entry["kind"]?.stringValue == Kind.workplace.rawValue && entry["action"]?.stringValue == Action.add.rawValue ? entry["id"]?.stringValue : nil
+        })
         let changes: [Change]
         switch input["format"]?.stringValue {
         case "my-time-timetree-v1":
@@ -221,6 +283,13 @@ public enum ChatGPTTransfer {
             let sources = Set(existing.filter { $0.source?["type"]?.stringValue == "timetree" }.compactMap { $0.source?["externalId"]?.stringValue })
             changes = try events.enumerated().map { index, event in
                 try row(index) { try timeTreeChange(event, now, calendars, ids, sources) }
+            }
+        case "field-v1":
+            switch try fieldEdit(input, repo, draft) {
+            case .record(let change):
+                try context.check(change, repo)
+                return ([change], draft)
+            case .change(let converted): return try plan(converted, repo, now, context)
             }
         case "my-time-changes-v1":
             guard let entries = input["changes"]?.arrayValue, (1...500).contains(entries.count) else {
@@ -234,11 +303,13 @@ public enum ChatGPTTransfer {
             let taskIDs = Set(tasks.map(\.id))
             let subtasks = Dictionary(grouping: repo.subtasks(), by: \.taskId)
             let active = records.mapValues { Dictionary(grouping: $0, by: { $0["id"]?.stringValue ?? "" }) }
-            changes = try entries.enumerated().map { index, entry in
-                try row(index) {
+            // 1件でも直すところがあれば、何も反映しない。直すところは5件までまとめて返す
+            var made: [Change] = [], problems: [String] = []
+            for (index, entry) in entries.enumerated() {
+                do { made.append(try row(index) {
                     let kindName = entry["kind"]?.stringValue ?? ""
-                    guard let kind = Kind(rawValue: kindName) else {
-                        throw RepositoryError("種類「\(kindName)」は使えません（event・task・checkpoint のいずれか）")
+                    guard let kind = Kind(rawValue: kindName), Kind.requestable.contains(kind) else {
+                        throw RepositoryError("種類「\(kindName)」は使えません。使える種類：\(Kind.requestable.map(\.rawValue).joined(separator: "・"))")
                     }
                     let actionName = entry["action"]?.stringValue ?? ""
                     guard let action = Action(rawValue: actionName), action != .copy else {
@@ -252,6 +323,12 @@ public enum ChatGPTTransfer {
                         throw RepositoryError("\(action == .delete ? "削除" : "変更")には対象のIDが必要です")
                     }
                     guard id.count <= 500 else { throw RepositoryError("IDが長すぎます（500文字まで）") }
+                    if Kind.connected.contains(kind) {
+                        let change = try draft.change(kind, action, id: id, entry: entry, now: now)
+                        try context.check(change, repo)
+                        try draft.apply(change)
+                        return change
+                    }
                     let current = active[kind]?[id]?.first
                     let children = kind == .task ? subtasks[id] ?? [] : []
                     if action == .add {
@@ -272,7 +349,9 @@ public enum ChatGPTTransfer {
                         if kind == .checkpoint {
                             return try checkpointChange(current, action, start, entry["fields"], now)
                         }
-                        return try occurrenceChange(current, action, start, entry["fields"], now, calendars, employers, repo.studioTypes())
+                        let change = try occurrenceChange(current, action, start, entry["fields"], now, calendars, employers, repo.studioTypes())
+                        try context.check(change, repo)
+                        return change
                     }
                     let affectsSeries = kind == .event && current?["recurrence"]?.objectValue != nil
                         || kind == .checkpoint && current?["repeat"]?.stringValue != nil
@@ -283,11 +362,13 @@ public enum ChatGPTTransfer {
                     let related = children.count
                     if action == .delete {
                         guard entry["fields"] == nil else { throw RepositoryError("削除に変更項目は指定できません") }
-                        return Change(kind: kind, action: action, id: id, before: current, after: nil, changedFields: [], affectsSeries: affectsSeries, relatedTasks: related)
+                        let change = Change(kind: kind, action: action, id: id, before: current, after: nil, changedFields: [], affectsSeries: affectsSeries, relatedTasks: related)
+                        try context.check(change, repo)
+                        return change
                     }
                     let allowed = kind == .task ? kind.fields.union(["taskAction", "progress", "subtasks"]) : kind.fields
                     guard let patch = entry["fields"]?.objectValue, !patch.isEmpty, Set(patch.keys).isSubset(of: allowed) else {
-                        throw RepositoryError("変更項目が空か、対応していない項目が含まれています")
+                        throw AIProblem.fields(Array(Set((entry["fields"]?.objectValue ?? [:]).keys).subtracting(allowed)), allowed: allowed.sorted())
                     }
                     if let employer = patch["employerId"]?.stringValue, !employers.contains(employer) {
                         throw RepositoryError("勤務先が見つかりません")
@@ -329,12 +410,23 @@ public enum ChatGPTTransfer {
                     }
                     var fields = patch.keys.map { $0 == "taskAction" ? "status" : $0 }
                     if weekdayFollowed { fields.append("recurrence") }
+                    // 新しいタスクに付けた既定のアラーム・ロックも、確認の画面に出す
+                    if kind == .task, action == .add {
+                        fields += ["alarm", "lockPhone"].filter { patch[$0] == nil && next["extra"]?[$0]?.boolValue == true }
+                    }
                     fields.sort()
-                    return Change(kind: kind, action: action, id: id, before: before, after: next, changedFields: fields,
-                                  affectsSeries: affectsSeries, relatedTasks: related, subtaskUpdates: childUpdates,
-                                  morningTaskAction: morningAction, taskBeforeMorningAction: beforeMorningAction, morningRevision: morningRevision)
+                    let change = Change(kind: kind, action: action, id: id, before: before, after: next, changedFields: fields,
+                                        affectsSeries: affectsSeries, relatedTasks: related, subtaskUpdates: childUpdates,
+                                        morningTaskAction: morningAction, taskBeforeMorningAction: beforeMorningAction, morningRevision: morningRevision)
+                    try context.check(change, repo)
+                    return change
+                }) } catch {
+                    problems.append("\(error)")
+                    if problems.count == 5 { break }
                 }
             }
+            guard problems.isEmpty else { throw RepositoryError(problems.joined(separator: "\n")) }
+            changes = made
         default:
             throw RepositoryError("My Time の変更ファイルまたは TimeTree のコピー用ファイルを選んでください")
         }
@@ -346,7 +438,7 @@ public enum ChatGPTTransfer {
         }) else { throw RepositoryError("同じ項目がファイル内に複数あります") }
         let newSubtasks = changes.flatMap { $0.subtaskUpdates ?? [] }.compactMap { $0["id"]?.stringValue }
         guard newSubtasks.count == Set(newSubtasks).count else { throw RepositoryError("同じサブタスクが複数のタスクに指定されています") }
-        return changes
+        return (changes, draft)
     }
 
     private static func row(_ index: Int, _ build: () throws -> Change) throws -> Change {
@@ -359,7 +451,11 @@ public enum ChatGPTTransfer {
         var extra = current?["extra"]?.objectValue ?? [:]
         var values = patch
         var classInfo = current?["classInfo"]?.objectValue ?? [:]
-        for (key, value) in patch {
+        if let type = patch["spec"]?["type"]?.stringValue.flatMap(SpecTypeId.init(rawValue:)), SPEC_REMOVED.contains(type),
+           current?["extra"]?["spec"]?["type"]?.stringValue != type.rawValue {
+            throw RepositoryError("種類「\(type.rawValue)」（\(SPEC_BY_ID[type]?.name ?? "")）は無くなりました。代わりに \(replacement(for: type)) を使ってください")
+        }
+        for (key, value) in patch.sorted(by: { $0.key < $1.key }) {
             try validate(key, value, calendars, kind: kind)
             switch key {
             case "place":
@@ -375,12 +471,21 @@ public enum ChatGPTTransfer {
                 values.removeValue(forKey: key)
             case "checked", "taskAction", "progress", "subtasks":
                 values.removeValue(forKey: key)
+            case "deadline":
+                values.removeValue(forKey: key)
+                values["assignment"] = (current?["assignment"]?.objectValue.map { JSONValue.object($0) } ?? .object([:])).merging(.object(["deadline": value]))
             default:
                 if kind.extraFields.contains(key) {
                     extra[key] = value.isNull ? nil : value
                     values.removeValue(forKey: key)
                 }
             }
+        }
+        // 種類の専用の項目に締切があるタスクは、そちらが優先して使われるので合わせる
+        if let deadline = patch["deadline"], patch["spec"] == nil, let spec = extra["spec"], let details = spec["details"]?.objectValue, details["dueAt"] != nil {
+            var next = details
+            next["dueAt"] = deadline.isNull ? nil : deadline
+            extra["spec"] = spec.merging(.object(["details": .object(next)]))
         }
         let initial: JSONValue
         switch kind {
@@ -390,6 +495,7 @@ public enum ChatGPTTransfer {
         case .task: initial = MTTask.make(title: "", now: now, id: id).json
         case .checkpoint:
             initial = .object(["id": id.json, "title": "".json, "notes": "".json, "alarm": .bool(false)])
+        default: throw RepositoryError("\(kind.label)はこの形では変えられません")
         }
         if !extra.isEmpty || current?["extra"]?.objectValue != nil { values["extra"] = .object(extra) }
         var next = (current ?? initial).merging(.object(values))
@@ -428,7 +534,10 @@ public enum ChatGPTTransfer {
             }
         case .checkpoint:
             guard next["at"]?.intValue != nil else { throw RepositoryError("チェックポイントの時刻を指定してください") }
+        default: break
         }
+        // 新しいタスクには、画面で作るときと同じ既定のアラームとロックを付ける（書いてあれば、そのまま）
+        if kind == .task, current == nil { return TaskStartDefaults.applied(to: MTTask(json: next), now: now).json }
         return next
     }
 
@@ -458,8 +567,8 @@ public enum ChatGPTTransfer {
         case "calendarId": valid = (kind == .task && value.isNull) || (value.stringValue.map(calendars.contains) ?? false)
         case "timeZone": valid = value.stringValue.flatMap(TimeZone.init(identifier:)) != nil
         case "start", "end", "at": valid = timestamp(value)
-        case "plannedStart", "plannedEnd", "checkAt", "onDay", "autoStartAt", "autoEndAt": valid = value.isNull || timestamp(value)
-        case "alarm", "allDay", "hideAfterEnd", "flagged", "checked", "shiftPending": valid = value.boolValue != nil
+        case "plannedStart", "plannedEnd", "checkAt", "onDay", "autoStartAt", "autoEndAt", "deadline": valid = value.isNull || timestamp(value)
+        case "alarm", "allDay", "hideAfterEnd", "flagged", "checked", "shiftPending", "lockPhone", "autoStart": valid = value.boolValue != nil
         case "location", "subjectName", "room", "employerId", "eventId", "category":
             valid = value.isNull || (value.stringValue?.count ?? 501) <= 500
         case "icon": valid = value.stringValue.map { !$0.isEmpty && $0.count <= 100 } ?? false
@@ -490,9 +599,19 @@ public enum ChatGPTTransfer {
         case "taskAction": valid = TaskAction(rawValue: value.stringValue ?? "") != nil
         case "progress": valid = value.doubleValue.map { (0...1).contains($0) } == true
         case "subtasks": valid = value.arrayValue != nil
+        case "subSchedule":
+            valid = value.isNull || value.arrayValue.map { items in
+                items.count <= 200 && items.allSatisfy { item in
+                    guard let parsed = SubItem(json: item) else { return false }
+                    return parsed.startMin >= 0 && parsed.title.count <= 200 && parsed.id.count <= 100
+                }
+            } == true
         default: valid = false
         }
-        guard valid else { throw RepositoryError("\(key) の値が正しくありません") }
+        guard valid else {
+            let help = usage(key, kind, calendars)
+            throw AIProblem.value(key, help.label, value, usable: help.use, example: help.example)
+        }
     }
 
     private static func validPlace(_ value: JSONValue) -> Bool {
@@ -596,8 +715,8 @@ public enum ChatGPTTransfer {
             return Change(kind: .event, action: action, id: event.id, before: effective.json, after: nil,
                           changedFields: [], affectsSeries: false, relatedTasks: 0, occurrenceStart: start)
         }
-        guard let patch = patch?.objectValue, !patch.isEmpty, Set(patch.keys).isSubset(of: Kind.event.fields.subtracting(["recurrence"])) else {
-            throw RepositoryError("指定回に繰り返しルールは設定できません")
+        guard let patch = patch?.objectValue, !patch.isEmpty, Set(patch.keys).isSubset(of: Kind.event.fields.subtracting(["recurrence", "subSchedule", "lockPhone"])) else {
+            throw RepositoryError("指定回だけに、繰り返しルール・詳細スケジュール・デバイスロックは設定できません。繰り返し全体（wholeSeries）で変えるか、ほかの項目だけを送ってください")
         }
         if let employer = patch["employerId"]?.stringValue, !employers.contains(employer) {
             throw RepositoryError("勤務先が見つかりません")
@@ -889,6 +1008,8 @@ public enum ChatGPTTransfer {
             repo.updateSettings { settings in
                 updateCheckpoint(value, id: change.id, settings: &settings)
             }
+        case (.record, .some(let value)): try writeRecord(change, value, repo)
+        default: break
         }
     }
 }

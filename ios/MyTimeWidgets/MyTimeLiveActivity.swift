@@ -55,7 +55,7 @@ struct MyTimeLiveActivity: Widget {
                     // いちばん大事な1つ（授業＝教室、バイト＝出勤時刻、朝・清掃＝いまの工程・場所）
                     let main = mainText(k, p, s) ?? s.headline ?? s.title
                     Text(main)
-                        .font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                        .font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                         .id(main)
                         .transition(.push(from: .bottom))
                 }
@@ -100,6 +100,9 @@ func minimalRing(_ s: MyTimeActivityAttributes.ContentState, stale: Bool) -> Clo
         return nil
     case .before:
         if let to = s.countdownTo, to > .now { return to.addingTimeInterval(-3600)...to }
+        return nil
+    case .run:
+        if let a = s.startedAt, let e = remainingEnd(s), e > a { return a...e }
         return nil
     default: return nil
     }

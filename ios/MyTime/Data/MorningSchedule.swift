@@ -9,6 +9,16 @@ extension MorningPlan {
 /// 朝の「決めた時刻」。自動の計算（MorningAuto）より、自分で動かした朝のタスクの時刻を優先する。
 /// 起床アラーム・ロック・知らせ・My Clock・ダイナミックアイランド・持ち物の確認が、同じ時刻に従う。
 extension AppModel {
+    /// その日の朝の工程だけにした設定（日付ごとに選んだ工程があればそれ、無ければいつもの工程）。
+    /// 見込み・起床の時刻・画面が、同じ工程から計算する
+    func morning(on day: EpochMs) -> MorningRoutine {
+        var r = morning
+        r.steps = r.steps(on: day, choices: morningDaySteps, time: time)
+        return r
+    }
+
+    var morningDaySteps: MorningDaySteps { MorningDaySteps(settings.raw[MorningDaySteps.key]) }
+
     /// その日の朝のタスク（自分で置いた・動かしたものを優先）
     func morningTask(on day: EpochMs) -> MTTask? {
         tasks.filter {
@@ -38,7 +48,7 @@ extension AppModel {
         }
         // 自動で置いたまま（動かしていない）ならそのまま
         if t.isAutoMorning && MorningAuto.canReposition(t), plan != nil { return plan }
-        let e = t.plannedEnd ?? s + EpochMs(max(0, morning.estimate().minutes)) * MINUTE
+        let e = t.plannedEnd ?? s + EpochMs(max(0, morning(on: day).estimate().minutes)) * MINUTE
         if plan == nil {
             let anchor = MorningAnchor(id: "manual:\(t.id)", kind: .task, title: t.title, start: e, travelMinutes: 0)
             return MorningPlan(anchor: anchor, start: s, end: e, leaveAt: e, prepMinutes: Int((e - s) / MINUTE),

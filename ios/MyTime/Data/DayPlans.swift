@@ -183,6 +183,7 @@ extension AppModel {
                         var task = MTTask.make(title: name, now: at, id: repo.newId())
                         task.plannedStart = it.start
                         task.plannedEnd = it.end
+                        task = TaskStartDefaults.applied(to: task, now: at)
                         try repo.saveTask(task, isNew: true)
                         guard let saved = repo.store.get(.task, id: task.id) else { throw RepositoryError("「\(name)」を保存できませんでした") }
                         plan.items[i].refId = task.id

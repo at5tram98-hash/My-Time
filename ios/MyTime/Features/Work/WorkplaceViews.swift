@@ -13,10 +13,12 @@ struct EmployersView: View {
 
     var body: some View {
         List {
-            Section {
-                NavigationLink { PayrollView() } label: {
-                    LayerRow(title: "給与の見込み", symbol: "yensign", tint: .green, value: "今月 \(yen(PayrollMath.monthTotal(model: model)))", strong: true)
+            if model.employers.isEmpty {
+                Section {
+                    NavigationLink { PayrollView() } label: { LayerRow(title: "給与の見込み", symbol: "yensign", tint: .green, value: "今月 \(yen(0))", strong: true) }
                 }
+            } else {
+                WorkSummarySections(summary: PayrollMath.summary(model: model))
             }
             Section {
                 ForEach(model.employers, id: \.id) { e in
@@ -56,6 +58,9 @@ struct EmployersView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(e.name).lineLimit(beta ? 3 : nil)
                 Text(p.hourlyWage.map { "時給 \(yen(Int($0)))" } ?? "時給 未設定").font(.caption).foregroundStyle(.secondary)
+                if let m = PayrollMath.summary(model: model).byEmployer[e.id], m.shifts > 0 {
+                    Text("今月 \(m.shifts)回・\(durationLabel(m.minutes))・\(yen(m.total))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
                 if beta, let commute = p.commute {
                     Label("\(commute.method.title) · \(commute.totalMinutes)分", systemImage: commute.method.mapsMode.symbol)
                         .font(.caption)
@@ -66,6 +71,77 @@ struct EmployersView: View {
         }
         .accessibilityElement(children: .combine)
         .betaAnimation(value: p.commute)
+    }
+}
+
+/// 勤務先の画面の先頭：次の勤務（出発）→ 今月（済み・これから）→ 次の支給
+private struct WorkSummarySections: View {
+    var summary: PayrollMath.Summary
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let n = summary.next {
+            Section("次の勤務") {
+                NavigationLink {
+                    ShiftPayScreen(eventId: parseOccurrenceId(n.id)?.masterId ?? n.id, start: n.start, end: n.end, openable: n.id)
+                } label: { nextShift(n) }
+                .accessibilityIdentifier("work.next")
+            }
+        }
+        Section {
+            NavigationLink { PayrollView() } label: { month }.accessibilityIdentifier("work.month")
+            if let p = summary.payday {
+                NavigationLink { PaymentScreen(employerID: p.employer.id, period: p.period) } label: {
+                    LayerRow(title: "\(model.time.dayLabel(p.period.payday)) 支給", symbol: "banknote.fill", tint: .green,
+                             value: yen(p.confirmed ?? p.amount), strong: true)
+                }
+            }
+            LayerRow(title: "今年の勤務（予定を含む）", symbol: "calendar", tint: .indigo, value: yen(summary.year))
+        } header: { Text("給与") }
+    }
+
+    private func nextShift(_ n: ShiftLine) -> some View {
+        let e = model.employer(n.employerId)
+        let master = model.events.first { $0.id == (parseOccurrenceId(n.id)?.masterId ?? n.id) }
+        let leave = master.flatMap { Departure.leave(for: $0, start: n.start) }
+        let working = n.start <= model.now
+        return HStack(spacing: 12) {
+            RowIcon(symbol: e?.pay.symbol ?? "briefcase.fill", tint: Color(hex: e?.pay.color ?? "#FF9F0A"))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(e?.name ?? n.title).font(.headline)
+                Text("\(model.time.dayLabel(n.start)) \(model.hm(n.start))〜\(model.hm(n.end))").font(.subheadline).monospacedDigit()
+                HStack(spacing: 10) {
+                    if working { Label("勤務中", systemImage: "circle.fill").foregroundStyle(.green) }
+                    else if let leave { Label("\(model.hm(leave.at))に出発", systemImage: "figure.walk").foregroundStyle(.orange) }
+                    Text(yen(n.best.total)).foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.semibold)).monospacedDigit()
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var month: some View {
+        let ratio = summary.total == 0 ? 0 : Double(summary.done) / Double(summary.total)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("今月の見込み").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text(yen(summary.total)).font(.system(.title, design: .rounded).weight(.bold)).monospacedDigit().contentTransition(.numericText())
+            }
+            GeometryReader { g in
+                Capsule().fill(Color.green.opacity(0.16))
+                    .overlay(alignment: .leading) { Capsule().fill(Color.green).frame(width: g.size.width * ratio) }
+            }
+            .frame(height: 8)
+            HStack {
+                Text("働いた分 \(yen(summary.done))")
+                Spacer()
+                Text("これから \(yen(summary.planned))")
+            }
+            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -369,6 +445,48 @@ enum PayrollMath {
         let ls = lines(model: model, from: per.from, to: per.to).filter { $0.employerId == e.id }
         let confirmed = model.confirmedPays.first { $0.employerId == e.id && $0.closing == per.closing }?.amount
         return Payment(employer: e, period: per, amount: Payroll.periodTotal(ls, profile: e.pay), confirmed: confirmed, lines: ls)
+    }
+
+    /// 勤務先の画面の先頭に出すまとめ
+    struct Summary {
+        struct Month { var shifts = 0; var minutes = 0; var total = 0 }
+        /// 次の（いま続いている）勤務
+        var next: ShiftLine?
+        var done = 0, planned = 0
+        var year = 0
+        var payday: Payment?
+        var byEmployer: [String: Month] = [:]
+        var total: Int { done + planned }
+    }
+    private static var memo: (key: String, value: Summary)?
+
+    /// 予定を何か月分も展開するので、データか日時（15分ごと）が変わるまで使い回す
+    static func summary(model: AppModel) -> Summary {
+        let now = model.now, time = model.time
+        _ = (model.events, model.settings, model.employers)   // 覚えた分を返すときも見張る
+        let key = "\(ObjectIdentifier(model))|\(model.dataRevision)|\(now / (15 * MINUTE))"
+        if let memo, memo.key == key { return memo.value }
+        var s = Summary()
+        let cal = time.calendar, date = time.date(now)
+        if let y = cal.dateInterval(of: .year, for: date), let m = cal.dateInterval(of: .month, for: date) {
+            let from = time.ms(m.start), to = time.ms(m.end), yearEnd = time.ms(y.end)
+            let all = lines(model: model, from: time.ms(y.start), to: max(yearEnd, now + 60 * DAY))
+            let month = all.filter { $0.start >= from && $0.start < to }
+            // 月ごとの定額の交通費は、月ごとに1回ずつ足す
+            let byMonth = Dictionary(grouping: all.filter { $0.start < yearEnd }) { cal.component(.month, from: time.date($0.start)) }
+            s.year = byMonth.values.reduce(0) { $0 + total($1, model.employers) }
+            s.done = total(month.filter { $0.end <= now }, model.employers)
+            s.planned = max(0, total(month, model.employers) - s.done)
+            s.next = all.first { $0.end > now }
+            for e in model.employers {
+                let mine = month.filter { $0.employerId == e.id }
+                s.byEmployer[e.id] = .init(shifts: mine.count, minutes: Payroll.summary(mine).workMinutes, total: total(mine, [e]))
+            }
+        }
+        let today = time.startOfDay(now)
+        s.payday = upcomingPayments(model: model).first { $0.period.payday >= today && ($0.confirmed ?? $0.amount) > 0 }
+        memo = (key, s)
+        return s
     }
 
     /// 今月の勤務の見込み（勤務した日で数える）

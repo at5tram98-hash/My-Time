@@ -20,6 +20,9 @@ struct ChatGPTTransferView: View {
     @State private var copied = false
     @FocusState private var codeFocused: Bool
 
+    /// 全期間の記録（住所・成績なども含む）を渡すか。既定はオフ
+    @AppStorage(DevicePrefsBridge.shareKey) private var sharesEverything = false
+
     static let serverURL = "https://mytime-chatgpt.at5tram98.workers.dev/mcp"
 
     private var live: ChatGPTLiveConnection { model.chatGPT }
@@ -81,23 +84,19 @@ struct ChatGPTTransferView: View {
 
     private var hero: some View {
         VStack(spacing: 12) {
-            ZStack {
-                Circle().fill(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3E7BFA")], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .symbolEffect(.bounce, value: live.activity.count)
-            }
-            .frame(width: 72, height: 72)
-            .shadow(color: Color(hex: "#6E5BF0").opacity(0.35), radius: 12, y: 6)
-            .accessibilityHidden(true)
+            Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(Color(hex: "#6E5BF0"))
+                .frame(width: 64, height: 64)
+                .background(Circle().fill(Color(hex: "#6E5BF0").opacity(0.12)))
+                .accessibilityHidden(true)
             Text(live.connected ? "AI とつながっています" : "AI で予定を編集")
                 .font(.title3.weight(.bold))
                 .multilineTextAlignment(.center)
             if live.connected {
                 statusLine
             } else {
-                Text("ChatGPT や Claude などの AI に話しかけるだけで、予定・タスク・チェックポイントを追加したり変えたりできます。")
+                Text("ChatGPT や Claude などの AI に話しかけるだけで、予定・タスク・勤務先・朝の準備・設定まで変えられます。")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
@@ -152,7 +151,19 @@ struct ChatGPTTransferView: View {
             }
             .tint(.green)
         } footer: {
-            Text("反映したあとは、iPhone を振ると元に戻せます。My Time を開いていない間も、iOS が許す範囲で取り込みます。")
+            Text("反映したあとは、iPhone を振ると元に戻せます。実行中のデバイスコントロールは、AI からは解除できません。")
+        }
+
+        Section {
+            Toggle(isOn: Binding(get: { sharesEverything }, set: { v in
+                sharesEverything = v
+                Task { await live.sync(model) }
+            })) {
+                row("全期間の記録を共有", "tray.full.fill", .blue, sub: sharesEverything ? "すべての予定・成績・住所まで渡します" : "前30日・先90日の予定と、設定を渡します")
+            }
+            .tint(.green)
+        } footer: {
+            Text("オフのときは、自宅・勤務先・お気に入りの住所を渡しません。時給や清掃・持ち物の一覧は、AI が変えられるように渡します。")
         }
 
         // 反映を待っている・反映できなかった依頼
@@ -245,6 +256,7 @@ struct ChatGPTTransferView: View {
             switch a.action {
             case "add", "copy": return ("plus.circle.fill", .green)
             case "delete": return ("trash.circle.fill", .red)
+            case "rejected": return ("exclamationmark.circle.fill", .orange)
             default: return ("pencil.circle.fill", .blue)
             }
         }()
@@ -255,7 +267,7 @@ struct ChatGPTTransferView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(a.title).font(.body.weight(.medium)).lineLimit(1)
                     .strikethrough(a.action == "delete", color: .secondary)
-                Text("\(kind)を\(action)").font(.caption).foregroundStyle(.secondary)
+                Text(a.note.map { "AI に理由を返しました。\($0)" } ?? "\(kind)を\(action)").font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer(minLength: 8)
             Text(a.at, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.tertiary)

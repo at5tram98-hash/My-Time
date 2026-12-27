@@ -153,13 +153,14 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(t.exists)
     }
 
-    /// My Clock：画面の下には何も出さない（数え下げはダイナミックアイランド）
+    /// My Clock：始まる1分前からは大きい数え下げが出て、閉じると消える
     func testMyClock() {
         app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar", "-myClockDemo"]
         app.launch(); sleep(15)
-        shot("clock-none")
-        XCTAssertFalse(app.buttons["myclock.small"].exists)
-        XCTAssertFalse(app.buttons["myclock.action"].exists)
+        XCTAssertTrue(app.buttons["myclock.action"].waitForExistence(timeout: 20), "1分前の数え下げが出ていない")
+        shot("clock-minute")
+        app.buttons["myclock.close"].tap(); sleep(1)
+        XCTAssertFalse(app.buttons["myclock.action"].exists, "閉じた数え下げが残っている")
     }
 
     /// 新しいタスク：自動で開始のスイッチ
@@ -169,6 +170,7 @@ final class Claude25UITests: XCTestCase {
         let close = app.buttons["editor.closeKeyboard"]
         if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
         let sw = app.descendants(matching: .any)["editor.autoStart"]
+        app.buttons["editor.page.alert"].tap(); sleep(1)
         for _ in 0..<4 where !sw.isHittable { scrollUp() }
         shot("autostart-off")
         XCTAssertTrue(sw.exists)
@@ -193,6 +195,7 @@ final class Claude25UITests: XCTestCase {
             shot("\(kind)-0")
             let close = app.buttons["editor.closeKeyboard"]
             if close.waitForExistence(timeout: 2) { close.tap(); sleep(1); shot("\(kind)-kbclosed") }
+            app.buttons["editor.page.place"].tap(); sleep(1)
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "場所と移動")).firstMatch
             for _ in 0..<5 where !row.isHittable { app.swipeUp(); usleep(400_000) }
             guard row.exists else { shot("\(kind)-norow"); app.terminate(); continue }
@@ -213,13 +216,15 @@ final class Claude25UITests: XCTestCase {
         app.launch(); sleep(4)
         let close = app.buttons["editor.closeKeyboard"]
         if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch.tap(); sleep(2)
+        // 上の分類から「種類」へ移り、その行を押して選ぶ画面へ
+        app.buttons["editor.page.detail"].tap(); sleep(1)
+        app.collectionViews.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch.tap(); sleep(2)
         shot("types-0")
         for k in 1...3 { app.swipeUp(); usleep(600_000); shot("types-\(k)") }
         let cls = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "大学の授業")).firstMatch
         for _ in 0..<6 where !cls.isHittable { app.swipeDown(); usleep(400_000) }
         cls.tap(); sleep(2)
-        let special = app.buttons["専用"].firstMatch
+        let special = app.buttons["editor.page.detail"]
         if special.waitForExistence(timeout: 3) { special.tap(); sleep(2) }
         shot("class-special")
     }
@@ -468,8 +473,11 @@ final class Claude25UITests: XCTestCase {
             shot("\(tag)-1")
             scrollUp(); shot("\(tag)-2")
             scrollUp(); shot("\(tag)-3")
-            let opt = app.buttons["オプション"].firstMatch
-            if opt.exists { opt.tap(); sleep(1); shot("\(tag)-opt") ; scrollUp(); shot("\(tag)-opt2") }
+            for page in ["editor.page.place", "editor.page.alert", "editor.belongings", "editor.page.detail", "editor.page.more"] {
+                let tab = app.buttons[page]
+                XCTAssertTrue(tab.exists, "\(page) の分類がない")
+                if tab.exists { tab.tap(); sleep(1); shot("\(tag)-\(page)") }
+            }
             app.terminate()
         }
     }
@@ -482,12 +490,8 @@ final class Claude25UITests: XCTestCase {
             let close = app.buttons["editor.closeKeyboard"]
             if close.waitForExistence(timeout: 2) { close.tap(); sleep(1) }
             shot("\(route)-1")
-            // 持ち物は1行。中身は進んだ先（キーボードの上の見えている所をなぞって送る）
-            let bring = app.buttons["editor.belongings"]
-            func up() { app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.2))); sleep(1) }
-            up(); shot("\(route)-2")
-            for _ in 0..<6 where !bring.exists || bring.frame.midY > app.frame.height * 0.55 { up() }
-            bring.tap(); sleep(1)
+            // 持ち物は上の分類から
+            app.buttons["editor.belongings"].tap(); sleep(1)
             let add = app.textFields["editor.addBelonging"]
             XCTAssertTrue(add.waitForExistence(timeout: 3))
             if add.exists {
@@ -495,11 +499,14 @@ final class Claude25UITests: XCTestCase {
                 if close.exists { close.tap(); sleep(1) }
                 shot("\(route)-bring")
                 XCTAssertTrue(app.staticTexts["充電器"].exists)
-                app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1); shot("\(route)-bring-row")
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "充電器")).firstMatch.exists, "戻ったとき1行に出ない")
+                app.buttons["editor.page.main"].tap(); sleep(1); shot("\(route)-main")
+                let chip = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "充電器")).firstMatch
+                for _ in 0..<4 where !chip.exists { scrollUp() }
+                XCTAssertTrue(chip.exists, "基本へ戻ったとき、入れた持ち物が出ない")
             }
             if route == "newShift" {
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "移動25分")).firstMatch.exists, "シフトの移動時間が最初から入る")
+                app.buttons["editor.page.place"].tap(); sleep(1)
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "移動25分")).firstMatch.exists, "シフトの移動時間が最初から入る")
             }
             app.terminate()
         }
@@ -516,26 +523,5 @@ final class Claude25UITests: XCTestCase {
         XCTAssertTrue(row.exists)
         row.tap(); sleep(3)
         shot("school-1")
-    }
-
-    /// アシスタント：カレンダーの ✦ から開き、書いて送る→カードの「追加する」→続けて話せる
-    func testAssistant() {
-        app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
-        app.launch(); sleep(4)
-        app.buttons["calendar.assistant"].firstMatch.tap(); sleep(2)
-        shot("assistant-0")
-        let input = app.textFields["assistant.input"].firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout: 3))
-        input.tap(); input.typeText("明日は課題2つと買い物\n"); sleep(2)
-        shot("assistant-1")
-        let add = app.buttons["assistant.add"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 3))
-        add.tap(); sleep(2)
-        XCTAssertTrue(app.staticTexts["入れておきました。"].waitForExistence(timeout: 3))
-        shot("assistant-2")
-        input.tap(); input.typeText("課題を探して\n"); sleep(2)
-        shot("assistant-3")
-        input.tap(); input.typeText("今日の課題を明日に移して\n"); sleep(2)
-        shot("assistant-4")
     }
 }

@@ -241,7 +241,6 @@ struct ImportConfirmView: View {
 
 /// 通知：オンオフ・予定の通知・種類・時間帯・音を1か所に
 struct NotificationPolicyView: View {
-    @AppStorage(Prefs.notifyChime) private var notifyChime = true
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -359,12 +358,12 @@ struct NotificationPolicyView: View {
                 Text("予定・タスクごとに決めた通知が優先です。")
             }
             Section {
-                Toggle(isOn: $notifyChime) { Label("チャイムの音で鳴らす", systemImage: "bell.badge.waveform") }
+                NavigationLink { SoundSettingsView() } label: { Label("音", systemImage: "music.note") }
                 NavigationLink { LiveActivitySettingsView() } label: {
                     Label("ロック画面の表示", systemImage: "platter.filled.top.iphone")
                 }
             } header: { Text("音とロック画面") } footer: {
-                Text("アプリを閉じていても、予定・朝・チェックポイント・持ち物の通知がチャイムの音で鳴ります。")
+                Text("予定・出発・締切・持ち物など、場面ごとに違う旋律で知らせます。")
             }
         }
         .navigationTitle("通知")
@@ -389,7 +388,6 @@ struct NotificationPolicyView: View {
             await refreshStatus()
         }
         .refreshable { await refreshStatus() }
-        .onChange(of: notifyChime) { _, _ in model.scheduleNotifications() }
         .onDisappear(perform: commit)
     }
 

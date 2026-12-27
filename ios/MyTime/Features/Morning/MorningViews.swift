@@ -24,6 +24,7 @@ struct MorningHomeView: View {
     @AppStorage(Prefs.bringAlarmLead) private var bringAlarmLead = 10
     @AppStorage(Prefs.bringLayers) private var bringLayers = true
     @AppStorage(Prefs.morningNudge) private var morningNudge = true
+    @AppStorage(WakeProof.key) private var wakeProof = WakeProof.shake.rawValue
     @AppStorage(Prefs.morningShake) private var morningShake = true
     @AppStorage(Prefs.morningAssistant) private var morningAssistant = true
     @AppStorage(Prefs.morningCountdown) private var morningCountdown = true
@@ -87,7 +88,8 @@ struct MorningHomeView: View {
                         }
                     }
                     if r.active == nil {
-                        Button { choosingSteps = true } label: { LayerRow(title: "今朝だけ工程を選ぶ", symbol: "checklist", tint: .blue) }
+                        Button { choosingSteps = true } label: { LayerRow(title: "日付を選んで工程を決める", symbol: "checklist", tint: .blue,
+                                                                                  value: model.morningDaySteps.ids(on: model.now, time: model.time) == nil ? nil : "今日 \(model.morning(on: model.now).enabledSteps.count)工程") }
                             .disabled(r.enabledSteps.isEmpty)
                             .accessibilityIdentifier("morning.chooseSteps")
                     }
@@ -321,6 +323,10 @@ struct MorningHomeView: View {
                     }
                     Section {
                         Toggle(isOn: $morningCountdown) { Label("10分前からアイランドで数え下げ・チャイム", systemImage: "timer") }
+                        Picker(selection: $wakeProof) {
+                            ForEach(WakeProof.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+                        } label: { Label("起きたかの確認", systemImage: "sun.max") }
+                        .onChange(of: wakeProof) { _, _ in model.scheduleNotifications() }
                         Toggle(isOn: $morningNudge) { Label("始めていなければもう一度知らせる", systemImage: "bell.badge") }
                         Toggle(isOn: $bringAlarm) { Label("持ち物確認アラーム", systemImage: "bag.badge.questionmark") }
                         if bringAlarm {
@@ -333,7 +339,7 @@ struct MorningHomeView: View {
                             }
                         }
                     } header: { Text("起きられない・忘れないために") } footer: {
-                        Text("朝の準備を始める時刻を10分・20分過ぎても始めていないとき、出発前に持ち物の確認がまだのときに知らせます。")
+                        Text("起床アラームを止めたあと、起きたと確かめるまで5分後と10分後にもう一度鳴らします。朝の準備を始める時刻を10分・20分過ぎても始めていないとき、出発前に持ち物の確認がまだのときに知らせます。")
                     }
                     Section {
                         GlassSlider(value: Binding(get: { model.morning.bufferMinutes }, set: { v in var x = model.morning; x.bufferMinutes = v; model.saveMorning(x) }),
@@ -377,7 +383,7 @@ struct MorningHomeView: View {
         let anchor = model.nextMorningAnchor
         let day = beta ? model.now : (anchor?.start ?? model.now)
         let result = model.morningPlanning(on: day)
-        let estimate = routine.estimate()
+        let estimate = model.morning(on: day).estimate()
         if beta {
         Section("朝の時間") {
             if let plan = result.plan {
@@ -1081,7 +1087,7 @@ struct MorningTodayHero: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { ctx in
             let now = model.time.ms(ctx.date)
-            let r = model.morning
+            let r = model.morning(on: now)
             let run = r.active
             let todayDone = r.history.first { $0.finishedAt.map { model.time.isSameDay($0, now) } ?? false }
             let f = r.forecast(run: run, now: now)

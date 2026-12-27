@@ -24,9 +24,11 @@ public struct NoticeCandidate: Equatable, Sendable {
     public var alarm: Bool
     public var subtitle: String
     public var calendarID: String?
+    /// 音のファイル名（数え下げなど、決まった音で鳴らすもの。無ければ種類に合わせた音）
+    public var sound: String?
 
     public init(id: String, title: String, body: String, at: EpochMs, alarm: Bool = false,
-                subtitle: String = "", calendarID: String? = nil) {
+                subtitle: String = "", calendarID: String? = nil, sound: String? = nil) {
         self.id = id
         self.title = title
         self.body = body
@@ -34,6 +36,7 @@ public struct NoticeCandidate: Equatable, Sendable {
         self.alarm = alarm
         self.subtitle = subtitle
         self.calendarID = calendarID
+        self.sound = sound
     }
 
     public var kind: NoticeKind? {
@@ -51,13 +54,22 @@ public struct NoticeCandidate: Equatable, Sendable {
     /// ID の種類の部分。複数の通知を選んだときの「event-10」「check-10」は、もとの種類として扱う
     private static func family(_ id: String) -> String {
         let head = id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        // 数え下げ：「count180」はタスク、「count180-event」は予定
+        if isCountdown(head) { return head.hasSuffix("-event") ? "count-event" : "count" }
         for base in ["event", "check"] where head.hasPrefix(base + "-") && Int(head.dropFirst(base.count + 1)) != nil { return base }
         return head
     }
 
+    /// 開始前の数え下げの通知か（アプリを開いている間は、画面と音が代わりをする）
+    public static func isCountdown(_ id: String) -> Bool { id.hasPrefix("count") }
+
     private func priority(now: EpochMs) -> Int {
         // 明日より先のロックの催促は、近い予定の通知を押しのけない（起床などのアラームはそのまま先）
         if id.hasPrefix("lock:") && at - now > DAY { return 3 }
+        // 「まだ始めていません」の催促も同じ（アラームを付けたタスクが多い週に、予定の通知が落ちないように）
+        if (id.hasPrefix("alarm1:") || id.hasPrefix("alarm2:")) && at - now > DAY { return 3 }
+        // 数え下げは近い数件だけなので、予定の通知より先に入れる（アラーム・起床の次）
+        if Self.isCountdown(id) { return 1 }
         if alarm { return 0 }
         if id.hasPrefix("cp:") || id.hasPrefix("cp0:") { return 1 }
         return kind == .quiz ? 2 : 3
@@ -70,7 +82,7 @@ public struct NoticeCandidate: Equatable, Sendable {
         parts.scheme = scheme
         let identifier = String(pieces[1])
         switch Self.family(id) {
-        case "event", "event0", "leave", "leave0", "quiz":
+        case "event", "event0", "leave", "leave0", "quiz", "count-event":
             parts.host = "event"
             parts.path = "/" + identifier
         case "cp", "cp0", "cpalarm":

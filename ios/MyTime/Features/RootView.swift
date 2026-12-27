@@ -2,7 +2,7 @@ import SwiftUI
 import AudioToolbox
 import MyTimeCore
 
-enum AppTab: String, Hashable { case calendar, tasks, more }
+enum AppTab: String, Hashable { case home, calendar, tasks, more }
 
 /// その他タブの中で開く画面
 enum MoreRoute: Hashable { case review, settings, dayPlan, employers, payroll, specSettings, live, autoDelete }
@@ -17,13 +17,14 @@ enum SheetRoute: Identifiable, Hashable {
     case settings
     case inbox
     case dayTasks(EpochMs)
-    /// その日の Dashboard（日付の長押し）
+    /// 「この日」の画面（日付の長押し）
     case dashboard(EpochMs)
-    case quickAdd
     case planAssist
     /// チェックポイント（nil：新しく作る）
     case checkpoint(Checkpoint?)
     case morningBelongings(runID: String, finishedAt: EpochMs)
+    /// 時間をずらす（変更前 → 変更後）
+    case shift(ShiftTarget)
 
     var id: String {
         switch self {
@@ -34,10 +35,10 @@ enum SheetRoute: Identifiable, Hashable {
         case .inbox: return "inbox"
         case .dayTasks(let d): return "day:\(d)"
         case .dashboard(let d): return "dashboard:\(d)"
-        case .quickAdd: return "quickAdd"
         case .planAssist: return "planAssist"
         case .checkpoint(let c): return "checkpoint:\(c?.id ?? "new")"
         case .morningBelongings(let id, _): return "morning-belongings:\(id)"
+        case .shift(let t): return "shift:\(t.kind):\(t.id)"
         }
     }
 }
@@ -68,6 +69,8 @@ struct SheetHost: View {
                 .environment(model)
                 .environment(router)
         }
+        // 開始前の数え下げ：シートを開いている間は、いちばん上のシートに小さく出す
+        .overlay { if level == router.stack.count - 1 { CountdownOverlay(compact: true) } }
         .onAppear { if level < router.stack.count { shown = router.stack[level] } }
         .onChange(of: level < router.stack.count ? router.stack[level] : nil) { _, r in if let r { shown = r } }
     }
@@ -82,9 +85,9 @@ struct SheetHost: View {
         case .inbox: InboxView()
         case .dayTasks(let day): DayTasksView(day: day)
         case .dashboard(let day): DayDashboard(day: day)
-        case .quickAdd: QuickAddView()
         case .planAssist: PlanAssistView()
         case .checkpoint(let c): CheckpointRouteView(initial: c)
+        case .shift(let target): ShiftTimeSheet(target: target)
         case .morningBelongings(let id, let finishedAt):
             NavigationStack {
                 BelongingsView(checkContext: .morning(runID: id, finishedAt: finishedAt))
@@ -125,7 +128,7 @@ struct EditorSeed: Hashable {
     var spec: SpecTypeId?
     /// 新しく作るときの名前（タスクの入力欄から「詳しく」で開いたとき）
     var title: String? = nil
-    /// アシスタントで読み取った内容（締切・所要時間・終日・種類の項目・勤務先・準備・作業枠を引き継ぐ）
+    /// 文章から読み取った内容（締切・所要時間・終日・種類の項目・勤務先・準備・作業枠を引き継ぐ）
     var candidate: Candidate? = nil
 }
 
@@ -191,9 +194,18 @@ final class Router {
     /// すべてのシートを閉じる
     func closeAll() { stack = [] }
 
-    /// 朝のタスクを開始・再開したら、そのまま朝の準備（実行中の画面）へ。朝の準備がまだなら始める（工程がない時は何もしない）
+    /// 実行中の画面の相手と、小さくしているか（開くときは openRunning(taskId:)・openRunning(occurrenceId:) を使う）
+    var running: RunTarget?
+    var runningMinimized = false
+
+    /// タスクを開始・再開したら、そのまま実行中の画面へ。朝は朝の準備の画面へ（まだなら始める。工程がない時は何もしない）
     func taskStarted(_ taskId: String, model: AppModel) {
-        guard let t = model.tasks.first(where: { $0.id == taskId }), t.specType == .morning, t.status == .running else { return }
+        guard let t = model.tasks.first(where: { $0.id == taskId }), t.status == .running else { return }
+        guard t.specType == .morning else {
+            // 清掃・夜の準備は、工程の画面がある
+            if t.specType != .cleaning && !t.isAutoNight { openRunning(taskId: t.id) }
+            return
+        }
         if model.morning.active == nil && !model.startMorning(taskID: t.id) { return }
         closeAll()
         openTasks(.morningRun)
@@ -206,7 +218,7 @@ final class Router {
     func openMore(_ r: MoreRoute) { morePath = [r]; tab = .more }
 }
 
-/// カレンダー・タスク・その他。今日の行動もカレンダーの中で扱う。
+/// ホーム・カレンダー・タスク・その他。
 /// iOS 26 以降の SDK でビルドすると、タブバーとツールバーは自動で Liquid Glass になる。
 struct RootView: View {
     @Environment(\.myTimeBeta) private var beta
@@ -225,11 +237,17 @@ struct RootView: View {
     @State private var ringing: MTTask?
     /// Device Control（集中モード）
     private let focus = FocusMode.shared
+    private let wakeGate = WakeProofGate.shared
     @State private var fired = Set<String>()
 
     // 長い修飾の列を2つに分ける（CI の遅い機械で型の確認が時間切れにならないように）
     private var tabsCore: some View {
         TabView(selection: $router.tab) {
+            HomeScreen()
+                .modifier(BetaTabViewport(enabled: beta, color: Color(.systemGroupedBackground)))
+                .modifier(DockTabBar(hidden: router.tabBarHidden))
+                .tabItem { Label("ホーム", systemImage: "house") }
+                .tag(AppTab.home)
             CalendarScreen()
                 .modifier(BetaTabViewport(enabled: beta, color: Color(.systemBackground)))
                 .modifier(DockTabBar(hidden: router.tabBarHidden))
@@ -287,17 +305,20 @@ struct RootView: View {
         // 集中モードの画面を小さくしている間は、いちばん上に1行（下の画面をその分だけ下げる。ボタンに重ねない）
         VStack(spacing: 0) {
             FocusBar()
+            RunningBar().environment(router)
             tabsCore
         }
         .background(Color(.systemGroupedBackground))
-        // My Clock：朝・夜・持ち物確認・アラームの前に、秒の数え下げ（開いているとき）
-        .overlay { MyClockOverlay().environment(router) }
+        // 朝・夜・持ち物確認・タスクの開始の前に、音と数字の数え下げ（開いているとき）
+        .background { CountdownDriver() }
+        .overlay { CountdownOverlay().environment(router) }
         #if DEBUG
-        // 開発用：起動引数 `-route quickAdd|planAssist|settings` `-tab calendar|tasks|review` で画面を直接開く（UI テスト・スクリーンショット用）
+        // 開発用：起動引数 `-route planAssist|settings` `-tab home|calendar|tasks|review` で画面を直接開く（UI テスト・スクリーンショット用）
         .task {
             let args = ProcessInfo.processInfo.arguments
             if let i = args.firstIndex(of: "-tab"), i + 1 < args.count {
                 switch args[i + 1] {
+                case "home": router.tab = .home
                 case "calendar": router.tab = .calendar
                 case "tasks": router.tab = .tasks
                 case "more": router.tab = .more
@@ -353,7 +374,7 @@ struct RootView: View {
                 } else if route == "newEvent" || route == "newTask" {
                     router.open(.editor(EditorSeed(kind: route == "newEvent" ? .event : .task)))
                 } else {
-                    router.sheet = ["quickAdd": .quickAdd, "planAssist": .planAssist, "settings": .settings, "inbox": .inbox][route]
+                    router.sheet = ["planAssist": .planAssist, "settings": .settings, "inbox": .inbox][route]
                 }
             }
         }
@@ -392,7 +413,8 @@ struct RootView: View {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
                     AutoCleanup.run(model: model); await Task.yield()
-                    model.autoStartDueTasks(); await Task.yield()
+                    if let id = model.autoStartDueTasks() { router.offerRunning(taskId: id) }
+                    await Task.yield()
                     model.autoPlaceMornings()
                     presentPendingMorningBelongings()
                     await Task.yield()
@@ -409,7 +431,8 @@ struct RootView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                model.autoStartDueTasks()
+                if let id = model.autoStartDueTasks() { router.offerRunning(taskId: id) }
+                router.closeStaleRun(model: model)
             }
         }
         .environment(\.zoomNamespace, zoomSpace)
@@ -442,34 +465,15 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(20))
             }
         }
-        .onChange(of: scenePhase) { _, p in if p == .active { focus.reconcile(model: model) } }
+        .onChange(of: scenePhase, initial: true) { _, p in if p == .active { wakeGate.refresh(model: model); focus.reconcile(model: model) } }
         .onChange(of: focus.session?.id) { _, id in
             guard id != nil else { return }
             // 入力の途中は閉じない（閉じたあとに集中モードの画面を出す）
-            let typing = router.stack.contains { if case .editor = $0 { return true }; return $0 == .quickAdd }
-            if !typing { router.closeAll() }
+            if !router.isEditing { router.closeAll() }
             router.showControlCenter = false
         }
-        .fullScreenCover(isPresented: Binding(get: { focus.session != nil && !focus.minimized && ringing == nil && router.stack.isEmpty && !router.showControlCenter },
-                                              set: { if !$0 { focus.minimized = true } })) {
-            FocusCover(onMinimize: { focus.minimized = true }, onSteps: {
-                focus.minimized = true
-                if focus.session?.id.hasPrefix("night:") == true {
-                    if model.night.active == nil { model.startNight() }
-                    router.openTasks(.nightRun)
-                } else {
-                    if model.morning.active == nil { model.startMorning() }
-                    router.openTasks(model.morning.active != nil ? .morningRun : .morning)
-                }
-            })
-                .environment(model)
-                .onAppear { AlarmService.stopFocusAlarm() }
-        }
-        .fullScreenCover(item: $ringing) { t in
-            AlarmView(task: t, onStarted: { router.taskStarted($0, model: model) }) { ringing = nil }
-                .environment(model)
-                .environment(router)
-        }
+        // 全面の画面（アラーム・起きたかの確認・集中モード・実行中）は1か所でまとめて出す
+        .modifier(RootCover(router: router, ringing: $ringing))
         // 操作のあとに画面下へ知らせは出さない。取り消しは iPhone を振る（純正アプリと同じ「シェイクで取り消す」）
         // VoiceOver の操作からも元に戻せる（振らなくてよい）
         .accessibilityAction(named: "直前の操作を元に戻す") { if model.toast?.undo != nil { showUndo = true } }
@@ -506,10 +510,22 @@ struct RootView: View {
         case "event":
             let master = parseOccurrenceId(id)?.masterId ?? id
             guard validId, model.events.contains(where: { $0.id == master }) else { return fallback() }
+            if showFocus(on: .event(id)) { return }
             router.tab = .calendar; router.open(.event(id))
         case "task":
             guard validId, model.tasks.contains(where: { $0.id == id }) else { return fallback() }
+            if showFocus(on: .task(id)) { return }
             router.tab = .calendar; router.open(.task(id))
+        case "running":
+            // ロック画面の「実行中」：実行中の画面へ。もう終わっていれば詳細を開く
+            guard validId else { return fallback() }
+            if model.tasks.contains(where: { $0.id == id }) {
+                if showFocus(on: .task(id)) { return }
+                if model.runItem(.task(id)) != nil { router.openRunning(taskId: id) } else { router.open(.task(id)) }
+            } else if model.events.contains(where: { $0.id == (parseOccurrenceId(id)?.masterId ?? id) }) {
+                if showFocus(on: .event(id)) { return }
+                if let e = model.runItem(.event(id))?.end, e > model.now { router.openRunning(occurrenceId: id) } else { router.open(.event(id)) }
+            } else { return fallback() }
         case "checkpoint":
             guard validId, let c = model.checkpoints.first(where: { $0.id == id }) else { return fallback() }
             router.tab = .calendar; router.open(.checkpoint(c))
@@ -544,6 +560,14 @@ struct RootView: View {
         }
     }
 
+    /// 集中モードの相手なら、詳細を重ねずに集中モードの画面を出す（詳細のシートの下に隠れてしまうため）
+    private func showFocus(on target: RunTarget) -> Bool {
+        focus.reconcile(model: model)
+        guard focus.runTarget == target else { return false }
+        focus.minimized = false
+        return true
+    }
+
     private var audioEvents: [EventOccurrence] {
         model.myEvents(from: model.time.startOfDay(model.now), to: model.time.addDays(model.now, 2))
     }
@@ -571,7 +595,7 @@ struct MainToolbar: ToolbarContent {
     var addKind: EditorSeed.Kind = .task
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            // タップで追加、長押しで「文章で追加」などを選べる（iOS 標準の primaryAction 付きメニュー）
+            // タップで追加、長押しで予定・タスクなどを選べる（iOS 標準の primaryAction 付きメニュー）
             Menu {
                 Section {
                     Button("新しい予定", systemImage: "calendar") { router.open(.editor(EditorSeed(kind: .event))) }
@@ -579,8 +603,7 @@ struct MainToolbar: ToolbarContent {
                     Button("新しいチェックポイント", systemImage: "flag.checkered") { router.open(.checkpoint(nil)) }
                 }
                 Section {
-                    Button("アシスタントで追加", systemImage: "sparkles") { router.open(.quickAdd) }
-                    Button("計画の支援", systemImage: "wand.and.stars") { router.open(.planAssist) }
+                    Button("予定の重なりと空きを見直す", systemImage: "calendar.badge.exclamationmark") { router.open(.planAssist) }
                 }
             } label: {
                 Image(systemName: "plus")
@@ -619,23 +642,17 @@ struct AlarmView: View {
     var onClose: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
-    @State private var pulse = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [.orange, .red], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+            Color.black.ignoresSafeArea()
             VStack(spacing: 24) {
                 Spacer()
                 Image(systemName: "alarm.fill")
-                    .font(.system(size: 72, weight: .semibold))
-                    .foregroundStyle(.white)
-                    // 「動きを減らす」では揺らさない（静止したアイコンと文言で鳴っていることを伝える）
-                    .scaleEffect(pulse && !reduceMotion ? 1.12 : reduceMotion ? 1 : 0.92)
-                    .rotationEffect(.degrees(reduceMotion ? 0 : pulse ? 8 : -8))
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25).repeatForever(autoreverses: true), value: pulse)
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(.orange)
                 Text(Date(), format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-                    .font(.system(size: 64, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
+                    .font(.system(size: 76, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
                 Text(task.displayTitle(beta: beta)).font(.title2.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal)
                 Spacer()
                 if task.kind == .do && task.status == .notStarted {
@@ -645,7 +662,7 @@ struct AlarmView: View {
                     } label: {
                         Label("開始する", systemImage: "play.fill").font(.title3.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 60)
-                            .background(.white, in: Capsule()).foregroundStyle(.red)
+                            .background(Color.orange, in: Capsule()).foregroundStyle(.black)
                     }
                     .buttonStyle(PressableStyle())
                     .padding(.horizontal, 32)
@@ -653,17 +670,17 @@ struct AlarmView: View {
                 Button(action: onClose) {
                     Text("止める").font(.title3.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 60)
-                        .background(.white.opacity(0.25), in: Capsule()).foregroundStyle(.white)
+                        .background(.white.opacity(0.18), in: Capsule()).foregroundStyle(.white)
                 }
                 .buttonStyle(PressableStyle())
                 .padding(.horizontal, 32)
                 .padding(.bottom, 40)
             }
         }
-        .onAppear { pulse = !reduceMotion }
-        .onChange(of: reduceMotion) { _, r in pulse = !r }
         // 止めるまで2秒ごとに音と振動
         .task {
+            // 数え下げの開始の音が鳴り終わってから
+            if Prefs.countdownPlan.enabled { try? await Task.sleep(for: .seconds(4)) }
             while !Task.isCancelled {
                 AudioServicesPlayAlertSound(SystemSoundID(1005))
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)

@@ -19,7 +19,13 @@ final class ChatGPTLiveConnection {
     private var token = ChatGPTLiveConnection.loadToken()
     private var sent: JSONValue?
     /// 直前に作った同期の中身（予定が変わっていない間は作り直さない）
-    @ObservationIgnored private var built: (revision: Int, day: EpochMs, at: Date, value: JSONValue)?
+    @ObservationIgnored private var built: (revision: Int, day: EpochMs, context: AIContext, at: Date, value: JSONValue)?
+    /// 1回に送る大きさの上限。サーバーが「大きすぎる」と返したら小さい方へ移り、同期は止めない
+    private static let sizeLimits = [1_850_000, 650_000, 250_000]
+    @ObservationIgnored private var sizeLevel = 0
+    /// 承認を待つあいだに、形が正しいと確かめた依頼
+    @ObservationIgnored private var verified = Set<String>()
+    private struct TooLarge: Error {}
     private var running = false
     private var active = false
     private var loop: Task<Void, Never>?
@@ -34,6 +40,8 @@ final class ChatGPTLiveConnection {
         var kind: String
         var action: String
         var title: String
+        /// 反映できなかった理由（action が "rejected" のとき）
+        var note: String?
     }
 
     private(set) var proposals: [Proposal] = []
@@ -141,11 +149,16 @@ final class ChatGPTLiveConnection {
         lastSent = nil
         lastChecked = nil
         sent = nil
+        sizeLevel = 0
+        verified = []
         failure = nil
     }
 
-    func recordResult(_ id: String, applied: Bool, repo: Repository) {
+    /// 結果を、サーバーへ送る列と、AI が読む一覧（iosAIResults）の両方に残す
+    func recordResult(_ id: String, applied: Bool, reason: String? = nil, repo: Repository) {
+        built = nil
         repo.updateSettings { settings in
+            ChatGPTTransfer.addResult(id, applied: applied, reason: applied ? nil : reason ?? "iPhone で却下されました", at: repo.clock(), settings: &settings)
             let results = settings.raw[Self.resultsKey] ?? .object([:])
             settings.raw = settings.raw.merging(.object([
                 Self.resultsKey: results.merging(.object([id: .string(applied ? "applied" : "rejected")]))
@@ -173,25 +186,19 @@ final class ChatGPTLiveConnection {
             // Bound one check so background time remains available for the next iOS refresh.
             for round in 0...3 {
                 guard token == generation, !Task.isCancelled else { return false }
-                let snapshot = await currentSnapshot(model)
-                guard token == generation, !Task.isCancelled else { return false }
-                let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
-                let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
-                guard token == generation, !Task.isCancelled else { return false }
+                guard let data = try await exchange(model, generation: generation) else { return false }
                 let pending = try ChatGPTTransfer.pending(data, resolved: queuedResults(model.repo))
-                if shouldSend {
-                    sent = snapshot
-                    lastSent = .now
-                }
                 let confirmed = try await flushResults(model.repo, generation: generation)
                 guard token == generation, !Task.isCancelled else { return false }
                 let locallyResolved = queuedResults(model.repo)
                 proposals = pending.filter { confirmed[$0.id] == nil && locallyResolved[$0.id] == nil }
                 let ids = Set(pending.map(\.id))
                 held = held.filter { ids.contains($0.key) }
+                verified.formIntersection(ids)
                 lastChecked = .now
                 failure = nil
-                if round == 3 || !autoApply || proposals.isEmpty || !applyPending(model) { return true }
+                if round == 3 || proposals.isEmpty { return true }
+                guard autoApply ? applyPending(model) : rejectBroken(model) else { return true }
             }
             return true
         } catch {
@@ -201,13 +208,44 @@ final class ChatGPTLiveConnection {
         }
     }
 
+    /// 今のデータを送り、届いている依頼を受け取る。大きすぎれば縮めて送り直し、それでも無理なら依頼だけ受け取る
+    private func exchange(_ model: AppModel, generation: String) async throws -> JSONValue? {
+        while true {
+            let snapshot = await currentSnapshot(model)
+            guard token == generation, !Task.isCancelled else { return nil }
+            let shouldSend = snapshot != sent || (lastSent?.timeIntervalSinceNow ?? -.infinity) < -120
+            do {
+                let data = try await request("/device/sync", data: .object(shouldSend ? ["snapshot": snapshot] : [:]))
+                guard token == generation, !Task.isCancelled else { return nil }
+                if shouldSend { sent = snapshot; lastSent = .now }
+                return data
+            } catch is TooLarge {
+                guard token == generation, !Task.isCancelled else { return nil }
+                if sizeLevel + 1 < Self.sizeLimits.count {
+                    sizeLevel += 1
+                    built = nil
+                    continue
+                }
+                let data = try await request("/device/sync")
+                return token == generation && !Task.isCancelled ? data : nil
+            }
+        }
+    }
+
     private func flushResults(_ repo: Repository, generation: String) async throws -> [String: JSONValue] {
         var confirmed: [String: JSONValue] = [:]
         var sendError: Error?
+        let reasons = Dictionary(ChatGPTTransfer.results(repo.settings()).compactMap { row in row["id"]?.stringValue.map { ($0, row) } },
+                                 uniquingKeysWith: { first, _ in first })
         for (id, status) in queuedResults(repo).sorted(by: { $0.key < $1.key }) {
             guard token == generation, !Task.isCancelled else { break }
             do {
-                let response = try await request("/device/result", data: .object(["id": .string(id), "status": status]))
+                var body: [String: JSONValue] = ["id": .string(id), "status": status]
+                if status.stringValue == "rejected" {
+                    body["reason"] = reasons[id]?["reason"]
+                    body["fix"] = reasons[id]?["fix"]
+                }
+                let response = try await request("/device/result", data: .object(body))
                 guard token == generation, response["ok"]?.boolValue == true else {
                     throw RepositoryError("変更の結果を確認できませんでした")
                 }
@@ -237,9 +275,10 @@ final class ChatGPTLiveConnection {
         var applied: [ChatGPTTransfer.Change] = []
         for proposal in proposals where held[proposal.id] == nil && (id == nil || proposal.id == id) {
             let preview: ChatGPTTransfer.Preview
-            do { preview = try ChatGPTTransfer.preview(proposal.payload.data, in: model.repo) }
+            do { preview = try ChatGPTTransfer.preview(proposal.payload.data, in: model.repo, context: DevicePrefsBridge.context(model)) }
             catch {
-                held[proposal.id] = (error as? RepositoryError)?.description ?? error.localizedDescription
+                // 何度試しても通らない依頼は、理由を付けて返す（残すと次の依頼が詰まる）
+                if reject(proposal, reason: Self.reason(error), model: model) { any = true }
                 continue
             }
             var currentUndo: ChatGPTTransfer.Undo?
@@ -255,7 +294,10 @@ final class ChatGPTLiveConnection {
                 applied += changes
                 log(changes)
                 acknowledgeLocally(proposal.id)
-                if let currentUndo { undo = undo.map { $0.followed(by: currentUndo) } ?? currentUndo }
+                if let currentUndo {
+                    DevicePrefsBridge.finish(currentUndo, changes: changes, model: model)
+                    undo = undo.map { $0.followed(by: currentUndo) } ?? currentUndo
+                }
             } else {
                 held[proposal.id] = model.errorMessage ?? "反映できませんでした"
                 model.errorMessage = nil
@@ -264,10 +306,42 @@ final class ChatGPTLiveConnection {
         if let undo, !undo.isEmpty {
             model.toast = AppModel.Toast(text: Self.toastText(applied), undo: { [weak model] in
                 guard let model else { return }
-                model.perform { try ChatGPTTransfer.undo(undo, in: model.repo) }
+                DevicePrefsBridge.undo(undo, model: model)
             })
         }
         return any
+    }
+
+    /// 承認を待つ設定のとき：形の正しくない依頼だけを、理由を付けて返す。正しい依頼は、確かめるまで反映しない
+    private func rejectBroken(_ model: AppModel) -> Bool {
+        var any = false
+        for proposal in proposals where !verified.contains(proposal.id) && held[proposal.id] == nil {
+            do {
+                _ = try ChatGPTTransfer.preview(proposal.payload.data, in: model.repo, context: DevicePrefsBridge.context(model))
+                verified.insert(proposal.id)
+            } catch {
+                if reject(proposal, reason: Self.reason(error), model: model) { any = true }
+            }
+        }
+        return any
+    }
+
+    /// 反映せずに理由を返す。返せたら true
+    private func reject(_ proposal: Proposal, reason: String, model: AppModel) -> Bool {
+        do {
+            try model.repo.store.transaction { recordResult(proposal.id, applied: false, reason: reason, repo: model.repo) }
+        } catch {
+            held[proposal.id] = reason
+            return false
+        }
+        remember([Activity(at: Date(), kind: "", action: "rejected", title: "反映できなかった依頼", note: reason)])
+        acknowledgeLocally(proposal.id)
+        return true
+    }
+
+    private static func reason(_ error: Error) -> String {
+        if let known = error as? RepositoryError { return known.description }
+        return "JSON の形が正しくありません。{\"format\":\"my-time-changes-v1\",\"changes\":[…]} の形で送ってください"
     }
 
     /// 「ChatGPTが予定を2件変更しました」など（純正アプリの知らせと同じ、短い文）
@@ -299,6 +373,10 @@ final class ChatGPTLiveConnection {
             Activity(at: now, kind: c.kind.rawValue, action: c.action.rawValue,
                      title: c.value("title", afterChange: c.action != .delete)?.stringValue ?? c.value("title", afterChange: false)?.stringValue ?? "（無題）")
         }
+        remember(rows)
+    }
+
+    private func remember(_ rows: [Activity]) {
         activity = Array((rows + activity).prefix(50))
         if let d = try? JSONEncoder().encode(activity) { UserDefaults.standard.set(d, forKey: "chatgpt.activity") }
     }
@@ -329,15 +407,17 @@ final class ChatGPTLiveConnection {
     /// 作るのは裏で（値を写して渡すだけ。操作中の画面を止めない）
     private func currentSnapshot(_ model: AppModel) async -> JSONValue {
         let day = model.time.startOfDay(model.now), at = Date(), revision = model.dataRevision
-        if let built, built.revision == revision, built.day == day,
+        // 端末の設定・制限の状態・共有の範囲も中身に入るので、変わったら作り直す
+        let context = DevicePrefsBridge.context(model), limit = Self.sizeLimits[sizeLevel], now = model.now
+        if let built, built.revision == revision, built.day == day, built.context == context,
            (0..<120).contains(at.timeIntervalSince(built.at)) { return built.value }
         let store = model.repo.store
         let copy = FrozenStore(Dictionary(uniqueKeysWithValues: EntityName.allCases.map { ($0, store.all($0)) }), store.settings())
         let events = model.events, time = model.time
         let value = await Task.detached(priority: .utility) {
-            Self.makeSnapshot(Repository(store: copy), events: events, today: day, time: time)
+            Self.makeSnapshot(Repository(store: copy), events: events, today: day, time: time, context: context, limit: limit, now: now)
         }.value
-        built = (revision, day, at, value)
+        built = (revision, day, context, at, value)
         return value
     }
 
@@ -360,7 +440,8 @@ final class ChatGPTLiveConnection {
         func transaction(_ body: () throws -> Void) throws { try body() }
     }
 
-    private nonisolated static func makeSnapshot(_ repo: Repository, events source: [MTEvent], today: EpochMs, time: DomainTime) -> JSONValue {
+    private nonisolated static func makeSnapshot(_ repo: Repository, events source: [MTEvent], today: EpochMs, time: DomainTime,
+                                                  context: AIContext, limit: Int, now: EpochMs) -> JSONValue {
         let from = time.addDays(today, -30)
         let to = time.addDays(today, 91)
         let snapshot = ChatGPTTransfer.snapshot(repo, kinds: Set(ChatGPTTransfer.Kind.allCases), from: from, to: to)
@@ -391,7 +472,8 @@ final class ChatGPTLiveConnection {
         wire["checkpointOccurrences"] = .array((-30...90).flatMap { delta in
             ChatGPTTransfer.checkpoints(checkpoints, on: time.addDays(today, delta), time: time, forSync: true)
         })
-        return .object(wire)
+        let records = ChatGPTTransfer.collections(repo, context: context, extended: context.personal)
+        return ChatGPTTransfer.fitted(.object(wire), records: records, maxBytes: limit, now: now)
     }
 
     private func request(_ path: String, data: JSONValue = .object([:]), authenticated: Bool = true) async throws -> JSONValue {
@@ -408,7 +490,7 @@ final class ChatGPTLiveConnection {
             throw RepositoryError("連携サーバーに接続できませんでした")
         }
         if http.statusCode == 413 {
-            throw RepositoryError("同期データが上限を超えています。期間を指定してファイルに書き出せます。")
+            throw TooLarge()
         }
         guard (200..<300).contains(http.statusCode) else {
             let decoded = try? JSONValue.parse(bytes)

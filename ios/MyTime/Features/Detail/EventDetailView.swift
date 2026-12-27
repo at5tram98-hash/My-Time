@@ -1,9 +1,9 @@
 import SwiftUI
 import MyTimeCore
 
-/// 予定のカード（純正「カレンダー」の予定の詳細にならう）。
-/// 上：色の帯・名前・日時と長さ・今の状態。続いて：よく使う操作（編集・複製・ずらす・共有）、詳細、メモ。
-/// 一番下に赤い「予定を削除」。繰り返し予定は「この回のみ」「すべて」を選べ、削除は取り消せる。
+/// 予定の詳細。ヘルスケアのように、色つきの小さな見出し・大きな値・短い補足のカードを並べる。
+/// 上：名前・日時・今の状態。続いて、いまと次の流れ → 小さなカード（給与・出発・場所など）→ 持ち物・メモ・リンク。
+/// まだ入れていない項目は、いちばん下の札から足す。大きな編集の画面は右上の「編集」だけで開く。
 struct EventDetailView: View {
     /// 単発は予定 ID、繰り返しの回は `masterId@start`
     var occurrenceId: String
@@ -12,8 +12,10 @@ struct EventDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var confirmDelete = false
-    /// 「…」の「準備を追加」で準備の画面へ進む
-    @State private var addingPrep = false
+    /// カードを押して進む先
+    @State private var layer: Layer?
+    /// その場で直す小さなシート
+    @State private var quick: QuickEditKind?
     @State private var deleted = 0
     /// 削除して閉じるまでの間に見せておく予定（閉じる途中で「見つかりません」に変わらないように）
     @State private var leaving: MTEvent?
@@ -21,6 +23,27 @@ struct EventDetailView: View {
     /// 繰り返しの予定の取り消しで「この回のみ／すべての回」を選ぶ
     @State private var askStrike = false
     @State private var struckTick = 0
+
+    /// この回（予定の展開は、予定が変わったときだけやり直す）
+    @State private var found = Found()
+    private final class Found { var key = ""; var value: EventOccurrence? }
+
+    private func occurrence(_ ev: MTEvent, start: EpochMs, end: EpochMs) -> EventOccurrence? {
+        _ = (model.events, model.calendars)   // 覚えた分を使うときも見張る
+        let key = "\(model.dataRevision)|\(ev.id)|\(start)|\(end)"
+        if found.key != key {
+            found.key = key
+            found.value = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.masterId == ev.id && $0.start == start }
+        }
+        return found.value
+    }
+
+    private enum Layer: Hashable {
+        case screen(EventLayerScreen.Kind)
+        case subSchedule
+        case pay
+        case belongings(occurrenceId: String, key: String)
+    }
 
     var body: some View {
         let parsed = parseOccurrenceId(occurrenceId)
@@ -33,45 +56,21 @@ struct EventDetailView: View {
                 let start = ex?.start ?? parsed?.originalStart ?? ev.start
                 let end = ex?.end ?? start + (ev.end - ev.start)
                 let tint = Color(hex: model.eventColor(displayed))
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    let now = model.time.ms(ctx.date)
-                    List {
-                        Section { header(displayed, start: start, end: end, now: now, tint: isStruck(ev, parsed) ? .gray : tint, struck: isStruck(ev, parsed)) }
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
-                        // 純正カレンダーと同じ、時刻の目盛りに予定を置いたプレビュー。押すと5分ごとの詳細スケジュール
-                        // 取り消した予定は、見出し・操作・基本の情報だけ（プレビュー・場所・持ち物などは出さない）
-                        let struckNow = isStruck(ev, parsed)
-                        // 詳細スケジュールの「済み」は、繰り返しの予定では回ごと
-                        let subKey: EpochMs? = ev.recurrence == nil ? nil : parsed?.originalStart ?? ev.start
-                        if displayed.extra?["meetingUrl"]?.stringValue != nil {
-                            Section {
-                                actions(ev, displayed: displayed, parsed: parsed, start: start, end: end)
-                            }
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets())
+                let struck = isStruck(ev, parsed)
+                // 詳細スケジュールの「済み」は、繰り返しの予定では回ごと
+                let subKey: EpochMs? = ev.recurrence == nil ? nil : parsed?.originalStart ?? ev.start
+                List {
+                    Section {
+                        // 時計に合わせて書き換えるのは見出しだけ（カードは予定が変わったときだけ作り直す）
+                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                            header(displayed, start: start, end: end, now: model.time.ms(ctx.date), tint: struck ? .gray : tint, struck: struck)
                         }
-                        // ここから下は1行に1つの値だけ。内訳・説明・変更は、押して進んだ先の画面で
-                        rows(ev, displayed: displayed, parsed: parsed, start: start, end: end, struck: struckNow)
-                        if !displayed.allDay && end > start && !struckNow {
-                            Section {
-                                NavigationLink {
-                                    SubScheduleView(eventId: ev.id, originalStart: subKey, start: start, end: end)
-                                } label: {
-                                    EventDayPreview(event: displayed, originalStart: subKey, start: start, end: end, tint: tint, struck: isStruck(ev, parsed))
-                                }
-                                .buttonStyle(.plain)
-                            } footer: {
-                                let n = SubSchedule.items(of: ev, originalStart: subKey)
-                                if let c = SubSchedule.current(n, minute: Int((now - start) / MINUTE)) {
-                                    Text("いま：\(c.title)（\(model.hm(start + EpochMs(c.endMin) * MINUTE))まで）")
-                                }
-                            }
-                        }
-                        moreRows(ev, displayed: displayed, parsed: parsed, start: start, end: end)
+                        .detailRow()
+                        cards(ev, displayed: displayed, parsed: parsed, subKey: subKey, start: start, end: end, tint: tint, struck: struck)
                     }
-                    .contentMargins(.top, 0, for: .scrollContent)
                 }
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 0, for: .scrollContent)
                 .navigationTitle("予定の詳細")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -83,7 +82,6 @@ struct EventDetailView: View {
                     }
                     // よく使わない操作は「…」にまとめる（詳細の画面を予定の中身だけにする）
                     ToolbarItem(placement: .primaryAction) {
-                        let struck = isStruck(ev, parsed)
                         Menu {
                             Button("複製", systemImage: "plus.square.on.square") { duplicate(displayed, start: start, end: end) }
                             Button("ほかの日へコピー", systemImage: "calendar.badge.plus") {
@@ -91,7 +89,14 @@ struct EventDetailView: View {
                             }
                             ShareLink(item: shareText(displayed, start: start, end: end)) { Label("共有", systemImage: "square.and.arrow.up") }
                             Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: start, model: model) }
-                            if end > model.now { Button("準備を追加", systemImage: "checklist") { addingPrep = true } }
+                            if end > model.now { Button("準備を追加", systemImage: "checklist") { layer = .screen(.prep) } }
+                            if !struck {
+                                Divider()
+                                Button("時間をずらす", systemImage: "arrow.left.arrow.right") { router.open(.shift(.event(occurrenceId))) }
+                                Button(ev.recurrence == nil ? "タスクに変える" : "この回をタスクに変える", systemImage: "checklist.checked") {
+                                    model.convertToTask(occurrenceId: occurrenceId, router: router)
+                                }
+                            }
                             Divider()
                             Button(struck ? "中止をやめる" : "中止にする", systemImage: struck ? "arrow.uturn.backward" : "strikethrough") {
                                 if struck, let f = ev.struckFrom, let p = parsed, p.originalStart == f { setStruckFrom(ev, nil) }
@@ -128,8 +133,17 @@ struct EventDetailView: View {
                     Text("「\(ev.title)」")
                 }
                 .sensoryFeedback(.warning, trigger: deleted)
-                .navigationDestination(isPresented: $addingPrep) {
-                    EventLayerScreen(kind: .prep, masterId: ev.id, originalStart: parsed?.originalStart, start: start, end: end)
+                .sensoryFeedback(.impact(weight: .light), trigger: struckTick)
+                .navigationDestination(item: $layer) { l in
+                    switch l {
+                    case .screen(let kind): EventLayerScreen(kind: kind, masterId: ev.id, originalStart: parsed?.originalStart, start: start, end: end)
+                    case .subSchedule: SubScheduleView(eventId: ev.id, originalStart: subKey, start: start, end: end)
+                    case .pay: ShiftPayScreen(eventId: ev.id, start: start, end: end)
+                    case .belongings(let id, let key): EventBelongingsScreen(occurrenceId: id, masterId: ev.id, key: key, start: start)
+                    }
+                }
+                .sheet(item: $quick) { kind in
+                    QuickEditSheet(kind: kind, target: .event(id: ev.id, originalStart: subKey, start: start, end: end)).environment(model)
                 }
             } else {
                 ContentUnavailableView("予定が見つかりません", systemImage: "calendar.badge.exclamationmark", description: Text("削除されたか、別の端末で変更された可能性があります。"))
@@ -234,12 +248,19 @@ struct EventDetailView: View {
                     .padding(.top, 2)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("進み具合 \(Int(f * 100))パーセント")
+                    Button { router.openRunning(occurrenceId: occurrenceId) } label: {
+                        Label("実行中の画面", systemImage: "timer").font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 36)
+                            .background(Capsule().fill(tint.opacity(0.16)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.top, 4)
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 10).padding(.horizontal, 12)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 10).padding(.horizontal, 8)
     }
 
     private func dateText(_ start: EpochMs, _ end: EpochMs, allDay: Bool, relative: Bool = true) -> String {
@@ -283,21 +304,6 @@ struct EventDetailView: View {
 
     // MARK: よく使う操作
 
-    /// よく使う操作（編集は右上）。ひとつ目は大きく（参加・マップ）、ほかは同じ形の丸いボタンを横に並べる
-    /// 大きな主ボタン（参加・経路）は1行まるごと、ほかの操作はその下に同じ幅のタイル（形の上に名前）。
-    /// 横1列に詰めると、主ボタンに幅を取られて右のボタンの文字が切れていた
-    private func actions(_ ev: MTEvent, displayed: MTEvent, parsed: (masterId: String, originalStart: EpochMs)?, start: EpochMs, end: EpochMs) -> some View {
-        VStack(spacing: 10) {
-            if let url = displayed.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
-                primaryButton("参加する", "video.fill") { openURL(u) }
-            }
-            // 複製・ほかの日へ・共有・中止は右上の「…」へ（ここに並べると情報が多すぎるため）
-        }
-        .padding(.vertical, 2)
-        .animation(Motion.pop, value: isStruck(ev, parsed))
-        .sensoryFeedback(.impact(weight: .light), trigger: struckTick)
-    }
-
     private func primaryButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
@@ -308,7 +314,6 @@ struct EventDetailView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle())
-        .layoutPriority(1)
     }
 
     private func duplicate(_ ev: MTEvent, start: EpochMs, end: EpochMs) {
@@ -337,97 +342,137 @@ struct EventDetailView: View {
         return s
     }
 
-    // MARK: 1段目の行
+    // MARK: カード
 
-    /// 出発・給与・授業・場所・持ち物・準備・繰り返し・メモ：それぞれ1行。あるものだけ出す
+    /// あるものだけを並べる。中止した予定は、繰り返しとメモだけ
     @ViewBuilder
-    private func rows(_ ev: MTEvent, displayed: MTEvent, parsed: (masterId: String, originalStart: EpochMs)?, start: EpochMs, end: EpochMs, struck: Bool) -> some View {
+    private func cards(_ ev: MTEvent, displayed: MTEvent, parsed: (masterId: String, originalStart: EpochMs)?, subKey: EpochMs?,
+                       start: EpochMs, end: EpochMs, tint: Color, struck: Bool) -> some View {
         let _ = model.departureRevision
-        let occ = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.masterId == ev.id && $0.start == start }
-        let shift = isShift(ev, model: model)
+        let occ = occurrence(ev, start: start, end: end)
         let spec = EventLayerScreen.spec(of: ev)
         let details = EventLayerScreen.specDetails(ev)
+        let shift = isShift(ev, model: model)
+        let checklist = spec.map { !shift && SpecPanel.hasChecklist($0, details: details) } ?? false
         if !struck {
+            if let url = displayed.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
+                primaryButton("参加する", "video.fill") { openURL(u) }.detailRow()
+            }
+            // いま・次（詳細スケジュールがあるときだけ）
+            if !displayed.allDay && end > start && !SubSchedule.items(of: ev, originalStart: subKey).isEmpty {
+                SubFlowCard(event: ev, originalStart: subKey, start: start, end: end, tint: tint, open: { layer = .subSchedule }) { toggleSub($0, ev, subKey) }
+                    .detailRow()
+            }
+        }
+        let list = tiles(ev, displayed: displayed, occ: occ, spec: spec, details: details, shift: shift, checklist: checklist, start: start, end: end, struck: struck)
+        if !list.isEmpty { DetailTileGrid(tiles: list).detailRow() }
+        if !struck {
+            if let occ {
+                let key = BelongingsList.key(occ)
+                let names = BelongingsList.eventItems(displayed, model: model, key: key)
+                if !names.isEmpty {
+                    DetailBelongingsCard(names: names, checked: BelongingsList.checkedCount(displayed, key: key, model: model),
+                                         open: { layer = .belongings(occurrenceId: occ.id, key: key) }, edit: { quick = .belongings })
+                        .detailRow()
+                }
+            }
+        }
+        if !displayed.notes.isEmpty { DetailNotesCard(notes: displayed.notes) { quick = .notes }.detailRow() }
+        if !struck {
+            if !DetailLinksCard.read(displayed.extra).isEmpty { DetailLinksCard(displayed.extra) { quick = .links }.detailRow() }
+            if let st = model.studioType(ev.extra?["studio"]?["typeId"]?.stringValue) {
+                DetailStudioCard(type: st, rows: studioInfoRows(st, values: ev.extra?["studio"]?["values"]?.objectValue ?? [:], time: model.time, hm: model.hm), progress: nil) {
+                    router.open(.editor(EditorSeed(kind: .event, eventId: ev.id)))
+                }
+                .detailRow()
+            }
+            addChips(displayed, occ: occ, subKey: subKey, ev: ev, timed: !displayed.allDay && end > start).detailRow()
             // 押して使う一覧がある種類は、進まなくても使えるように
-            if let spec, !shift, SpecPanel.hasChecklist(spec, details: details) {
+            if let spec, checklist {
                 SpecPanel(spec: spec, details: details, start: start, end: end, employerName: nil, task: nil) { d in
                     var e = ev
                     e.extra = withSpecDetails(e.extra, d, type: spec)
                     _ = model.perform(nil, undo: { try model.repo.saveEvent(ev, isNew: false) }) { try model.repo.saveEvent(e, isNew: false) }
                 }
             }
-            Section {
-                if shift && !ev.allDay {
-                    let pay = ShiftPay.summary(displayed, start: start, end: end, model: model)
-                    NavigationLink { ShiftPayScreen(eventId: ev.id, start: start, end: end) } label: {
-                        LayerRow(title: "給与", symbol: "yensign", tint: .green, value: pay ?? "時給を決める", strong: pay != nil)
-                    }
-                }
-                if let occ, !displayed.allDay {
-                    let isClass = Departure.isClass(occ.event)
-                    let continues = isClass && Departure.continuesClass(occ)
-                    let leave = Departure.leave(for: occ)
-                    if continues || leave != nil || isClass {
-                        layer(.departure, ev, parsed, start, end) {
-                            LayerRow(title: "出発", symbol: "figure.walk", tint: .orange,
-                                     value: continues ? "前の授業から続く" : leave.map { model.hm($0.at) } ?? "未設定", strong: !continues && leave != nil)
-                        }
-                    }
-                }
-                if let spec, !shift, let def = SPEC_BY_ID[spec], !SpecPanel.hasChecklist(spec, details: details), SpecPanel.hasContent(spec, details: details) {
-                    let quiz = occ.map { Departure.isClass($0.event) && ClassQuiz.on(ev, day: $0.start, time: model.time) != nil } ?? false
-                    let value = [SpecPanel.headline(spec, details: details, fallback: start, model: model), quiz ? "小テスト" : nil].compactMap { $0 }.joined(separator: "・")
-                    layer(.type, ev, parsed, start, end) {
-                        LayerRow(title: spec == .class ? "授業" : def.name, symbol: def.symbol, tint: def.tint, value: value.isEmpty ? nil : value, strong: true)
-                    }
-                }
-                if let place = AppleMaps.place(of: displayed) {
-                    layer(.place, ev, parsed, start, end) { LayerRow(title: "場所", symbol: "mappin", tint: .red, value: place.name) }
-                }
-                if let occ {
-                    let key = BelongingsList.key(occ)
-                    let names = BelongingsList.eventItems(displayed, model: model, key: key)
-                    if !names.isEmpty {
-                        let checked = BelongingsList.checkedCount(displayed, key: key, model: model)
-                        NavigationLink { EventBelongingsScreen(occurrenceId: occ.id, masterId: ev.id, key: key, start: start) } label: {
-                            LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown, value: "\(checked)/\(names.count)", valueTint: checked == names.count ? .green : nil)
-                        }
-                    }
-                }
-                let prep = EventLayerScreen.prepTasks(ev.id, model: model)
-                if !prep.isEmpty {
-                    layer(.prep, ev, parsed, start, end) {
-                        LayerRow(title: "準備", symbol: "checklist", tint: .blue, value: "\(prep.filter(\.isDone).count)/\(prep.count)", valueTint: prep.allSatisfy(\.isDone) ? .green : nil)
-                    }
-                }
-            }
         }
     }
 
-    /// 繰り返し・メモ・そのほか（プレビューの下）
-    @ViewBuilder
-    private func moreRows(_ ev: MTEvent, displayed: MTEvent, parsed: (masterId: String, originalStart: EpochMs)?, start: EpochMs, end: EpochMs) -> some View {
-        Section {
-            if let r = ev.recurrence {
-                layer(.recurrence, ev, parsed, start, end) {
-                    LayerRow(title: "繰り返し", symbol: "repeat", tint: .gray, value: EventLayerScreen.recurrenceText(r, model: model, until: false))
+    private func tiles(_ ev: MTEvent, displayed: MTEvent, occ: EventOccurrence?, spec: SpecTypeId?, details: [String: JSONValue], shift: Bool, checklist: Bool,
+                       start: EpochMs, end: EpochMs, struck: Bool) -> [DetailTile] {
+        var out: [DetailTile] = []
+        if !struck {
+            if shift && !ev.allDay {
+                let pay = ShiftPay.summary(displayed, start: start, end: end, model: model)
+                out.append(DetailTile(title: "給与", symbol: "yensign.circle.fill", tint: .green, value: pay ?? "時給を決める",
+                                      caption: model.employer(displayed.employerId)?.name) { layer = .pay })
+            }
+            if let occ, !displayed.allDay {
+                let isClass = Departure.isClass(occ.event)
+                let continues = isClass && Departure.continuesClass(occ)
+                let leave = Departure.leave(for: occ)
+                if continues || leave != nil || isClass {
+                    out.append(DetailTile(title: "出発", symbol: "figure.walk", tint: .orange, value: continues ? "出発なし" : leave.map { model.hm($0.at) } ?? "未設定",
+                                          caption: continues ? "前の授業から続く" : leave.map { "移動\(durationLabel($0.minutes))" }) { layer = .screen(.departure) })
                 }
             }
-            if !displayed.notes.isEmpty {
-                layer(.notes, ev, parsed, start, end) {
-                    LayerRow(title: "メモ", symbol: "note.text", tint: .indigo,
-                             value: displayed.notes.split(whereSeparator: \.isNewline).first.map(String.init))
-                }
+            if let place = AppleMaps.place(of: displayed) {
+                out.append(DetailTile(title: "場所", symbol: "mappin.and.ellipse", tint: .red, value: place.name, caption: place.address) { layer = .screen(.place) })
             }
-            if EventLayerScreen.infoCount(displayed, model: model) > 0 {
-                layer(.info, ev, parsed, start, end) { LayerRow(title: "そのほか", symbol: "ellipsis", tint: .gray) }
+            if let spec, !shift, !checklist, let def = SPEC_BY_ID[spec], SpecPanel.hasContent(spec, details: details) {
+                let quiz = occ.map { Departure.isClass($0.event) && ClassQuiz.on(ev, day: $0.start, time: model.time) != nil } ?? false
+                let line = [SpecPanel.headline(spec, details: details, fallback: start, model: model), quiz ? "小テスト" : nil].compactMap { $0 }.joined(separator: "・")
+                out.append(DetailTile(title: spec == .class ? "授業" : def.name, symbol: def.symbol, tint: def.tint, value: line.isEmpty ? "見る" : line,
+                                      caption: spec == .class ? details["period"]?.stringValue : nil) { layer = .screen(.type) })
+            }
+            let prep = EventLayerScreen.prepTasks(ev.id, model: model)
+            if !prep.isEmpty {
+                let done = prep.filter(\.isDone).count
+                out.append(DetailTile(title: "準備", symbol: "checklist", tint: .blue, value: done == prep.count ? "すべて完了" : "\(done)/\(prep.count)",
+                                      caption: prep.first { !$0.isDone }?.title, valueTint: done == prep.count ? .green : nil) { layer = .screen(.prep) })
+            }
+            if !model.isOtherPerson(displayed.calendarId) && end > model.now {
+                let n = noticeSummary(displayed.extra, standard: model.notifyMinutesBefore)
+                out.append(DetailTile(title: "通知", symbol: "bell.fill", tint: .pink, value: n.value, caption: n.caption) { quick = .notify })
+            }
+            if !shift, let emp = model.employer(displayed.employerId) {
+                out.append(DetailTile(title: "勤務先", symbol: "briefcase.fill", tint: .brown, value: emp.name))
             }
         }
+        if let r = ev.recurrence {
+            out.append(DetailTile(title: "繰り返し", symbol: "repeat", tint: .purple, value: EventLayerScreen.recurrenceText(r, model: model, until: false),
+                                  caption: r.until.map { "\(model.time.dayLabel($0))まで" }) { layer = .screen(.recurrence) })
+        }
+        if !struck, let source = ev.extra?["timeTree"], !source.isNull {
+            let name = source["calendarName"]?.stringValue ?? ""
+            out.append(DetailTile(title: "TimeTree", symbol: "leaf.fill", tint: .mint, value: name.isEmpty ? "取り込んだ予定" : name) { layer = .screen(.source) })
+        }
+        return out
     }
 
-    private func layer(_ kind: EventLayerScreen.Kind, _ ev: MTEvent, _ parsed: (masterId: String, originalStart: EpochMs)?, _ start: EpochMs, _ end: EpochMs, @ViewBuilder label: () -> LayerRow) -> some View {
-        NavigationLink {
-            EventLayerScreen(kind: kind, masterId: ev.id, originalStart: parsed?.originalStart, start: start, end: end)
-        } label: { label() }
+    /// まだ入れていない項目だけ
+    private func addChips(_ displayed: MTEvent, occ: EventOccurrence?, subKey: EpochMs?, ev: MTEvent, timed: Bool) -> DetailAddChips {
+        var items: [DetailAddChips.Item] = []
+        if displayed.notes.isEmpty { items.append(.init(title: "メモ", symbol: "note.text") { quick = .notes }) }
+        if AppleMaps.place(of: displayed) == nil { items.append(.init(title: "場所", symbol: "mappin.and.ellipse") { quick = .place }) }
+        if let occ, BelongingsList.eventItems(displayed, model: model, key: BelongingsList.key(occ)).isEmpty {
+            items.append(.init(title: "持ち物", symbol: "bag") { quick = .belongings })
+        }
+        if timed, SubSchedule.items(of: ev, originalStart: subKey).isEmpty {
+            items.append(.init(title: "詳細スケジュール", symbol: "list.bullet") { layer = .subSchedule })
+        }
+        if DetailLinksCard.read(displayed.extra).isEmpty { items.append(.init(title: "リンク", symbol: "link") { quick = .links }) }
+        return DetailAddChips(items: items)
+    }
+
+    /// 詳細スケジュールのタスクを済みにする・戻す
+    private func toggleSub(_ item: SubItem, _ ev: MTEvent, _ key: EpochMs?) {
+        guard let before = model.repo.event(ev.id) else { return }
+        var xs = SubSchedule.items(of: before, originalStart: key)
+        guard let i = xs.firstIndex(where: { $0.id == item.id }) else { return }
+        xs[i].done.toggle()
+        var e = before
+        e.extra = SubSchedule.write(xs, to: before, originalStart: key)
+        model.perform(nil, undo: { try model.repo.saveEvent(before, isNew: false) }) { try model.repo.saveEvent(e, isNew: false) }
     }
 }

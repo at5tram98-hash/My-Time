@@ -420,6 +420,7 @@ struct StudyPlanSection: View {
                 t.icon = "book"
                 t.category = task.category
                 t.extra = .object(["studyFor": .string(task.id), "color": task.extra?["color"] ?? .null])
+                t = TaskStartDefaults.applied(to: t, now: model.now)
                 try model.repo.saveTask(t, isNew: true)
                 created.append(t.id)
             }

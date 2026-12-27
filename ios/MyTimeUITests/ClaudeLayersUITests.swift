@@ -43,9 +43,12 @@ final class ClaudeLayersUITests: XCTestCase {
         into("給与", "shift-pay", expects: ["5,030円", "4,550円", "480円"])
         into("出発", "shift-departure", expects: ["に出発"])
         into("場所", "shift-place")
-        into("持ち物", "shift-bring")
+        into("確認する", "shift-bring")
         into("準備", "shift-prep", expects: ["制服を洗う"])
-        into("メモ", "shift-notes", expects: ["裏口"])
+        // メモは中身が見え、押すとその場の小さなシートで直せる
+        XCTAssertTrue(text("裏口").exists, "メモの中身が出ていない")
+        into("メモ", "shift-notes", back: false)
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3), "メモのシートが開かない")
     }
     func testClassLayers() {
         launch(["-tab", "calendar", "-calendarMode", "list"])
@@ -134,7 +137,8 @@ final class ClaudeLayersUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         drag(0.5, 0.25); shot("k-scroll")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "送ってもキーボードが閉じない")
-        into("持ち物", "k-bring")
+        app.buttons["editor.page.place"].tap(); sleep(1)
+        into("場所と移動", "k-place")
         shot("k-end")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "戻るとキーボードが出直す")
     }

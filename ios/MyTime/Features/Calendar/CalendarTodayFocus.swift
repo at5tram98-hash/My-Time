@@ -44,7 +44,7 @@ struct CalendarTodayFocus: View {
                         if !model.inbox.isEmpty {
                             StatusChip(symbol: "tray", label: "未割当", value: "\(model.inbox.count)", tint: .indigo) { router.open(.inbox) }
                         }
-                        StatusChip(symbol: "wand.and.stars", label: "計画", value: "", tint: .blue) { router.open(.planAssist) }
+                        StatusChip(symbol: "calendar.badge.exclamationmark", label: "重なりと空き", value: "", tint: .blue) { router.open(.planAssist) }
                     }
                     .padding(.vertical, 2)
                 }

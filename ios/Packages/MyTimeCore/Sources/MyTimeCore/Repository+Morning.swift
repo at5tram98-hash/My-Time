@@ -55,7 +55,10 @@ public extension Repository {
                     return (rank($0), $0.plannedStart ?? at, $0.id) < (rank($1), $1.plannedStart ?? at, $1.id)
                 }.first
             }
-            let steps = try routine.stepsForRun(selectedIDs: stepIDs)
+            // 画面で選んでいなければ、その日に決めておいた工程を使う（どの入口から始めても同じ）
+            let steps = try stepIDs == nil
+                ? routine.steps(on: at, choices: morningDaySteps(), time: time)
+                : routine.stepsForRun(selectedIDs: stepIDs)
             var run = MorningRun(id: newId(), startedAt: min(selected?.actualStart ?? at, at), steps: steps, taskID: selected?.id)
             // 以前から実行中のタスクを開いた場合も、未記録の工程時間は作らない。
             run.stepStartedAt = at
@@ -280,7 +283,7 @@ public extension Repository {
     }
 }
 
-private extension Repository {
+extension Repository {
     func startableMorningTask(_ id: String) throws -> MTTask {
         guard let task = task(id), task.specType == .morning, !task.isDone, !task.isCancelled, !task.isArchived else {
             throw RepositoryError("開始できる朝のタスクが見つかりません")

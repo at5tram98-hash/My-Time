@@ -500,17 +500,6 @@ struct TasksScreen: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("検索の文字を消す")
                     .transition(.scale.combined(with: .opacity))
-                } else {
-                    // アシスタント：話すように書くだけで予定・タスクに
-                    Button { router.open(.quickAdd) } label: {
-                        Image(systemName: "sparkles").font(.body.weight(.semibold))
-                            .foregroundStyle(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3D8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 32, height: 32).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("アシスタント")
-                    .accessibilityIdentifier("tasks.assistant")
-                    .transition(.scale.combined(with: .opacity))
                 }
             }
             .padding(.leading, 14).padding(.trailing, 8).frame(height: 48)
@@ -522,7 +511,6 @@ struct TasksScreen: View {
                 Button("新しいタスク", systemImage: "checklist") { router.open(.editor(EditorSeed(kind: .task))) }
                 Button("新しい予定", systemImage: "calendar") { router.open(.editor(EditorSeed(kind: .event))) }
                 Button("新しいチェックポイント", systemImage: "flag.checkered") { router.open(.checkpoint(nil)) }
-                Button("アシスタントで追加", systemImage: "sparkles") { router.open(.quickAdd) }
             } label: {
                 Image(systemName: "plus").font(.title3.weight(.semibold))
                     // 文字を入れると、＋が少し回って「この言葉で作る」に
@@ -631,7 +619,7 @@ struct TasksScreen: View {
     private func addQuick() {
         let name = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { quickFocused = false; return }
-        let t = MTTask.make(title: name, now: model.now, id: model.repo.newId())
+        let t = TaskStartDefaults.applied(to: MTTask.make(title: name, now: model.now, id: model.repo.newId()), now: model.now)
         let id = t.id
         if model.perform("「\(name)」を追加しました", undo: { try model.repo.deleteTask(id) }, { try model.repo.saveTask(t, isNew: true) }) {
             quickTitle = ""
@@ -732,7 +720,7 @@ struct TasksScreen: View {
 
     private var emptyHint: String {
         switch filter {
-        case .open, .inbox: return "下の＋か ✦ で、すぐに追加できます。"
+        case .open, .inbox: return "下の＋で、すぐに追加できます。"
         case .today: return "一覧で長押しして「今日やる」を選ぶと、今日に入れられます。"
         case .late: return "予定の時刻や締切を過ぎて終わっていないタスクがここに並びます。"
         case .flagged: return "一覧で左へなぞると、フラグを付けられます。"

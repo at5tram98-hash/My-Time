@@ -149,7 +149,7 @@ final class AppModel {
 
     func morningPlanning(on day: EpochMs) -> MorningPlanningResult {
         let day = time.startOfDay(day)
-        let routine = morning
+        let routine = morning(on: day)
         let estimate = routine.estimate()
         let occurrences = myEvents(from: time.addDays(day, -1), to: time.addDays(day, 1))
         return MorningAuto.planning(day: day, events: occurrences, tasks: tasks,
@@ -161,12 +161,15 @@ final class AppModel {
         let days = Array(Set(days.map { time.startOfDay($0) })).sorted()
         guard let first = days.first, let last = days.last else { return [:] }
         let occurrences = myEvents(from: time.addDays(first, -1), to: time.addDays(last, 1))
-        let routine = morning
-        let estimate = routine.estimate()
+        let usual = morning, choices = morningDaySteps
+        let usualEstimate = usual.estimate()
         return Dictionary(uniqueKeysWithValues: days.map { day in
+            // 工程を選んである日だけ見込みを計算し直す
+            let estimate = choices.ids(on: day, time: time) == nil ? usualEstimate
+                : usual.estimate(steps: usual.steps(on: day, choices: choices, time: time))
             let plan = MorningAuto.planning(day: day, events: occurrences, tasks: tasks,
                                             prepMinutes: estimate.minutes, unknownSteps: estimate.unknown,
-                                            bufferMinutes: routine.bufferMinutes, time: time)
+                                            bufferMinutes: usual.bufferMinutes, time: time)
             return (day, plan)
         })
     }
@@ -181,6 +184,9 @@ final class AppModel {
     /// 7日分。固定された朝はその開始を尊重し、生成分は同じ planning の開始で鳴らす。
     /// 実際に鳴らす起床アラーム（自動の計算に「この回だけ」の補正を重ねたもの。画面・アラーム・代わりの通知で共通）
     var autoWakeAlarms: [WakeAlarm] { WakeOverrides.apply(wakeCandidates, now: now, time: time) }
+
+    /// この時刻より後の起床（もう鳴った分も）。起きたかの確認に使う
+    func wakeAlarms(since: EpochMs) -> [WakeAlarm] { WakeOverrides.apply(wakeCandidates, now: since, time: time) }
 
     /// 編集に出すのは、残っている自動の回か、時刻を後へ動かした回。
     var autoWakeAlarmsComputed: [WakeAlarm] {
@@ -212,7 +218,6 @@ final class AppModel {
         let days = (0..<7).map { time.addDays(today, $0) }
         let planned = morningPlanning(for: days)
         let routine = morning
-        let duration = max(0, routine.estimate().minutes)
         var plans: [MorningPlan] = []
         for day in days {
             guard rules.allows(day, time: time) else { continue }
@@ -225,6 +230,7 @@ final class AppModel {
                 .sorted { ($0.plannedStart ?? 0, $0.id) < ($1.plannedStart ?? 0, $1.id) }.first
             var plan = planned[day]?.plan
             if let fixed, let start = fixed.plannedStart {
+                let duration = max(0, morning(on: day).estimate().minutes)
                 if plan == nil {
                     let anchor = MorningAnchor(id: "manual:\(fixed.id)", kind: .task, title: fixed.title,
                                                start: fixed.plannedEnd ?? start, travelMinutes: 0)
@@ -265,7 +271,8 @@ final class AppModel {
     }
 
     private func placeMornings() -> Bool {
-        let estimate = morning.estimate()
+        let usual = morning, choices = morningDaySteps
+        let usualEstimate = usual.estimate()
         var changed = false
         do {
             changed = try repo.preserveLegacyAutoMornings(time: time)
@@ -278,6 +285,8 @@ final class AppModel {
             let buffer = morning.bufferMinutes
             for offset in 0..<7 {
                 let day = time.addDays(first, offset)
+                let estimate = choices.ids(on: day, time: time) == nil ? usualEstimate
+                    : usual.estimate(steps: usual.steps(on: day, choices: choices, time: time))
                 // 前日から続く予定も衝突判定に含める。
                 let lo = time.addDays(day, -1), hi = time.addDays(day, 1)
                 let occurrences = all.filter { $0.start < hi && $0.end > lo }
@@ -325,7 +334,8 @@ final class AppModel {
 
     /// 書き込みを行い、失敗したら理由を表示する（入力・データはそのまま）
     @discardableResult
-    func perform(_ message: String? = nil, undo: (() throws -> Void)? = nil, _ body: () throws -> Void) -> Bool {
+    func perform(_ message: String? = nil, sound: SoundEffect? = nil, undo: (() throws -> Void)? = nil, _ body: () throws -> Void) -> Bool {
+        let before = SoundSnapshot(self)
         let started = DispatchTime.now().uptimeNanoseconds
         defer { PerfLog.save.notice("perform \(Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000, format: .fixed(precision: 1), privacy: .public)ms") }
         do {
@@ -336,18 +346,26 @@ final class AppModel {
             LiveActivityCoordinator.shared.refresh(model: self)
             // 取り消せる操作だけを覚えておく（知らせは表示しない）
             if let undo {
-                toast = Toast(text: message ?? "直前の変更", undo: { [weak self] in self?.perform { try undo() } })
+                toast = Toast(text: message ?? "直前の変更", undo: { [weak self] in self?.perform(sound: .undo) { try undo() } })
             } else {
                 // 取り消せない変更をしたあとに、それより前の変更を振って戻さない（後の記録を巻き戻してしまう）
                 toast = nil
             }
+            if let effect = sound ?? before.effect(to: SoundSnapshot(self), allDone: todayAllDone) { SoundBox.play(effect) }
             return true
         } catch {
             errorMessage = Self.reason(error)
+            SoundBox.play(.error)
             if !(error is RepositoryError) { Diagnostics.failure("save", error, context: "保存") }
             reload()
             return false
         }
+    }
+
+    /// 今日のタスクをすべて終えたか（2つ以上あるときだけ。1つを終えたときは「完了」の音）
+    private var todayAllDone: Bool {
+        let today = tasks.filter { !$0.isArchived && !$0.isCancelled && $0.plannedStart.map { time.isSameDay($0, now) } == true }
+        return today.count > 1 && today.allSatisfy(\.isDone)
     }
 
     /// 画面に出す失敗の理由。保存先など iOS のエラーの文（英語の長い文）はそのまま出さない

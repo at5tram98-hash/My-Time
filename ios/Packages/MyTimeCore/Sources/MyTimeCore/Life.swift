@@ -57,8 +57,13 @@ public struct CleaningItem: Codable, Hashable, Sendable, Identifiable {
     public var frequency: CleanFrequency?
     public var lastDone: EpochMs?
     public var estimatedMinutes: Int?
+    /// やり方（1行ずつ）・使う物・メモ。古いデータには無い
+    public var steps: [String]?
+    public var tools: [String]?
+    public var note: String?
     public init(id: String = UUID().uuidString, name: String, frequency: CleanFrequency? = nil, lastDone: EpochMs? = nil,
-                estimatedMinutes: Int? = nil) {
+                estimatedMinutes: Int? = nil, steps: [String]? = nil, tools: [String]? = nil, note: String? = nil) {
+        self.steps = steps; self.tools = tools; self.note = note
         self.id = id; self.name = name; self.frequency = frequency; self.lastDone = lastDone
         self.estimatedMinutes = estimatedMinutes
     }

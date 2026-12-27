@@ -68,6 +68,12 @@ func displayState(_ s: MyTimeActivityAttributes.ContentState, stale: Bool) -> My
     return x
 }
 
+/// 実行中のタスクの予定の終わり。まだ来ていなければ、経過ではなく残りを数える（一時停止中・過ぎたあとは経過）
+func remainingEnd(_ s: MyTimeActivityAttributes.ContentState) -> Date? {
+    guard s.pausedElapsed == nil, let e = s.plannedEnd, e > .now else { return nil }
+    return e
+}
+
 /// 時刻（アプリの表示と同じ「9:05」の形）
 func clockText(_ d: Date) -> String {
     let c = Calendar.current.dateComponents([.hour, .minute], from: d)
@@ -97,6 +103,7 @@ func kindLabel(_ k: String, _ p: Phase, _ s: MyTimeActivityAttributes.ContentSta
 
 /// 段階の言葉（色だけに頼らない）
 func phaseLabel(_ k: String, _ p: Phase, _ s: MyTimeActivityAttributes.ContentState) -> String {
+    if s.layout == "bring" { return p == .before ? "出発まで" : "出発" }
     switch p {
     case .before: return k == "shift" ? "出勤まで" : k == "transit" ? "出発まで" : k == "classNext" || k == "event" ? "開始まで" : "あと"
     case .started:
@@ -105,7 +112,7 @@ func phaseLabel(_ k: String, _ p: Phase, _ s: MyTimeActivityAttributes.ContentSt
     case .active: return k == "shift" ? "勤務中" : k == "classNext" ? "授業中" : k == "transit" ? "移動中" : k == "event" ? "終わるまで" : "進行中"
     case .due: return k == "shift" ? "出勤" : k == "transit" ? "出発" : k == "checkpoint" ? "予定の" : "開始"
     case .ended: return ""  // 右の「終了」だけにする（同じ言葉を2つ並べない）
-    case .run: return k == "study" ? "集中" : "経過"
+    case .run: return remainingEnd(s) != nil ? "残り" : s.pausedElapsed != nil ? "ここまで" : "経過"
     }
 }
 
@@ -254,6 +261,8 @@ struct TimeValue: View {
         case .run:
             if let paused = state.pausedElapsed {
                 Text(Duration.seconds(paused).formatted(.time(pattern: paused >= 3600 ? .hourMinute : .minuteSecond)))
+            } else if let end = remainingEnd(state) {
+                MinuteCountdown(from: .now, to: end, compact: compact)
             } else if let from = state.elapsedFrom {
                 MinuteStopwatch(from: from, compact: compact)
             } else { Text("—") }
@@ -302,6 +311,8 @@ struct TimeProgressBar: View {
         Group {
             if p.inProgress, let s = state.countdownTo, let e = state.endsAt, e > s {
                 ProgressView(timerInterval: s...e, countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
+            } else if p == .run, let s = state.startedAt, let e = remainingEnd(state), e > s {
+                ProgressView(timerInterval: s...e, countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
             } else if p == .before, let to = state.countdownTo, to > .now {
                 ProgressView(timerInterval: to.addingTimeInterval(-3600)...to, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
             }
@@ -319,6 +330,9 @@ struct TimeRing: View {
     var body: some View {
         let p = phase(state, stale: stale)
         if p.inProgress, let s = state.countdownTo, let e = state.endsAt, e > s {
+            ProgressView(timerInterval: s...e, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
+                .progressViewStyle(.circular).tint(accent(state)).frame(width: 18, height: 18)
+        } else if p == .run, let s = state.startedAt, let e = remainingEnd(state), e > s {
             ProgressView(timerInterval: s...e, countsDown: true) { EmptyView() } currentValueLabel: { EmptyView() }
                 .progressViewStyle(.circular).tint(accent(state)).frame(width: 18, height: 18)
         }
@@ -424,58 +438,224 @@ struct LegsList: View {
     }
 }
 
+// MARK: - 種類ごとの配置
+
+/// 何を主役にするか。種類ごとに、いちばん知りたいものが違う
+enum LiveLayout: String {
+    /// 持ち物（残りの品）・移動（いつどこから乗るか）・実行中（名前と残り）・工程（朝・夜・清掃：いまの1つ）
+    case bring, transit, running, steps
+    /// 授業（教室）・勤務（出勤と退勤）・ふつうの予定（名前と場所）・時刻の合図
+    case lesson, shift, event, mark
+}
+
+/// 配置を決める。前の版が作った表示（layout が無い）は、種類と中身から決める
+func liveLayout(_ k: String, _ s: MyTimeActivityAttributes.ContentState) -> LiveLayout {
+    if s.layout == "night" { return .steps }
+    if let l = s.layout.flatMap({ LiveLayout(rawValue: $0) }) { return l }
+    if let total = s.progressTotal, total > 0 { return .steps }
+    switch k {
+    case "classNext": return .lesson
+    case "shift": return .shift
+    case "transit": return .transit
+    case "event": return .event
+    case "task", "study", "cleaning": return .running
+    default: return .mark
+    }
+}
+
+/// 持ち物の残り（丸と名前。2列）
+struct BringList: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var limit = 4
+    var body: some View {
+        let all = state.items ?? []
+        let shown = Array(all.prefix(limit))
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(stride(from: 0, to: shown.count, by: 2)), id: \.self) { i in
+                HStack(spacing: 10) {
+                    item(shown[i])
+                    if i + 1 < shown.count { item(shown[i + 1]) } else { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+    private func item(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "circle").font(.caption).foregroundStyle(accent(state))
+            Text(name).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 工程の区切りの見える帯（済み・スキップ・いま・これから）。多いときは1本の帯
+struct StepSegments: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var body: some View {
+        let total = state.progressTotal ?? 0, done = state.progressDone ?? 0
+        if total > 1 && total <= 14 {
+            HStack(spacing: 3) {
+                ForEach(0..<total, id: \.self) { i in
+                    Capsule().fill(i < done ? accent(state) : i == done ? accent(state).opacity(0.55) : Color.secondary.opacity(0.25))
+                }
+            }
+            .frame(height: 5)
+        } else {
+            StepProgress(state: state)
+        }
+    }
+}
+
+/// 操作のボタンの列。朝・夜は 一時停止・スキップ・完了、実行中は 一時停止・完了
+struct LiveButtons: View {
+    var kind: String
+    var state: MyTimeActivityAttributes.ContentState
+    var phase: Phase
+    /// ダイナミックアイランド（低い）
+    var small = false
+
+    var body: some View {
+        if phase == .run, let token = state.token {
+            let paused = state.pausedElapsed != nil
+            if state.canComplete {
+                HStack(spacing: 8) {
+                    if state.layout == "night" {
+                        Button(intent: NightStepIntent(action: "pause:\(token)")) { pauseMark(paused) }.tint(.gray)
+                        Button(intent: NightStepIntent(action: "skip:\(token)")) { wide("スキップ", nil) }.tint(.gray)
+                        Button(intent: NightStepIntent(action: "complete:\(token)")) { wide("完了", "checkmark") }.tint(accent(state))
+                    } else {
+                        Button(intent: MorningStepIntent(action: "pause:\(token)")) { pauseMark(paused) }.tint(.gray)
+                        Button(intent: MorningStepIntent(action: "skip:\(token)")) { wide("スキップ", nil) }.tint(.gray)
+                        Button(intent: MorningStepIntent(action: "complete:\(token)")) { wide("完了", "checkmark") }.tint(accent(state))
+                    }
+                }
+                .modifier(LiveButtonLook(small: small))
+            } else if kind == "task" || kind == "study" {
+                HStack(spacing: 8) {
+                    if state.canPause == true {
+                        Button(intent: TaskPauseIntent(taskId: token, resume: paused)) { wide(paused ? "再開" : "一時停止", paused ? "play.fill" : "pause.fill") }.tint(.gray)
+                    }
+                    Button(intent: FinishTaskIntent(taskId: token)) { wide("完了", "checkmark") }.tint(accent(state))
+                }
+                .modifier(LiveButtonLook(small: small))
+            }
+        }
+    }
+
+    private func pauseMark(_ paused: Bool) -> some View {
+        Image(systemName: paused ? "play.fill" : "pause.fill").accessibilityLabel(paused ? "再開" : "一時停止")
+    }
+    @ViewBuilder
+    private func wide(_ title: String, _ symbol: String?) -> some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).imageScale(.small) }
+            Text(title)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct LiveButtonLook: ViewModifier {
+    var small: Bool
+    func body(content: Content) -> some View {
+        content.font((small ? Font.caption : .subheadline).weight(.semibold)).lineLimit(1).buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+    }
+}
+
+/// 工程の数と次（「全11工程中 4工程目」「次：着替え」）
+struct StepCountLine: View {
+    var kind: String
+    var state: MyTimeActivityAttributes.ContentState
+    var short = false
+    var body: some View {
+        let total = state.progressTotal ?? 0, done = state.progressDone ?? 0
+        HStack(spacing: 6) {
+            Text(!state.canComplete ? "\(done)/\(total)" : short ? "\(min(total, done + 1))/\(total)" : "全\(total)工程中 \(min(total, done + 1))工程目")
+                .fontWeight(.semibold).monospacedDigit().contentTransition(.numericText()).fixedSize()
+            if let sk = skippedText(state) { Text(sk).foregroundStyle(.secondary).fixedSize() }
+            Spacer(minLength: 4)
+            if let n = state.next {
+                Text("次：\(n)").foregroundStyle(.secondary).lineLimit(1).id(n).transition(.push(from: .bottom))
+            }
+        }
+        .font(.caption)
+    }
+}
+
 // MARK: - 拡張表示の下段
 
+/// 開いたダイナミックアイランドの下。高さに限りがある（はみ出すと切れる）ので、3段までにする
 struct ExpandedBottom: View {
     var kind: String
     var state: MyTimeActivityAttributes.ContentState
     var stale: Bool
     var body: some View {
         let p = phase(state, stale: stale)
-        // ダイナミックアイランドは高さに限りがある（はみ出すと切れる）。
-        // 補足の行・進み具合・最後の1つ（区間か「いま／次」と経路、またはボタンの1列）、の3段までにする
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if state.headline != nil { Text(state.title).font(.subheadline.weight(.semibold)).lineLimit(1).layoutPriority(1) }
-                if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
-                Spacer(minLength: 0)
-                // 次の工程は補足の行の右に置く（1行増やすと、下の「完了」のボタンが切れる）
-                if let n = state.next {
-                    Text("次：\(n)").font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-                        .id(n).transition(.push(from: .bottom))
-                }
-                if let st = statusText(state, p) { LiveStatusPill(text: st) }
-            }
-            if let done = state.progressDone, let total = state.progressTotal, total > 0 {
-                HStack(spacing: 8) {
-                    StepProgress(state: state)
-                    if let sk = skippedText(state) { Text(sk).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).fixedSize() }
-                    Text(kind == "morning" ? "\(min(total, done + 1))/\(total)" : "\(done)/\(total)").font(.caption.weight(.semibold)).monospacedDigit()
-                        .contentTransition(.numericText()).fixedSize()
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            if p == .ended {
+                titleLine(p)
+                if let t = endedText(kind, p, state) { Text(t).font(.footnote).foregroundStyle(.secondary) }
             } else {
-                TimeProgressBar(state: state, stale: stale)
-            }
-            if let legs = state.legs, !legs.isEmpty, p != .ended {
-                // 経路は区間の右に置き、行を増やさない
-                HStack(spacing: 8) {
-                    LegsList(state: state, limit: 2)
-                    LiveLinkButton(state: state, phase: p, iconOnly: true)
+                switch liveLayout(kind, state) {
+                case .bring:
+                    BringList(state: state, limit: 4)
+                    TimeProgressBar(state: state, stale: stale)
+                case .steps:
+                    StepSegments(state: state)
+                    StepCountLine(kind: kind, state: state, short: true)
+                    LiveButtons(kind: kind, state: state, phase: p, small: true)
+                case .running:
+                    if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
+                    TimeProgressBar(state: state, stale: stale)
+                    LiveButtons(kind: kind, state: state, phase: p, small: true)
+                case .transit:
+                    titleLine(p)
+                    if (state.legs ?? []).isEmpty {
+                        TimeProgressBar(state: state, stale: stale)
+                        lineRow(p)
+                    } else {
+                        HStack(spacing: 8) {
+                            LegsList(state: state, limit: 2)
+                            LiveLinkButton(state: state, phase: p, iconOnly: true)
+                        }
+                    }
+                case .shift:
+                    ShiftSpan(state: state, stale: stale)
+                    lineRow(p)
+                case .lesson, .event, .mark:
+                    titleLine(p)
+                    TimeProgressBar(state: state, stale: stale)
+                    lineRow(p)
                 }
-            } else if state.progressTotal == nil, p != .ended {
-                lineRow(p)
             }
-            buttons(p)
         }
         .labelStyle(LiveLabelStyle())
         .padding(.horizontal, 4)
     }
 
+    /// 名前（中央に別のものを出しているとき）と時刻・状態
+    private func titleLine(_ p: Phase) -> some View {
+        HStack(spacing: 6) {
+            if mainText(kind, p, state) != nil { Text(state.title).font(.subheadline.weight(.semibold)).lineLimit(1).layoutPriority(1) }
+            if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
+            Spacer(minLength: 0)
+            if let st = statusText(state, p) { LiveStatusPill(text: st) }
+        }
+    }
+
     /// 「いま／次」の行。経路・会議のボタンは同じ行の右に置く（別の行にすると高さの上限を超える）
     @ViewBuilder
-    private func lineRow(_ p: Phase) -> some View {
+    private func lineRow(_ p: Phase) -> some View { LiveLineRow(state: state, phase: p) }
+}
+
+/// 「いま／次」か、この後の予定。右に経路・会議のボタン
+struct LiveLineRow: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var phase: Phase
+    var body: some View {
         let hasSub = state.subNow != nil || state.subNext != nil
-        if hasSub || state.after != nil || liveLink(state, p) != nil {
+        if hasSub || state.after != nil || liveLink(state, phase) != nil {
             HStack(spacing: 8) {
                 if hasSub {
                     SubScheduleLine(state: state)
@@ -483,38 +663,38 @@ struct ExpandedBottom: View {
                     AfterLine(state: state)
                     Spacer(minLength: 0)
                 }
-                LiveLinkButton(state: state, phase: p)
+                LiveLinkButton(state: state, phase: phase)
             }
         }
     }
+}
 
-    /// ボタンは1列だけ（朝の工程 → タスクの完了 の順に1つを選ぶ）
-    @ViewBuilder
-    private func buttons(_ p: Phase) -> some View {
-        if state.canComplete, let token = state.token, p == .run {
-            HStack(spacing: 8) {
-                Button(intent: MorningStepIntent(action: "back:\(token)")) { Image(systemName: "chevron.backward").accessibilityLabel("前の工程へ") }
-                    .tint(.gray)
-                Button(intent: MorningStepIntent(action: "skip:\(token)")) { Label("スキップ", systemImage: "forward.end").frame(maxWidth: .infinity) }
-                    .tint(.gray)
-                Button(intent: MorningStepIntent(action: "complete:\(token)")) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                    .tint(accent(state))
+/// 勤務：出勤と退勤の時刻を左右に、その間を帯でつなぐ
+struct ShiftSpan: View {
+    var state: MyTimeActivityAttributes.ContentState
+    var stale: Bool
+    var body: some View {
+        if let s = state.countdownTo {
+            HStack(spacing: 12) {
+                edge("出勤", s, .leading)
+                TimeProgressBar(state: state, stale: stale).frame(maxWidth: .infinity)
+                if let e = state.endsAt, e > s { edge("退勤", e, .trailing) }
             }
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .buttonStyle(.borderedProminent)
-        } else if (kind == "task" || kind == "study"), let tid = state.token, p == .run {
-            Button(intent: FinishTaskIntent(taskId: tid)) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                .tint(accent(state)).buttonStyle(.borderedProminent).font(.caption.weight(.semibold))
         }
+    }
+    private func edge(_ label: String, _ d: Date, _ side: HorizontalAlignment) -> some View {
+        VStack(alignment: side, spacing: 0) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(clockText(d)).font(.system(.title3, design: .rounded).weight(.semibold)).monospacedDigit()
+        }
+        .fixedSize()
     }
 }
 
 // MARK: - ロック画面
 
 /// ロック画面の表示は高さ160ptまで（超えると下が切れる）。
-/// 上段（種類・名前・時刻／残り）→ いちばん大事な1つ → 時間の帯 → 次の1行かボタン、の順にそろえる。
-/// 区間のある移動は、乗る所を上段に入れて区間の2行を主役にする
+/// 上の1行（種類・状態・残りの名前）と右の時間は共通。その下は、種類ごとに主役を変える
 struct LockScreenView: View {
     var kind: String
     var state: MyTimeActivityAttributes.ContentState
@@ -522,23 +702,12 @@ struct LockScreenView: View {
 
     var body: some View {
         let p = phase(state, stale: stale)
-        let hasLegs = p != .ended && !(state.legs ?? []).isEmpty
         VStack(alignment: .leading, spacing: 6) {
-            header(p, hasLegs: hasLegs)
-            if !hasLegs { headlineRow(p) }
-            progress(p)
-            if hasLegs {
-                HStack(spacing: 8) {
-                    LegsList(state: state, limit: 2)
-                    LiveLinkButton(state: state, phase: p, iconOnly: true)
-                }
-            } else if p != .ended {
-                if state.subNow == nil && state.subNext == nil { AfterLine(state: state) } else { SubScheduleLine(state: state) }
-            }
-            buttons(p)
+            header(p)
+            if p == .ended { ended(p) } else { content(p) }
         }
         .labelStyle(LiveLabelStyle())
-        .padding(.horizontal, 14).padding(.vertical, 12)
+        .padding(.horizontal, 16).padding(.vertical, 12)
         // 文字を大きくしている iPhone でも160ptに収める
         .dynamicTypeSize(...DynamicTypeSize.large)
         .animation(.spring(response: 0.5, dampingFraction: 0.8), value: state)
@@ -547,95 +716,98 @@ struct LockScreenView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func header(_ p: Phase, hasLegs: Bool) -> some View {
-        let name = hasLegs ? (state.headline ?? state.title) : state.title
-        let caption = hasLegs && state.headline != nil ? state.title : kindLabel(kind, p, state)
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: p == .ended ? "checkmark" : state.symbol)
-                .font(.title3)
-                .foregroundStyle(.white)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 36, height: 36)
-                .background(accent(state).gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(caption).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-                    if let st = statusText(state, p) { LiveStatusPill(text: st) }
-                }
-                Text(name).font(.headline).lineLimit(1).minimumScaleFactor(0.85)
-                    .id(name)
-                    .transition(.push(from: .bottom))
-                if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
-            }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 0) {
-                if p != .ended { Text(phaseLabel(kind, p, state)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit() }
-                TimeValue(state: state, stale: stale)
-                    .font(.title3.weight(.bold)).monospacedDigit()
-                    .foregroundStyle(p == .ended || state.pausedElapsed != nil ? Color.secondary : accent(state))
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(maxWidth: 110, alignment: .trailing)
-            }
+    private func header(_ p: Phase) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: p == .ended ? "checkmark.circle.fill" : state.symbol)
+                .font(.footnote.weight(.semibold)).foregroundStyle(accent(state)).contentTransition(.symbolEffect(.replace))
+            Text(kindLabel(kind, p, state)).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+            if let st = statusText(state, p), st != kindLabel(kind, p, state) { LiveStatusPill(text: st) }
+            Spacer(minLength: 6)
+            if p != .ended { Text(phaseLabel(kind, p, state)).font(.footnote).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
+        }
+        .frame(height: 18)
+    }
+
+    /// 主役の文字と、右に残り・経過
+    private func hero(_ text: String, _ p: Phase, size: CGFloat = 26) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(text).font(.system(size: size, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.65)
+                .id(text).transition(.push(from: .bottom))
+            Spacer(minLength: 0)
+            TimeValue(state: state, stale: stale)
+                .font(.system(size: 24, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(state.pausedElapsed != nil ? Color.secondary : accent(state))
+                .multilineTextAlignment(.trailing).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: 124, alignment: .trailing)
         }
     }
 
-    /// いちばん大事な情報を大きく（授業の教室・バイトの出勤時刻・清掃の場所）。右に経路・会議のボタン
-    @ViewBuilder
-    private func headlineRow(_ p: Phase) -> some View {
-        let text = mainText(kind, p, state)
-        if text != nil || liveLink(state, p) != nil {
-            HStack(spacing: 8) {
-                if let h = text {
-                    Text(h).font(.system(size: 26, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6)
-                        .id(h)
-                        .transition(.asymmetric(insertion: .push(from: .bottom), removal: .push(from: .bottom)))
-                }
-                Spacer(minLength: 0)
-                LiveLinkButton(state: state, phase: p)
-            }
+    /// 補足の1行（名前・時刻）
+    private func caption(_ name: String?, _ detail: String?) -> some View {
+        HStack(spacing: 8) {
+            if let name { Text(name).font(.subheadline.weight(.semibold)).lineLimit(1).layoutPriority(1) }
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
         }
     }
 
     @ViewBuilder
-    private func progress(_ p: Phase) -> some View {
-        if let done = state.progressDone, let total = state.progressTotal, total > 0 {
-            StepProgress(state: state)
-            HStack {
-                Text(kind == "morning" ? "全\(total)工程中 \(min(total, done + 1))工程目" : "\(done)/\(total)").font(.caption.weight(.semibold)).monospacedDigit()
-                    .contentTransition(.numericText())
-                if let sk = skippedText(state) { Text("（\(sk)）").font(.caption).foregroundStyle(.secondary) }
-                if let n = state.next { Text("次：\(n)").font(.caption).foregroundStyle(.secondary).lineLimit(1).id(n).transition(.push(from: .bottom)) }
-                Spacer()
+    private func content(_ p: Phase) -> some View {
+        let main = mainText(kind, p, state)
+        switch liveLayout(kind, state) {
+        case .bring:
+            hero(state.headline ?? state.title, p)
+            if (state.items ?? []).isEmpty { caption(nil, state.detail) } else {
+                BringList(state: state)
+                TimeProgressBar(state: state, stale: stale)
             }
-        } else if p == .ended {
-            if let t = endedText(kind, p, state) { Text(t).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
-        } else {
-            // 時間の帯（開始前は縮み、進行中は伸びる。OS が動かすので、アプリが止まっていても進む）
+        case .steps:
+            hero(state.headline ?? state.title, p)
+            StepSegments(state: state)
+            StepCountLine(kind: kind, state: state)
+            LiveButtons(kind: kind, state: state, phase: p)
+        case .running:
+            hero(state.title, p, size: 22)
+            TimeProgressBar(state: state, stale: stale)
+            if let d = state.detail { Text(d).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+            LiveButtons(kind: kind, state: state, phase: p)
+        case .transit:
+            hero(main ?? state.title, p, size: (state.legs ?? []).isEmpty ? 28 : 22)
+            if (state.legs ?? []).isEmpty {
+                caption(main == nil ? nil : state.title, state.detail)
+                TimeProgressBar(state: state, stale: stale)
+                LiveLineRow(state: state, phase: p)
+            } else {
+                caption(main == nil ? nil : state.title, state.detail)
+                HStack(spacing: 8) {
+                    LegsList(state: state, limit: 2)
+                    LiveLinkButton(state: state, phase: p, iconOnly: true)
+                }
+            }
+        case .lesson:
+            hero(main ?? state.title, p, size: 28)
+            caption(main == nil ? nil : state.title, state.detail)
+            TimeProgressBar(state: state, stale: stale)
+            LiveLineRow(state: state, phase: p)
+        case .shift:
+            hero(state.title, p, size: 22)
+            ShiftSpan(state: state, stale: stale)
+            LiveLineRow(state: state, phase: p)
+        case .event:
+            hero(state.title, p, size: 24)
+            caption(main, state.detail)
+            TimeProgressBar(state: state, stale: stale)
+            LiveLineRow(state: state, phase: p)
+        case .mark:
+            hero(main ?? state.title, p, size: 32)
+            caption(main == nil ? nil : state.title, state.detail)
             TimeProgressBar(state: state, stale: stale)
         }
     }
 
+    /// 終わったあと：名前と終わった時刻だけ
     @ViewBuilder
-    private func buttons(_ p: Phase) -> some View {
-        if (kind == "task" || kind == "study"), let tid = state.token, p == .run {
-            Button(intent: FinishTaskIntent(taskId: tid)) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                .tint(accent(state)).buttonStyle(.borderedProminent).font(.subheadline.weight(.semibold))
-        } else if state.canComplete, let token = state.token, p == .run {
-            HStack(spacing: 8) {
-                Button(intent: MorningStepIntent(action: "pause:\(token)")) {
-                    Image(systemName: state.pausedElapsed != nil ? "play.fill" : "pause.fill")
-                        .accessibilityLabel(state.pausedElapsed != nil ? "再開" : "一時停止")
-                }
-                .tint(.gray)
-                Button(intent: MorningStepIntent(action: "skip:\(token)")) { Label("スキップ", systemImage: "forward.end").frame(maxWidth: .infinity) }
-                    .tint(.gray)
-                Button(intent: MorningStepIntent(action: "complete:\(token)")) { Label("完了", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                    .tint(accent(state))
-            }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-        }
+    private func ended(_ p: Phase) -> some View {
+        Text(state.title).font(.title3.weight(.semibold)).lineLimit(1)
+        if let t = endedText(kind, p, state) { Text(t).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
     }
 }

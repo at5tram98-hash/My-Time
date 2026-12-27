@@ -44,7 +44,7 @@ final class ClaudeTourUITests: XCTestCase {
             app.launchArguments = ["-inMemory", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-route", "subSchedule"] + (dark ? ["-AppleInterfaceStyle", "Dark"] : [])
             app.launch(); sleep(4)
             shot("sub-\(tag)-0-detail")
-            let preview = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "研究発表会", "から")).firstMatch
+            let preview = app.staticTexts["詳細スケジュール"].firstMatch
             guard preview.waitForExistence(timeout: 3) else { shot("no-preview"); continue }
             preview.tap(); sleep(2); shot("sub-\(tag)-1-open")
             app.swipeUp(); sleep(1); shot("sub-\(tag)-2-scrolled")

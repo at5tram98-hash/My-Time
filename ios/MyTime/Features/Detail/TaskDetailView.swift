@@ -1,7 +1,8 @@
 import SwiftUI
 import MyTimeCore
 
-/// タスクの詳細（純正リマインダー・時計にならい、上に状態、真ん中に大きな操作、下に詳しい情報）。
+/// タスクの詳細。上に状態と大きな操作、下に項目ごとのカード（ヘルスケアのような並び）。
+/// まだ入れていない項目は、いちばん下の札から足す。大きな編集の画面は右上の「編集」だけで開く。
 /// 1つの行に複数のボタンを並べない（行全体が反応してしまうため）。ボタンはそれぞれ独立した形にする。
 struct TaskDetailView: View {
     @Environment(\.myTimeBeta) private var beta
@@ -13,9 +14,20 @@ struct TaskDetailView: View {
     @State private var confirmDelete = false
     @State private var feedback = 0
     @State private var editActualStart = false
+    /// カードを押して進む先
+    @State private var layer: Layer?
+    /// その場で直す小さなシート
+    @State private var quick: QuickEditKind?
+    /// 時刻のないタスクを予定に変えるときの日時
+    @State private var convertTime = false
     /// 削除して閉じるまでの間に見せておくタスク（閉じる途中で「見つかりません」に変わらないように）
     @State private var leaving: MTTask?
     @FocusState private var subFocused: Bool
+
+    private enum Layer: Hashable {
+        case screen(TaskLayerScreen.Kind)
+        case belongings
+    }
 
     var body: some View {
         NavigationStack {
@@ -60,6 +72,15 @@ struct TaskDetailView: View {
                             if task.kind == .do && task.specType != .morning && task.specType != .cleaning {
                                 Button(task.status == .notStarted ? "すでに始めています" : "実際の開始時刻を修正", systemImage: "clock.arrow.circlepath") { editActualStart = true }
                             }
+                            if !task.isDone && (task.plannedStart != nil || task.checkAt != nil) {
+                                Button("時間をずらす", systemImage: "arrow.left.arrow.right") { router.open(.shift(.task(task.id))) }
+                            }
+                            if ConversionRule.refusal(task) == nil {
+                                Button("予定に変える", systemImage: "calendar") {
+                                    // 時刻が決まっていなければ、先に日時だけ聞く
+                                    if ConversionRule.times(task, time: model.time) == nil { convertTime = true } else { model.convertToEvent(taskId: task.id, router: router) }
+                                }
+                            }
                             Divider()
                             Button(task.kind == .check ? "確認を削除" : "タスクを削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         } label: { Image(systemName: "ellipsis") }
@@ -67,6 +88,18 @@ struct TaskDetailView: View {
                     }
                 }
                 .sensoryFeedback(.success, trigger: feedback)
+                .navigationDestination(item: $layer) { l in
+                    switch l {
+                    case .screen(let kind): TaskLayerScreen(kind: kind, taskId: task.id)
+                    case .belongings:
+                        let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
+                        BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
+                    }
+                }
+                .sheet(item: $quick) { kind in QuickEditSheet(kind: kind, target: .task(task.id)).environment(model) }
+                .sheet(isPresented: $convertTime) {
+                    ConvertTimeSheet(task: task) { s, e in model.convertToEvent(taskId: task.id, start: s, end: e, router: router) }.environment(model)
+                }
                 .alert(task.kind == .check ? "この確認を削除しますか？" : "このタスクを削除しますか？", isPresented: $confirmDelete) {
                     Button("削除", role: .destructive) {
                         let snapshot = task
@@ -102,7 +135,8 @@ struct TaskDetailView: View {
         }
     }
 
-    static let noProgress: Set<SpecTypeId> = [.shopping, .chores, .belongings, .payment, .paperwork, .cooking, .morning, .cleaning]
+    static let noProgress: Set<SpecTypeId> = [.shopping, .chores, .belongings, .payment, .paperwork, .cooking, .morning, .cleaning,
+                                               .breakfast, .lunch, .dinner, .bath, .medicine]
 
     @ViewBuilder
     private func form(_ task: MTTask, now: EpochMs) -> some View {
@@ -158,6 +192,14 @@ struct TaskDetailView: View {
                                 .contentTransition(.numericText())
                                 .accessibilityLabel("作業した時間 \(formatDuration(worked))")
                         }
+                        Button { router.openRunning(taskId: task.id) } label: {
+                            Label("実行中の画面", systemImage: "timer").font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                                .background(Capsule().fill(Color.green.opacity(0.14)))
+                                .foregroundStyle(.green)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -179,67 +221,19 @@ struct TaskDetailView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
-            // 遅れているときだけ「ずらす」
-            if delay.delayed && !task.isDone {
+            // 時間を決めたまだのタスク：変更前と変更後を見ながらずらす
+            if !task.isDone && task.status == .notStarted, task.plannedStart != nil || task.checkAt != nil {
                 Section {
-                    Label("予定より\(lateText(delay.overMinutes))遅れています", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).font(.subheadline.weight(.semibold))
-                    Menu {
-                        Button("今から始める", systemImage: "play") { shift(task, toStart: ((now / (5 * MINUTE)) + 1) * 5 * MINUTE) }
-                        Button("30分後へ", systemImage: "goforward.30") { shift(task, by: 30 * MINUTE, now: now) }
-                        Button("1時間後へ", systemImage: "clock.arrow.circlepath") { shift(task, by: HOUR, now: now) }
-                        Button("明日の同じ時刻へ", systemImage: "sunrise") { if let s = task.plannedStart { shift(task, toStart: model.time.addDays(s, 1)) } }
-                        Button("時間を外して未割当へ", systemImage: "tray") { unplan(task) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            RowIcon(symbol: "arrow.right.circle.fill", tint: .orange)
-                            Text("ずらす").foregroundStyle(Color.primary)
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
-                        }
+                    Button { router.open(.shift(.task(task.id))) } label: {
+                        LayerRow(title: "時間をずらす", symbol: "arrow.left.arrow.right", tint: delay.delayed ? .orange : .indigo,
+                                 value: delay.delayed ? "\(lateText(delay.overMinutes))遅れ" : nil, strong: delay.delayed, valueTint: delay.delayed ? .orange : nil)
                     }
+                    .accessibilityIdentifier("detail.shift")
                 }
             }
 
-            // 時間を決めたまだのタスク：遅れていなくても、すぐにずらせる
-            if !delay.delayed && !task.isDone && task.kind == .do, task.plannedStart != nil {
-                Section {
-                    Menu {
-                        Button("15分後へ", systemImage: "goforward.15") { shift(task, by: 15 * MINUTE, now: now) }
-                        Button("1時間後へ", systemImage: "clock.arrow.circlepath") { shift(task, by: HOUR, now: now) }
-                        Button("明日の同じ時刻へ", systemImage: "sunrise") { if let s = task.plannedStart { shift(task, toStart: model.time.addDays(s, 1)) } }
-                        Button("時間を外して未割当へ", systemImage: "tray") { unplan(task) }
-                    } label: {
-                        HStack(spacing: 12) {
-                            RowIcon(symbol: "arrow.left.arrow.right", tint: .indigo)
-                            Text("時間をずらす").foregroundStyle(Color.primary)
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-            }
-
-            if let st {
-                Section {
-                    if let sp {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("進み具合").font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(sp.label + (sp.over ? "・目標超え" : "")).font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(Color(hex: st.color))
-                            }
-                            ProgressView(value: sp.value ?? 0).tint(Color(hex: st.color))
-                        }
-                    }
-                    ForEach(Array(studioInfoRows(st, values: sv, time: model.time, hm: model.hm).enumerated()), id: \.offset) { _, r in
-                        LabeledContent(r.0, value: r.1)
-                    }
-                    Button { router.open(.editor(EditorSeed(kind: .task, taskId: task.id))) } label: { Label("値を入力する", systemImage: "square.and.pencil") }
-                } header: {
-                    Label(st.name, systemImage: IconMap.symbol(st.icon)).foregroundStyle(Color(hex: st.color))
-                }
-            }
+            // 食事・お風呂・薬は、専用のカードを先に
+            if DailyCareCards.handles(task.specType) { Section { DailyCareCards(task: task) } }
 
             // 済んだタスクで、サブタスクが無ければ欄ごと出さない
             if task.kind == .do && canAddSubtask(task) && !(task.isDone && subs.isEmpty) {
@@ -252,6 +246,10 @@ struct TaskDetailView: View {
                                 Image(systemName: s.done ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(s.done ? Color.green : .secondary)
                                 Text(s.title).strikethrough(s.done).foregroundStyle(s.done ? .secondary : .primary)
                                 Spacer()
+                                // 予定から変えたサブタスクは、もとの時刻も
+                                if let at = task.plannedStart, let part = SubSchedule.item(of: s) {
+                                    Text(model.hm(at + EpochMs(part.startMin) * MINUTE)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                                }
                             }
                             .contentShape(Rectangle())
                         }
@@ -279,61 +277,85 @@ struct TaskDetailView: View {
                 }
             }
 
-            rows(task, subs: subs, now: now, progress: sp == nil && canScrubProgress(task, subtasks: subs) && !Self.noProgress.contains(task.specType ?? .project) ? progress.value ?? 0 : nil)
+            cards(task, now: now, st: st, sv: sv, sp: sp, progress: sp == nil && canScrubProgress(task, subtasks: subs) && !Self.noProgress.contains(task.specType ?? .project) ? progress.value ?? 0 : nil)
         }
         .listSectionSpacing(.compact)
     }
 
-    /// 1行に1つの値だけ。変更・内訳は押して進んだ先で
+    /// 項目ごとのカード。変更・内訳は押して開く
     @ViewBuilder
-    private func rows(_ task: MTTask, subs: [MTSubtask], now: EpochMs, progress: Double?) -> some View {
+    private func cards(_ task: MTTask, now: EpochMs, st: StudioType?, sv: [String: JSONValue], sp: (value: Double?, over: Bool, label: String)?, progress: Double?) -> some View {
         let spec = task.specType
         let details = task.extra?["spec"]?["details"]?.objectValue ?? [:]
+        let checklist = spec.map { SPEC_BY_ID[$0] != nil && !DailyCareCards.handles($0) && SpecPanel.hasChecklist($0, details: details) } ?? false
+        let place = TaskLayerScreen.place(task)
+        let bring = model.belongingsSelection(source: "task:\(task.id)")
         // 買い物・手順など、その場で押す一覧は1段目に出したまま
-        if let spec, SPEC_BY_ID[spec] != nil, SpecPanel.hasChecklist(spec, details: details) { TaskSpecPanel(task: task, spec: spec) }
+        if let spec, checklist { TaskSpecPanel(task: task, spec: spec) }
         Section {
-            if task.kind == .do, let progress {
-                NavigationLink { TaskLayerScreen(kind: .progress, taskId: task.id) } label: {
-                    LayerRow(title: "進み具合", symbol: "chart.pie.fill", tint: .green, value: "\(Int((progress * 100).rounded()))%", strong: progress > 0)
+            if let st {
+                DetailStudioCard(type: st, rows: studioInfoRows(st, values: sv, time: model.time, hm: model.hm), progress: sp) {
+                    router.open(.editor(EditorSeed(kind: .task, taskId: task.id)))
                 }
+                .detailRow()
             }
-            if let v = TaskLayerScreen.timeSummary(task, now: now, model: model) {
-                NavigationLink { TaskLayerScreen(kind: .time, taskId: task.id) } label: {
-                    LayerRow(title: v.title, symbol: v.symbol, tint: v.tint, value: v.value, strong: true, valueTint: v.late ? .red : nil)
-                }
-            }
-            if let spec, let def = SPEC_BY_ID[spec], !SpecPanel.hasChecklist(spec, details: details), SpecPanel.hasContent(spec, details: details) {
-                NavigationLink { TaskLayerScreen(kind: .type, taskId: task.id) } label: {
-                    LayerRow(title: def.name, symbol: def.symbol, tint: def.tint,
-                             value: SpecPanel.headline(spec, details: details, fallback: task.deadline ?? (spec.isExamLike ? task.plannedStart : nil), model: model), strong: true)
-                }
-            }
-            if let place = TaskLayerScreen.place(task) {
-                NavigationLink { TaskLayerScreen(kind: .place, taskId: task.id) } label: { LayerRow(title: "場所", symbol: "mappin", tint: .red, value: place.name) }
-            }
-            let bring = model.belongingsSelection(source: "task:\(task.id)")
+            let list = tiles(task, now: now, spec: checklist ? nil : spec, details: details, place: place, progress: progress)
+            if !list.isEmpty { DetailTileGrid(tiles: list).detailRow() }
             if !bring.isEmpty {
-                let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
-                NavigationLink {
-                    BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
-                } label: { LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown, value: "\(bring.count)点") }
+                DetailBelongingsCard(names: bring.map(\.name), checked: nil, open: { layer = .belongings }, edit: { quick = .belongings }).detailRow()
+            }
+            if !task.notes.isEmpty { DetailNotesCard(notes: task.notes) { quick = .notes }.detailRow() }
+            let links = DetailLinksCard.read(task.extra)
+            if !links.isEmpty { DetailLinksCard(task.extra) { quick = .links }.detailRow() }
+            addChips(task, place: place != nil, bring: !bring.isEmpty, links: !links.isEmpty)
+            .detailRow()
+        }
+    }
+
+    /// まだ入れていない項目だけ
+    private func addChips(_ task: MTTask, place: Bool, bring: Bool, links: Bool) -> DetailAddChips {
+        var items: [DetailAddChips.Item] = []
+        if task.notes.isEmpty { items.append(.init(title: "メモ", symbol: "note.text") { quick = .notes }) }
+        if !place { items.append(.init(title: "場所", symbol: "mappin.and.ellipse") { quick = .place }) }
+        if !bring { items.append(.init(title: "持ち物", symbol: "bag") { quick = .belongings }) }
+        if !links { items.append(.init(title: "リンク", symbol: "link") { quick = .links }) }
+        return DetailAddChips(items: items)
+    }
+
+    private func tiles(_ task: MTTask, now: EpochMs, spec: SpecTypeId?, details: [String: JSONValue], place: PlaceValue?, progress: Double?) -> [DetailTile] {
+        var out: [DetailTile] = []
+        if task.kind == .do, let progress {
+            out.append(DetailTile(title: "進み具合", symbol: "chart.pie.fill", tint: .green, value: "\(Int((progress * 100).rounded()))%",
+                                  caption: idealProgress(task, now: now).map { "予定どおりなら\(Int(($0 * 100).rounded()))%" }) { layer = .screen(.progress) })
+        }
+        if let v = TaskLayerScreen.timeSummary(task, now: now, model: model) {
+            out.append(DetailTile(title: v.title, symbol: v.symbol, tint: v.tint, value: v.value,
+                                  caption: v.title == "締切" ? task.deadline.map { "\(model.time.dayLabel($0)) \(model.hm($0))" } : nil,
+                                  valueTint: v.late ? .red : nil) { layer = .screen(.time) })
+        }
+        if let spec, let def = SPEC_BY_ID[spec], !DailyCareCards.handles(spec), SpecPanel.hasContent(spec, details: details) {
+            out.append(DetailTile(title: def.name, symbol: def.symbol, tint: def.tint,
+                                  value: SpecPanel.headline(spec, details: details, fallback: task.deadline ?? (spec.isExamLike ? task.plannedStart : nil), model: model) ?? "見る") { layer = .screen(.type) })
+        }
+        if let place {
+            out.append(DetailTile(title: "場所", symbol: "mappin.and.ellipse", tint: .red, value: place.name,
+                                  caption: task.travelMinutes.flatMap { $0 > 0 ? "移動\(durationLabel($0))" : nil } ?? place.address) { layer = .screen(.place) })
+        }
+        if !task.isDone, let at = task.kind == .check ? task.checkAt : task.plannedStart, at > now {
+            let n = noticeSummary(task.extra, standard: model.notificationPolicy.taskMinutes, chosen: task.notifyMinutesBefore)
+            out.append(DetailTile(title: "通知", symbol: "bell.fill", tint: .pink, value: n.value, caption: n.caption) { quick = .notify })
+            if task.extra?["alarm"]?.boolValue == true {
+                out.append(DetailTile(title: "アラーム", symbol: "alarm.fill", tint: .orange, value: model.hm(at), caption: "時刻になったら鳴らす"))
             }
         }
-        Section {
-            if let source = task.sourceEventId.flatMap({ id in model.events.first { $0.id == id } }) {
-                Button { router.open(.event(source.id)) } label: {
-                    LayerRow(title: "もとの予定", symbol: "calendar", tint: Color(hex: model.eventColor(source)), value: source.title)
-                }
-            }
-            if !task.notes.isEmpty {
-                NavigationLink { TaskLayerScreen(kind: .notes, taskId: task.id) } label: {
-                    LayerRow(title: "メモ", symbol: "note.text", tint: .indigo, value: task.notes.split(whereSeparator: \.isNewline).first.map(String.init))
-                }
-            }
-            if TaskLayerScreen.hasInfo(task) {
-                NavigationLink { TaskLayerScreen(kind: .info, taskId: task.id) } label: { LayerRow(title: "そのほか", symbol: "ellipsis", tint: .gray, value: task.category) }
-            }
+        if !task.isDone, task.extra?["lockPhone"]?.boolValue == true {
+            out.append(DetailTile(title: "デバイスロック", symbol: "lock.iphone", tint: .red, value: "オン", caption: "開始から完了まで"))
         }
+        if let source = task.sourceEventId.flatMap({ id in model.events.first { $0.id == id } }) {
+            out.append(DetailTile(title: "もとの予定", symbol: "calendar", tint: Color(hex: model.eventColor(source)), value: source.title) { router.open(.event(source.id)) })
+        }
+        if let c = task.category, !c.isEmpty { out.append(DetailTile(title: "カテゴリー", symbol: "tag.fill", tint: .gray, value: c)) }
+        return out
     }
 
     /// 実行の操作：主な操作を1つ大きく、ほかは控えめに（それぞれ独立したボタン）
@@ -374,20 +396,6 @@ struct TaskDetailView: View {
         if ok && (a == .start || a == .resume) { router.taskStarted(task.id, model: model) }
     }
 
-    private func shift(_ task: MTTask, by delta: EpochMs, now: EpochMs) {
-        guard let s = task.plannedStart else { return }
-        shift(task, toStart: max(s + delta, now - (now % (5 * MINUTE)) + 5 * MINUTE))
-    }
-
-    private func shift(_ task: MTTask, toStart ns: EpochMs) {
-        guard let s = task.plannedStart, let e = task.plannedEnd else { return }
-        var c = task
-        c.plannedStart = ns
-        c.plannedEnd = ns + (e - s)
-        let snap = task
-        model.perform("\(model.hm(ns))に移しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.saveTask(c, isNew: false) }
-    }
-
     /// 同じ名前・見積・メモ・カテゴリー・アイコンで、時刻のない新しいタスク（取り消せる）
     private func duplicate(_ t: MTTask) {
         var c = MTTask.make(title: t.title, kind: t.kind, now: model.now, id: model.repo.newId())
@@ -411,15 +419,6 @@ struct TaskDetailView: View {
         if !subs.isEmpty { s += "\n" + subs.map { ($0.done ? "☑︎ " : "☐ ") + $0.title }.joined(separator: "\n") }
         if !t.notes.isEmpty { s += "\n\(t.notes)" }
         return s
-    }
-
-    private func unplan(_ task: MTTask) {
-        var c = task
-        c.plannedStart = nil; c.plannedEnd = nil
-        // 前に決めた日付だけの指定も外す（残すと未割当ではなくその日に戻る）
-        if c.extra?["onDay"] != nil { c.extra = (c.extra ?? .object([:])).merging(.object(["onDay": .null])) }
-        let snap = task
-        model.perform("未割当へ移しました", undo: { try model.repo.saveTask(snap, isNew: false) }) { try model.repo.saveTask(c, isNew: false) }
     }
 
     private func taskTint(_ t: MTTask) -> Color {

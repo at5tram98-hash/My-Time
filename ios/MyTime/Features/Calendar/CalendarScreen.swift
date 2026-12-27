@@ -128,11 +128,7 @@ struct CalendarScreen: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !beta {
-                        modeMenu
-                        // 誰の予定を出すか・ほかの人の予定の見せ方（「…」に詰め込まず1つ独立）
-                        if model.calendars.count > 1 { PeopleMenu() }
-                    }
+                    if !beta { modeMenu }
                     Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("検索")
                 }
@@ -476,14 +472,6 @@ struct CalendarScreen: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                // アシスタント：「明日10時からゼミ」と書くだけで入る
-                Button { router.open(.quickAdd) } label: {
-                    Image(systemName: "sparkles").font(.title3.weight(.semibold))
-                        .foregroundStyle(LinearGradient(colors: [Color(hex: "#6E5BF0"), Color(hex: "#3D8BFF")], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 50, height: 46)
-                }
-                .accessibilityLabel("アシスタント")
-                .accessibilityIdentifier("calendar.assistant")
                 Button { showCalendars = true } label: {
                     Image(systemName: "calendar").font(.title3).frame(width: 50, height: 46)
                 }
@@ -992,67 +980,12 @@ struct AgendaList: View {
 }
 
 
-/// ナビゲーションバーの「人」のボタン。押すと自分・みおの予定を出す／隠すを選べる（予定は消えない）
-struct PeopleMenu: View {
-    @Environment(AppModel.self) private var model
-    @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
-
-    @AppStorage(Prefs.monthShowRoutine) private var monthShowRoutine = false
-
-    var body: some View {
-        let shown = model.calendars.filter(\.visible)
-        Menu {
-            // ほかの人の予定の見せ方（ここで1回で切り替え。自分の予定を広く見せたいときは「小さく」）
-            Picker(selection: Binding(get: { otherPeople }, set: { v in
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { otherPeople = v; model.reload() }
-            })) {
-                Label("ふつう", systemImage: "person.2.fill").tag("normal")
-                Label("うすく", systemImage: "person.2").tag("faint")
-                Label("小さく（右端に細く）", systemImage: "sidebar.right").tag("mini")
-                Label("出さない", systemImage: "person.slash").tag("hidden")
-            } label: {
-                Label("ほかの人の予定", systemImage: "person.2.badge.gearshape")
-            }
-            .pickerStyle(.menu)
-            Section("表示する人") {
-                ForEach(model.calendars, id: \.id) { c in
-                    Toggle(isOn: Binding(get: { c.visible }, set: { v in
-                        // 全員を隠すことはしない（何も出ない画面にしない）
-                        if !v && shown.count <= 1 { return }
-                        model.setCalendarVisible(c.id, v)
-                    })) {
-                        Label(c.name, systemImage: c.visible ? "person.crop.circle.fill" : "person.crop.circle")
-                    }
-                }
-            }
-            Section("月の表示") {
-                Toggle(isOn: $monthShowRoutine) { Label("朝・夜・持ち物チェックを出す", systemImage: "sunrise") }
-            }
-            Section {
-                Button("全員を表示", systemImage: "person.2.fill") {
-                    for c in model.calendars where !c.visible { model.setCalendarVisible(c.id, true) }
-                }
-                .disabled(shown.count == model.calendars.count)
-            }
-        } label: {
-            // 出している人のしるしを重ねて見せる（全員なら2人、片方ならその人）
-            HStack(spacing: -6) {
-                ForEach(shown.prefix(2), id: \.id) { c in
-                    PersonAvatar(calendar: c, size: 22)
-                        .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 1.5))
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .accessibilityLabel("表示する人：" + shown.map(\.name).joined(separator: "・"))
-    }
-}
-
-
 /// カレンダーの一覧（純正の「カレンダー」と同じ形：人ごとに色の丸のチェック、押して出す・隠す）
 struct CalendarsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(Prefs.otherPeople) private var otherPeople = "faint"
+    @AppStorage(Prefs.monthShowRoutine) private var monthShowRoutine = false
 
     var body: some View {
         NavigationStack {
@@ -1098,6 +1031,19 @@ struct CalendarsSheet: View {
                         for c in model.calendars where !c.visible { model.setCalendarVisible(c.id, true) }
                     }
                     .disabled(model.calendars.allSatisfy(\.visible))
+                }
+                Section("見せ方") {
+                    if model.calendars.count > 1 {
+                        Picker("ほかの人の予定", selection: Binding(get: { otherPeople }, set: { v in
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) { otherPeople = v; model.reload() }
+                        })) {
+                            Text("ふつう").tag("normal")
+                            Text("うすく").tag("faint")
+                            Text("右端に小さく").tag("mini")
+                            Text("出さない").tag("hidden")
+                        }
+                    }
+                    Toggle("月に朝・夜・持ち物チェックを出す", isOn: $monthShowRoutine)
                 }
             }
             .navigationTitle("カレンダー")

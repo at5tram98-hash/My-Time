@@ -56,7 +56,7 @@ struct SmartHDR: View {
             }
         }
         .padding(14)
-        .background { cardBackground(glow: current?.kind == .bring) }
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         // 長押し：ほかのお知らせへ移る・よく使う画面へ（タップはそのお知らせの操作）
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 24, style: .continuous))
         .contextMenu {
@@ -138,19 +138,6 @@ struct SmartHDR: View {
         }
     }
 
-    /// 面（持ち物を出しているときは、縁がゆっくり光る）
-    private func cardBackground(glow: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 24, style: .continuous)
-            .fill(Color(.secondarySystemBackground))
-            .overlay {
-                if glow {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(Color.brown.opacity(0.55), lineWidth: 1.2)
-                        .modifier(SoftGlow(on: !reduceMotion))
-                }
-            }
-    }
-
     // MARK: 候補
 
     struct Slot: Identifiable {
@@ -164,6 +151,8 @@ struct SmartHDR: View {
         var detail = ""
         var count = 0
         var total = 0
+        /// 持ち物：出発の時刻
+        var leave = ""
         var at: EpochMs?
         var cp: Checkpoint?
     }
@@ -188,7 +177,7 @@ struct SmartHDR: View {
         if !left.isEmpty {
             out.append(Slot(id: "bring:\(ctx.id)", kind: .bring, title: ctx.title,
                             detail: left.prefix(3).map(\.name).joined(separator: "・") + (left.count > 3 ? " ほか\(left.count - 3)" : ""),
-                            count: left.count))
+                            count: left.count, leave: leaveText(d0)))
         }
         if let cp = model.checkpoints(on: d0).filter({ $0.at > now }).min(by: { $0.at < $1.at }) {
             out.append(Slot(id: "cp:\(cp.id)", kind: .checkpoint, title: cp.title.isEmpty ? "チェックポイント" : cp.title, at: cp.at, cp: cp))
@@ -204,6 +193,18 @@ struct SmartHDR: View {
         return out
     }
 
+    /// 出発の時刻の覚え（朝の計画は重いので、データが変わったときだけ計算する）
+    private final class LeaveMemo { var revision = -1; var day: EpochMs = -1; var at: EpochMs? }
+    @State private var leaveMemo = LeaveMemo()
+    private func leaveText(_ day: EpochMs) -> String {
+        if leaveMemo.revision != model.dataRevision || leaveMemo.day != day {
+            let plan = model.scheduledMorningPlan(on: day)
+            leaveMemo.at = plan?.departs == true ? plan?.leaveAt : nil
+            leaveMemo.revision = model.dataRevision; leaveMemo.day = day
+        }
+        return leaveMemo.at.flatMap { $0 > now ? "\(model.hm($0))に出発" : nil } ?? ""
+    }
+
     @ViewBuilder
     private func slotView(_ slot: Slot, on: Bool) -> some View {
         switch slot.kind {
@@ -216,9 +217,7 @@ struct SmartHDR: View {
                 router.openTasks(.morningRun)
             }
         case .bring:
-            row(symbol: "bag.fill", tint: .brown, caption: "持ち物の確認がまだ・あと\(slot.count)個", title: slot.title, detail: slot.detail, action: "確認する", shimmer: on) {
-                router.openTasks(.belongings)
-            }
+            bringCard(slot)
         case .checkpoint:
             row(symbol: "diamond.fill", tint: .orange, caption: "次のチェックポイント", title: slot.title,
                 detail: slot.at.map { "\(model.hm($0))" } ?? "", action: "開く") {
@@ -233,14 +232,43 @@ struct SmartHDR: View {
         }
     }
 
+    /// 持ち物：あと何個・何を・いつ出るか。押すと持ち物センター
+    private func bringCard(_ slot: Slot) -> some View {
+        Button { router.openTasks(.belongings) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "bag.fill").font(.body.weight(.semibold)).foregroundStyle(Color.brown)
+                    .frame(width: 40, height: 40)
+                    .background(Color(.tertiarySystemFill), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("持ち物").foregroundStyle(.primary)
+                        Text("あと\(slot.count)個").foregroundStyle(Color.brown).monospacedDigit().contentTransition(.numericText())
+                    }
+                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(slot.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if !slot.leave.isEmpty {
+                        Text(slot.leave).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 0)
+                Text("確認する").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .background(Color.accentColor, in: Capsule())
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityElement(children: .combine)
+    }
+
     /// 1件の形（印・小見出し・名前・補足・ボタン）。同じ対象の情報だけを1組にする
     private func row(symbol: String, tint: Color, caption: String, title: String, detail: String, action: String,
-                     shimmer: Bool = false, perform: @escaping () -> Void) -> some View {
+                     perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             HStack(spacing: 10) {
                 Image(systemName: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(tint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(caption).font(.caption.weight(.bold)).foregroundStyle(tint).lineLimit(1)
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
@@ -251,8 +279,7 @@ struct SmartHDR: View {
                 Spacer(minLength: 0)
                 Text(action).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 12).frame(height: 32)
-                    .background(Capsule().fill(tint.gradient))
-                    .modifier(Shimmer(on: shimmer && !reduceMotion))
+                    .background(Capsule().fill(tint))
             }
             .contentShape(Rectangle())
         }
@@ -263,7 +290,7 @@ struct SmartHDR: View {
 }
 
 /// 今日の残りの帯（いま〜24時）。予定は塗りの棒、タスクは枠の棒、チェックポイントは◆。
-/// はじめて出るとき左から順にのび、いまの線は脈打つ
+/// はじめて出るとき左から順にのびる
 struct DayRibbon: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -290,7 +317,7 @@ struct DayRibbon: View {
                     Capsule().fill(Color.secondary.opacity(0.25)).frame(width: x(now), height: 6).offset(y: 6)
                     ForEach(Array(events.enumerated()), id: \.element.id) { i, o in
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(model.occurrenceColor(o).gradient)
+                            .fill(model.occurrenceColor(o))
                             .frame(width: max(4, x(o.end) - x(o.start)), height: 12)
                             .opacity(o.end < now ? 0.4 : 1)
                             .offset(x: x(o.start))
@@ -313,7 +340,6 @@ struct DayRibbon: View {
                     }
                     // いま（時刻が進むと、すっと右へ）
                     Capsule().fill(Color.red).frame(width: 2, height: 22).offset(x: x(now) - 1)
-                        .modifier(SoftGlow(on: !reduceMotion))
                         .animation(reduceMotion ? nil : .smooth(duration: 0.8), value: now)
                 }
                 .frame(height: 22, alignment: .leading)
@@ -345,62 +371,5 @@ struct MiniRing: View {
         }
         .frame(width: 13, height: 13)
         .animation(.spring(response: 0.5, dampingFraction: 0.8), value: value)
-    }
-}
-
-/// ゆっくり明るさが変わる（目立たせたいものに）
-struct SoftGlow: ViewModifier {
-    var on: Bool
-    @State private var phase = false
-    func body(content: Content) -> some View {
-        content
-            .opacity(on ? (phase ? 1 : 0.45) : 1)
-            .onAppear {
-                guard on else { return }
-                guard !Motion.calm else { phase = true; return }
-                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { phase = true }
-            }
-    }
-}
-
-/// かばんの印が、ときどき小さく揺れる（持ち物がまだのとき）
-struct BagNudge: ViewModifier {
-    var on: Bool
-    @State private var tick = 0
-    func body(content: Content) -> some View {
-        content
-            .rotationEffect(.degrees(on && tick % 2 == 1 ? 8 : 0), anchor: .top)
-            .animation(.spring(response: 0.25, dampingFraction: 0.3), value: tick)
-            .task {
-                guard on, !Motion.calm else { return }
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(tick % 2 == 0 ? 3.5 : 0.18))
-                    tick += 1
-                }
-            }
-    }
-}
-
-
-/// 光がゆっくり横切る（ボタンを目立たせる）
-struct Shimmer: ViewModifier {
-    var on: Bool
-    @State private var x: CGFloat = -1
-    func body(content: Content) -> some View {
-        content.overlay {
-            if on {
-                GeometryReader { g in
-                    LinearGradient(colors: [.clear, .white.opacity(0.45), .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: g.size.width * 0.5)
-                        .offset(x: x * g.size.width * 1.5)
-                        .blendMode(.plusLighter)
-                }
-                .clipShape(Capsule())
-                .allowsHitTesting(false)
-                .onAppear { guard !Motion.calm else { return }; withAnimation(.easeInOut(duration: 1.6).delay(0.6).repeatForever(autoreverses: false)) { x = 1 } }
-                // 見えなくなったら止め、次に出たときは最初から流す
-                .onDisappear { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { x = -1 } }
-            }
-        }
     }
 }

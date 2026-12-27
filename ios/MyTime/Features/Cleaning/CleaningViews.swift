@@ -41,6 +41,7 @@ struct CleaningHomeView: View {
             if !neglectedOnly {
             // 一番上に今のようす（達成率の輪・清掃の要る箇所・前回）と「清掃を始める」
             if !beta { hero(book, dueCount: dueCount) }
+            if !beta && book.active == nil { nextUp(book) }
             if book.active == nil {
                 Section {
                     Button("空き時間でできる清掃", systemImage: "timer") { planning = true }
@@ -242,6 +243,35 @@ struct CleaningHomeView: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .onAppear { withAnimation(.spring(response: 0.9, dampingFraction: 0.85).delay(0.1)) { ringDrawn = true } }
+        }
+    }
+
+    /// 次にやる場所：いちばん長く空いている1か所を、やり方とすぐ始めるボタンつきで
+    @ViewBuilder
+    private func nextUp(_ book: CleaningBook) -> some View {
+        let due = CleaningPlan.dueItems(in: book, at: model.now, time: model.time)
+        if let first = due.first {
+            let guide = CleaningGuide.of(first.item, areaName: first.areaName)
+            let area = book.areas.first { $0.id == first.areaID }
+            Section("次にやる場所") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: area?.symbol ?? "sparkles", tint: .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(first.areaName)・\(first.item.name)").font(.headline)
+                            Text("\(first.timing.label)・約\(first.item.planningMinutes)分").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 8)
+                        Button("始める") {
+                            if model.startCleaning(areaIDs: [first.areaID], itemIDs: [first.item.id], linkedTaskID: nil) { running = true }
+                        }
+                        .font(.subheadline.weight(.semibold)).buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.tealFill)
+                        .accessibilityIdentifier("cleaning.next.start")
+                    }
+                    if let guide { CleaningGuideLines(guide: guide) }
+                }
+                .padding(.vertical, 4)
+            }
         }
     }
 
@@ -512,7 +542,7 @@ struct CleaningSessionView: View {
                                 }
                                 ProgressView(value: ac.ratio ?? 0).tint(.teal).animation(Motion.value, value: ac.done)
                                 ForEach(selected.filter { !onlyRemaining || (s.results[$0.id] ?? .no) == .no }) { item in
-                                    card(item, status: s.results[item.id] ?? .no, sessionID: s.id)
+                                    card(item, status: s.results[item.id] ?? .no, sessionID: s.id, area: a.name)
                                 }
                             }
                         }
@@ -591,7 +621,8 @@ struct CleaningSessionView: View {
         } message: { Text("「No」の箇所は清掃していないものとして記録します。") }
     }
 
-    private func card(_ i: CleaningItem, status: CleaningStatus, sessionID: String) -> some View {
+    private func card(_ i: CleaningItem, status: CleaningStatus, sessionID: String, area: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 10) {
             // 名前を押すだけで「Yes」（もう一度押すと「No」に戻す）
             Button { set(i, to: status == .yes ? .no : .yes, from: status, sessionID: sessionID) } label: {
@@ -620,6 +651,15 @@ struct CleaningSessionView: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
+        }
+        // やり方：まだの箇所だけ、押すと開く
+        if status == .no, let guide = CleaningGuide.of(i, areaName: area) {
+            DisclosureGroup {
+                CleaningGuideLines(guide: guide).padding(.top, 6)
+            } label: { Text("やり方").font(.subheadline.weight(.medium)) }
+            .tint(.teal)
+        }
+        if let note = i.note, !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
@@ -792,11 +832,44 @@ struct CleaningAreasEditor: View {
     }
 }
 
+/// やり方と使う物（番号つきの短い行）
+struct CleaningGuideLines: View {
+    var guide: CleaningGuide
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !guide.tools.isEmpty {
+                Label(guide.tools.joined(separator: "・"), systemImage: "basket").font(.caption.weight(.medium)).foregroundStyle(.teal)
+            }
+            ForEach(Array(guide.steps.enumerated()), id: \.offset) { i, text in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(i + 1)").font(.caption.weight(.bold)).monospacedDigit().foregroundStyle(.teal).frame(width: 14, alignment: .trailing)
+                    Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct CleaningItemEditor: View {
     @Binding var item: CleaningItem
+
+    /// 1行に1つずつ書く欄
+    private func lines(_ path: WritableKeyPath<CleaningItem, [String]?>) -> Binding<String> {
+        Binding(get: { (item[keyPath: path] ?? []).joined(separator: "\n") },
+                set: { v in item[keyPath: path] = v.isEmpty ? nil : v.components(separatedBy: "\n") })
+    }
+
     var body: some View {
         Form {
             Section { TextField("箇所の名前", text: $item.name) }
+            Section {
+                TextField("1行に1つずつ", text: lines(\.steps), axis: .vertical).lineLimit(3...10)
+            } header: { Text("やり方") } footer: { Text("空のときは、よくある箇所の見本を出します。") }
+            Section("使う物・メモ") {
+                TextField("使う物（1行に1つずつ）", text: lines(\.tools), axis: .vertical).lineLimit(1...6)
+                TextField("メモ", text: Binding(get: { item.note ?? "" }, set: { item.note = $0.isEmpty ? nil : $0 }), axis: .vertical).lineLimit(1...5)
+            }
             Section("かかる時間") {
                 Toggle("目安を設定", isOn: Binding(get: { item.estimatedMinutes != nil }, set: { item.estimatedMinutes = $0 ? 5 : nil }))
                 if item.estimatedMinutes != nil {

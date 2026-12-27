@@ -51,6 +51,10 @@ struct NoticeHub: View {
                          value: !model.notificationsEnabled ? "オフ" : model.notifyMinutesBefore == 0 ? "開始時刻" : "\(model.notifyMinutesBefore)分前")
             }
             .accessibilityIdentifier("more.notify")
+            NavigationLink { SoundSettingsView() } label: {
+                LayerRow(title: "音", symbol: "music.note", tint: .pink, value: SoundBox.choice.enabled ? SoundBox.choice.tone.label : "標準")
+            }
+            .accessibilityIdentifier("more.sound")
             NavigationLink { LiveActivitySettingsView() } label: { LayerRow(title: "ロック画面の表示", symbol: "platter.filled.top.iphone", tint: .indigo) }
             NavigationLink { AudioControlCenterView(audio: audio) } label: {
                 LayerRow(title: "音声案内", symbol: "headphones", tint: .green)

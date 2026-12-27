@@ -304,7 +304,7 @@ final class LiveActivityCoordinator {
                 let morningPre = item.candidate.id.hasPrefix("morning-pre:") || item.candidate.id.hasPrefix("clock:")
                 let alert = AlertConfiguration(title: LocalizedStringResource(stringLiteral: item.candidate.id.hasPrefix("morning-pre:") ? "朝の準備まであと10分" : item.content.title),
                                                body: LocalizedStringResource(stringLiteral: item.content.detail ?? ""),
-                                               sound: morningPre ? .named("mt_chime.caf") : .default)
+                                               sound: morningPre ? (SoundBox.alarmFile(.event).map { .named($0) } ?? .default) : .default)
                 do {
                     let reserved = try Activity.request(attributes: MyTimeActivityAttributes(kind: item.candidate.kind.rawValue, sourceId: item.candidate.id),
                                                         content: content, pushType: nil, style: .standard, alertConfiguration: alert,
@@ -382,6 +382,9 @@ final class LiveActivityCoordinator {
         content.subNext = nil
         content.routeURL = nil
         content.legs = nil
+        content.items = nil
+        content.layout = nil
+        if kind == .task { content.canComplete = false }
         content.compactLeading = nil
         content.compactTrailing = nil
         if let done = source.progressDone, let total = source.progressTotal, total > 0 {
@@ -653,21 +656,52 @@ final class LiveActivityCoordinator {
         }
 
         // My Clock：始める時刻の5分前から、ダイナミックアイランドで数え下げ（朝は上の10分前の分で出す）
-        for t in model.myClockTargets(now: now) where t.kind != .morning && t.at > now {
+        // ロックを付けた予定は、予定の表示が自分で数え下げる
+        for t in model.myClockTargets(now: now) where (t.kind == .night || t.kind == .task) && t.at > now {
             let url: String
             switch t.kind {
             case .night: url = "mytime://night"
-            case .belongings: url = "mytime://belongings"
             default: url = t.id.split(separator: ":", maxSplits: 1).last?.split(separator: "@").first.map { "mytime://task/\($0)" } ?? "mytime://today"
             }
             out.append(Item(
                 candidate: LiveCandidate(id: "clock:\(t.id)", kind: .checkpoint, showFrom: t.at - 5 * MINUTE, showUntil: t.at + MINUTE, start: t.at, priority: 74),
                 content: .init(title: privacy && t.kind == .task ? "My Clock" : t.title, headline: "\(time.hm(t.at))", detail: privacy ? nil : t.subtitle,
                                countdownTo: date(t.at), endsAt: date(t.at),
-                               tint: t.kind == .night ? "#5E5CE6" : t.kind == .belongings ? "#A2845E" : "#FF375F",
+                               tint: t.kind == .night ? "#5E5CE6" : "#FF375F",
                                symbol: t.symbol, url: url, canComplete: false,
                                compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "before", kindName: "My Clock"),
                 staleAt: t.at))
+        }
+
+        // 持ち物：確認がまだのとき、知らせの5分前から出発まで（残りの品を並べる）
+        if Prefs.bool(Prefs.bringAlarm, true), let plan = model.scheduledMorningPlan(on: now), plan.departs, plan.leaveAt > now {
+            let ctx = model.belongingsContext(for: plan.leaveAt)
+            let left = model.belongingsItems(for: ctx).filter { !$0.done }.map(\.name)
+            if !left.isEmpty {
+                let from = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10) + 5) * MINUTE
+                out.append(Item(
+                    candidate: LiveCandidate(id: "bring:\(ctx.id)@\(from)", kind: .checkpoint, showFrom: from, showUntil: plan.leaveAt, start: plan.leaveAt, priority: 74),
+                    content: .init(title: "持ち物", headline: "あと\(left.count)個", detail: plan.leaveLabel(time.hm),
+                                   countdownTo: date(plan.leaveAt), endsAt: date(plan.leaveAt),
+                                   tint: "#A2845E", symbol: "bag.fill", url: "mytime://belongings", canComplete: false,
+                                   compactLeading: "\(left.count)個", phase: "before", kindName: "持ち物", layout: "bring", items: Array(left.prefix(6))),
+                    staleAt: plan.leaveAt))
+            }
+        }
+
+        // 夜：実行中の夜の準備（朝と同じ工程の形）
+        let night = model.night
+        if let r = night.active, r.finishedAt == nil, !r.needsReview(now: now), let cur = r.current {
+            let elapsed = r.elapsed(now: now)
+            out.append(Item(
+                candidate: LiveCandidate(id: "night:\(r.id)", kind: .task, showFrom: r.startedAt, showUntil: now + 4 * HOUR, start: r.startedAt, priority: 88),
+                content: .init(title: cur.name, headline: nil, detail: nil,
+                               elapsedFrom: date(now - elapsed), pausedElapsed: r.isPaused ? Double(elapsed) / 1000 : nil,
+                               progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name, status: r.isPaused ? "一時停止中" : nil,
+                               tint: "#5E5CE6", symbol: "moon.stars.fill", url: "mytime://night", canComplete: true,
+                               token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run",
+                               progressSkipped: r.skippedCount, kindName: "夜の準備", layout: "night"),
+                staleAt: now + 4 * HOUR))
         }
 
         // 清掃：実行中の清掃（いま清掃する箇所を大きく）
@@ -689,33 +723,52 @@ final class LiveActivityCoordinator {
 
         // 集中モード（Device Control）：予定・夜。タスクは下の「実行中のタスク」、朝は朝の表示にまとめる
         let focusing = FocusShared.session
-        if let f = focusing, f.id.hasPrefix("event:") || f.id.hasPrefix("night:") {
+        if let f = focusing, f.id.hasPrefix("event:") || (f.id.hasPrefix("night:") && night.active == nil) {
+            let end = f.until.map { Date(timeIntervalSince1970: $0 / 1000) }
+            let until: EpochMs? = f.until.map { EpochMs($0) }
+            let stale: EpochMs = until.flatMap { $0 > now ? $0 : nil } ?? (now + 4 * HOUR)
             out.append(Item(
                 candidate: LiveCandidate(id: "focus:\(f.id)", kind: .task, showFrom: EpochMs(f.startedAt), showUntil: now + 4 * HOUR, start: EpochMs(f.startedAt), priority: 90),
                 content: .init(title: privacy ? "集中モード" : f.title, headline: nil, detail: "作業完了まで", elapsedFrom: date(EpochMs(f.startedAt)), status: "集中モード",
                                tint: "#FF375F", symbol: "lock.fill", url: "mytime://focus", canComplete: false,
-                               compactLeading: privacy ? nil : Self.short(f.title, 4), phase: "run", kindName: "集中モード"),
-                staleAt: now + 4 * HOUR))
+                               compactLeading: privacy ? nil : Self.short(f.title, 4), phase: "run", kindName: "集中モード",
+                               layout: "running", startedAt: date(EpochMs(f.startedAt)), plannedEnd: end),
+                staleAt: stale))
         }
 
         // 実行中のタスク（勉強は種類で分ける）
-        for t in model.tasks where t.status == .running {
+        // 一時停止したものは30分だけ残す（ロック画面から止めて、そのまま再開できるように）
+        for t in model.tasks where t.status == .running || t.status == .paused {
+            let pausedAt: EpochMs = t.intervals.compactMap(\.end).max() ?? 0
+            if t.status == .paused, pausedAt <= now - 30 * MINUTE { continue }
+            // 夜の準備は上の「夜」にまとめる
+            if t.isAutoNight, night.active != nil { continue }
+            let paused = t.status == .paused
             // 同じ準備を「朝」と「タスク」の2枚として出さない。長時間の未確認も自動完了せず画面で確認する。
             if t.specType == .morning, m.active?.taskID == t.id { continue }
             let study = t.specType?.isExamLike == true || t.specType == .assignment || t.specType == .report || t.extra?["studyFor"] != nil
             let worked = workedMs(t, at: now)
             let kind: LiveKind = study ? .study : .task
-            let until = max(now + HOUR, (t.plannedEnd ?? now) + HOUR)
+            let until: EpochMs = paused ? pausedAt + 30 * MINUTE : max(now + HOUR, (t.plannedEnd ?? now) + HOUR)
+            // 予定の終わりが先にあるときは、残りを数える（実行中の画面と同じ決まり）
+            let begun = t.actualStart ?? now - worked
+            var ends: EpochMs?
+            if !paused, let e = t.plannedEnd, e > now, begun < e, (t.plannedStart ?? 0) <= now { ends = e }
             // 予定の終わりを過ぎても続けているときは「延長」と分かるように
             let over = (t.plannedEnd.map { $0 < now } ?? false)
             let locked = focusing?.id.hasPrefix("task:\(t.id)@") == true
+            let status: String = paused ? "一時停止中" : over ? "予定より延長" : locked ? "集中モード" : (study ? "集中" : "実行中")
+            let tint: String = locked ? "#FF375F" : study ? "#5E5CE6" : "#34C759"
+            let symbol: String = locked ? "lock.fill" : study ? "book.fill" : "checklist"
+            let title: String = privacy ? (study ? "勉強" : "タスク") : t.title
             out.append(Item(
                 candidate: LiveCandidate(id: "task:\(t.id)", kind: kind, showFrom: now - MINUTE, showUntil: until, start: t.plannedStart ?? now, priority: locked ? 90 : nil),
-                content: .init(title: privacy ? (study ? "勉強" : "タスク") : t.title, headline: nil, detail: t.plannedEnd.map { "\(time.hm($0))までの予定" },
-                               elapsedFrom: date(now - worked), status: over ? "予定より延長" : locked ? "集中モード" : (study ? "集中" : "実行中"),
-                               tint: locked ? "#FF375F" : study ? "#5E5CE6" : "#34C759", symbol: locked ? "lock.fill" : study ? "book.fill" : "checklist", url: locked ? "mytime://focus" : "mytime://task/\(t.id)", canComplete: false,
-                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over, kindName: locked ? "集中モード" : nil),
-                staleAt: until))
+                content: .init(title: title, headline: nil, detail: t.plannedEnd.map { "\(time.hm($0))までの予定" },
+                               elapsedFrom: date(now - worked), pausedElapsed: paused ? Double(worked) / 1000 : nil, status: status,
+                               tint: tint, symbol: symbol, url: locked ? "mytime://focus" : "mytime://running/\(t.id)", canComplete: false,
+                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over, kindName: locked ? "集中モード" : nil,
+                               layout: "running", startedAt: date(max(begun, t.plannedStart ?? begun)), plannedEnd: ends.map(date), canPause: !locked),
+                staleAt: ends ?? until))
         }
 
         // チェックポイント：何分前から、その時刻まで。時刻を過ぎたら終える
@@ -774,6 +827,24 @@ enum LiveActions {
             }
             Diagnostics.record("live", ok: ok, ok ? "ロック画面の操作（朝）を保存" : "ロック画面の操作（朝）を保存できませんでした")
             return ok
+        case "night":
+            let parts = value.split(separator: ":").map(String.init)
+            guard parts.count >= 3, let run = model.night.active else { return true }
+            guard parts[1] == run.id, Int(parts[2]) == run.index else { return true }
+            if parts.count >= 4 { guard parts[3] == (run.isPaused ? "paused" : "running") else { return true } }
+            switch parts[0] {
+            case "complete", "skip": model.advanceNight(skipped: parts[0] == "skip")
+            case "pause":
+                let at = model.now
+                model.controlNight { if $0.isPaused { $0.resume(now: at) } else { $0.pause(now: at) } }
+            default: return false
+            }
+            return model.lastSaveSucceeded
+        case "pauseTask", "resumeTask":
+            let resume = kind == "resumeTask"
+            // もう変わっていれば何もしない（連打・古い表示）
+            guard let t = model.tasks.first(where: { $0.id == value }), t.status == (resume ? .paused : .running) else { return true }
+            return model.perform(resume ? "再開しました" : "一時停止しました") { try model.repo.taskAction(value, resume ? .resume : .pause) }
         case "finishTask":
             guard let t = model.tasks.first(where: { $0.id == value }), !t.isDone else { return true }
             return model.perform("完了しました", undo: { try model.repo.taskAction(value, .undoFinish) }) { try model.repo.taskAction(value, .finish) }

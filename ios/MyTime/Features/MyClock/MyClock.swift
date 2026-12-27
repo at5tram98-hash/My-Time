@@ -4,13 +4,13 @@ import MyTimeCore
 
 // MARK: - My Clock（アプリ独自の時計）
 //
-// 朝・夜・持ち物確認・アラームを付けたタスクの「始める時刻」の前に、秒の数え下げを出す。
-// - 5分前から：画面の一番上のダイナミックアイランド（小さな表示）に数え下げ。画面の下には何も出さない
-// - 10秒前から：アプリを開いていれば1秒ごとにカチッと鳴らし、0秒でチャイムを3回
-// 島を押すと、その画面（朝・夜・持ち物・タスク）を開く
+// 朝・夜・持ち物確認・アラームやロックを付けたタスクと予定の「始める時刻」の前に、秒の数え下げを出す。
+// - 5分前から：画面の一番上のダイナミックアイランド（小さな表示）に数え下げ
+// - 3分前から：アプリを開いていれば、画面の下に小さく。1分前から大きく、10秒前から強い色と大きな数字
+// - 音は段階の決まり（CountdownPlan）のとおり。画面と表示は CountdownOverlay.swift
 
 struct MyClockTarget: Identifiable, Equatable {
-    enum Kind: String { case morning, night, belongings, task }
+    enum Kind: String { case morning, night, belongings, task, event }
     var kind: Kind
     var id: String
     var title: String
@@ -19,12 +19,18 @@ struct MyClockTarget: Identifiable, Equatable {
     var symbol: String
     var tint: Color
     var action: String
+    /// 相手のタスク・予定の回の ID
+    var ref = ""
 }
 
 extension AppModel {
     /// これから鳴らす My Clock の対象（近い順）
     func myClockTargets(now: EpochMs) -> [MyClockTarget] {
-        guard Prefs.bool(Prefs.myClock, true) else { return [] }
+        Prefs.bool(Prefs.myClock, true) ? startTargets(now: now) : []
+    }
+
+    /// これから始まるもの（近い順）。開始前の数え下げにも使う
+    func startTargets(now: EpochMs) -> [MyClockTarget] {
         var out: [MyClockTarget] = []
         let today = time.startOfDay(now)
         // 朝：今日の朝のタスク（自動の配置か、手で置いた朝）を始める時刻
@@ -48,11 +54,16 @@ extension AppModel {
                                          symbol: "bag.fill", tint: .brown, action: "確認する"))
             }
         }
-        // アラームを付けたタスク
+        // アラーム・ロックを付けたタスク
         for t in tasks where !t.isDone && !t.isCancelled {
-            guard let at = NotificationScheduler.alarmTime(t), at > now - MINUTE, at < now + HOUR else { continue }
+            guard let at = NotificationScheduler.alarmTime(t) ?? NotificationScheduler.lockTime(t), at > now - MINUTE, at < now + HOUR else { continue }
             out.append(MyClockTarget(kind: .task, id: "task:\(t.id)@\(at)", title: t.title, subtitle: "\(hm(at))に開始", at: at,
-                                     symbol: "alarm.fill", tint: .pink, action: "開く"))
+                                     symbol: "alarm.fill", tint: .pink, action: t.kind == .check ? "開く" : "始める", ref: t.id))
+        }
+        // ロックを付けた予定
+        for o in visibleEvents(from: now, to: now + HOUR) where FocusMode.isOn(o.event.extra) && !o.event.allDay && !o.isStruck && o.start > now - MINUTE {
+            out.append(MyClockTarget(kind: .event, id: "event:\(o.id)@\(o.start)", title: o.title, subtitle: "\(hm(o.start))に開始", at: o.start,
+                                     symbol: "calendar", tint: .blue, action: "開く", ref: o.id))
         }
         #if DEBUG
         // UI テスト用：起動から70秒後に鳴る見本
@@ -95,15 +106,47 @@ final class MyClockSound {
     static let shared = MyClockSound()
     private var players: [AVAudioPlayer] = []
 
-    var isPlaying: Bool { players.contains { $0.isPlaying } }
+    /// 数え下げの音（1分前・30秒前の長い音。続けて鳴らすので1つだけ）
+    private var cue: (key: String, player: AVAudioPlayer)?
+
+    var isPlaying: Bool { cue?.player.isPlaying == true || players.contains { $0.isPlaying } }
+
+    /// 数え下げの音を、その秒の位置から鳴らす。同じ音が鳴っていれば何もしない（1秒ごとに呼んでも途切れない）
+    func play(cue name: String, offset: Double, key: String) {
+        let full = key + "|" + name
+        guard cue?.key != full else { return }
+        cue?.player.stop()
+        cue = nil
+        let parts = name.split(separator: ".").map(String.init)
+        guard parts.count == 2, let url = Bundle.main.url(forResource: parts[0], withExtension: parts[1]),
+              let p = try? AVAudioPlayer(contentsOf: url) else { return }
+        activate()
+        p.currentTime = offset
+        p.prepareToPlay()
+        p.play()
+        cue = (full, p)
+        DuckedAudio.restoreWhenQuiet()
+    }
+
+    /// 数え下げをやめる（閉じた・相手が無くなった・アプリを離れた）
+    func stopCue() {
+        guard let c = cue else { return }
+        c.player.setVolume(0, fadeDuration: 0.15)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { c.player.stop() }
+        cue = nil
+    }
+
+    private func activate() {
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, options: [.mixWithOthers, .duckOthers])
+        try? s.setActive(true)
+    }
 
     func tick() { play(Self.tickData, volume: 0.7) }
     func chime() { play(Self.chimeData, volume: 1) }
 
     private func play(_ data: Data, volume: Float) {
-        let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playback, options: [.mixWithOthers, .duckOthers])
-        try? s.setActive(true)
+        activate()
         guard let p = try? AVAudioPlayer(data: data) else { return }
         p.volume = volume
         p.play()
@@ -137,156 +180,5 @@ final class MyClockSound {
         w32(16); w16(1); w16(1); w32(UInt32(rate)); w32(UInt32(rate * 2)); w16(2); w16(16)
         d.append(contentsOf: "data".utf8); w32(UInt32(pcm.count)); d.append(pcm)
         return d
-    }
-}
-
-/// 画面の下に重ねる My Clock
-struct MyClockOverlay: View {
-    @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
-    @State private var dismissed: Set<String> = []
-    @State private var expanded = false
-    @State private var lastSecond: Int?
-    @State private var rangFor: String?
-
-    /// 対象の一覧の覚え（変えても画面を描き直さない入れ物）。見えない時計が毎秒、朝の計画と持ち物を計算し直さないように
-    private final class Targets { var revision = -1; var at: EpochMs = 0; var list: [MyClockTarget] = [] }
-    @State private var cache = Targets()
-    /// データが変わったときと10秒ごとにだけ作り直す（1時間先までの対象が入っているので、15秒前からの判定に間に合う）
-    private func targets(_ now: EpochMs) -> [MyClockTarget] {
-        if cache.revision != model.dataRevision || now - cache.at >= 10_000 || now < cache.at {
-            cache.list = model.myClockTargets(now: now); cache.revision = model.dataRevision; cache.at = now
-        }
-        return cache.list
-    }
-
-    /// 小さな時計を出し始める（秒）
-    static let showFrom = 5 * 60
-    /// 大きな時計にする（秒）
-    static let bigFrom = 60
-
-    var body: some View {
-        // 画面には何も出さない（数え下げは画面の一番上のダイナミックアイランドに出す）。
-        // アプリを開いている間は、10秒前からのカチッと0秒のチャイムだけここで鳴らす
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            let now = model.time.ms(ctx.date)
-            let target = targets(now).first { t in
-                t.at - now <= 15 * 1000 && now - t.at < 5 * 1000
-            }
-            Color.clear
-                .allowsHitTesting(false)
-                .onChange(of: target.map { Int(($0.at - now + 999) / 1000) }) { _, l in
-                    if let t = target, let l { sound(t, left: l) }
-                }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func sound(_ t: MyClockTarget, left: Int) {
-        guard lastSecond != left else { return }
-        lastSecond = left
-        if left > 0 && left <= 10 { MyClockSound.shared.tick() }
-        if left <= 0, rangFor != t.id {
-            rangFor = t.id
-            MyClockSound.shared.chime()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { MyClockSound.shared.chime() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { MyClockSound.shared.chime() }
-        }
-    }
-
-    private func clock(_ left: Int) -> String {
-        let s = max(0, left)
-        return String(format: "%d:%02d", s / 60, s % 60)
-    }
-
-    private func smallClock(_ t: MyClockTarget, left: Int) -> some View {
-        Button { withAnimation(.snappy) { expanded = true } } label: {
-            HStack(spacing: 12) {
-                Image(systemName: t.symbol).font(.headline).foregroundStyle(.white)
-                    .frame(width: 34, height: 34).background(t.tint.gradient, in: Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("My Clock").font(.caption2.weight(.bold)).foregroundStyle(t.tint)
-                    Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text(clock(left)).font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
-                    .contentTransition(.numericText(countsDown: true))
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(t.tint.opacity(0.35)))
-            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        }
-        .buttonStyle(PressableStyle())
-        .padding(.horizontal, 16)
-        .padding(.bottom, 96)
-        .accessibilityIdentifier("myclock.small")
-    }
-
-    private func bigClock(_ t: MyClockTarget, left: Int) -> some View {
-        let total = Double(Self.bigFrom)
-        let frac = max(0, min(1, Double(left) / total))
-        return VStack(spacing: 18) {
-            HStack {
-                Label("My Clock", systemImage: "clock.fill").font(.subheadline.weight(.bold)).foregroundStyle(t.tint)
-                Spacer()
-                Button { close(t) } label: {
-                    Image(systemName: "xmark").font(.subheadline.weight(.bold)).foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32).background(.thinMaterial, in: Circle())
-                }
-                .accessibilityIdentifier("myclock.close")
-            }
-            ZStack {
-                Circle().stroke(t.tint.opacity(0.15), lineWidth: 12)
-                Circle().trim(from: 0, to: left <= Self.bigFrom ? frac : 1)
-                    .stroke(t.tint.gradient, style: StrokeStyle(lineWidth: 12, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 1), value: frac)
-                VStack(spacing: 4) {
-                    Image(systemName: t.symbol).font(.title2).foregroundStyle(t.tint)
-                    Text(left <= 0 ? "時間です" : clock(left))
-                        .font(.system(size: left <= 0 ? 40 : 60, weight: .bold, design: .rounded)).monospacedDigit()
-                        .contentTransition(.numericText(countsDown: true))
-                        .scaleEffect(left > 0 && left <= 10 ? 1.06 : 1)
-                        .animation(.spring(response: 0.25, dampingFraction: 0.5), value: left)
-                }
-            }
-            .frame(width: 210, height: 210)
-            VStack(spacing: 4) {
-                Text(t.title).font(.title2.weight(.bold))
-                Text(t.subtitle).font(.subheadline).foregroundStyle(.secondary)
-            }
-            Button { act(t) } label: {
-                Label(t.action, systemImage: "play.fill").font(.title3.weight(.bold))
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .foregroundStyle(.white)
-                    .background(t.tint.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityIdentifier("myclock.action")
-        }
-        .padding(22)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-        .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 24)
-    }
-
-    private func close(_ t: MyClockTarget) {
-        withAnimation(.snappy) { dismissed.insert(t.id); expanded = false }
-    }
-
-    private func act(_ t: MyClockTarget) {
-        close(t)
-        switch t.kind {
-        case .morning: router.openTasks(.morning)
-        case .night:
-            model.startNight()
-            router.openTasks(.nightRun)
-        case .belongings: router.openTasks(.belongings)
-        case .task:
-            if let id = t.id.split(separator: ":", maxSplits: 1).last?.split(separator: "@").first { router.open(.task(String(id))) }
-        }
     }
 }

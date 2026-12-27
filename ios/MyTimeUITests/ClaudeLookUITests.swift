@@ -29,6 +29,9 @@ final class ClaudeLookUITests: XCTestCase {
         a.press(forDuration: 0.05, thenDragTo: b); sleep(2); shot("\(theme)-week")
         launch(theme, ["-tab", "calendar", "-calendarMode", "month"]); shot("\(theme)-month")
         launch(theme, ["-tab", "calendar", "-calendarMode", "list"]); shot("\(theme)-list")
+        launch(theme, ["-tab", "home"]); shot("\(theme)-home-0")
+        XCTAssertTrue(app.staticTexts["空き時間"].exists, "ホームに空き時間が出ない")
+        app.swipeUp(); sleep(1); shot("\(theme)-home-1")
         launch(theme, ["-tab", "tasks"]); shot("\(theme)-tasks-0")
         app.swipeUp(); sleep(1); shot("\(theme)-tasks-1")
         launch(theme, ["-tab", "more"]); shot("\(theme)-more")
@@ -37,7 +40,7 @@ final class ClaudeLookUITests: XCTestCase {
     /// 朝・夜・清掃・持ち物の入口
     func testLookCenters() {
         for theme in ["light", "dark"] {
-            for route in ["morning", "night", "cleaning", "belongings", "quickAdd", "settings"] {
+            for route in ["morning", "night", "cleaning", "belongings", "settings"] {
                 launch(theme, ["-route", route]); shot("\(theme)-\(route)")
             }
         }

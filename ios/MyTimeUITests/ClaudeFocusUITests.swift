@@ -39,6 +39,7 @@ final class ClaudeFocusUITests: XCTestCase {
         app.buttons["focusComplete"].tap(); app.buttons["完了して制限を解除"].firstMatch.tap(); sleep(2)
         launch(["-tab", "tasks", "-route", "deviceControl"], reset: false)
         shot("device-control")
+        for _ in 0..<5 where !any("focusRecords").isHittable { app.swipeUp(velocity: .slow); usleep(400_000) }
         any("focusRecords").tap(); sleep(1); shot("focus-records")
     }
     func testDeviceControlSettings() {
@@ -59,7 +60,9 @@ final class ClaudeFocusUITests: XCTestCase {
         let strip = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "、今日")).firstMatch
         (strip.exists ? strip : today).press(forDuration: 0.8); sleep(2); shot("dash-day")
         XCTAssertTrue(app.staticTexts["空き時間"].exists, "Dashboard が開かない")
-        any("dash.event").tap(); sleep(2); shot("dash-event")
+        // 遅れたタスク・実行中があるときは、予定ではなくそれが一番上に出る
+        let head = any("dash.event").exists ? any("dash.event") : any("dash.focus")
+        head.tap(); sleep(2); shot("dash-event")
         launch(["-tab", "calendar", "-calendarMode", "week"]); shot("week-0")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.155)).press(forDuration: 0.8); sleep(2); shot("dash-week")
         XCTAssertTrue(app.staticTexts["空き時間"].exists, "3日表示で開かない")
@@ -73,6 +76,7 @@ final class ClaudeFocusUITests: XCTestCase {
     /// 作成画面：オンにすると「制限するアプリ」が出て、設定へ進んで戻れる
     func testEditorToggle() {
         launch(["-tab", "calendar", "-route", "newEvent"])
+        app.buttons["editor.page.alert"].tap(); sleep(1)
         let t = app.switches["editor.deviceControl"].firstMatch
         for _ in 0..<6 where !t.exists || t.frame.midY > app.frame.height * 0.7 { app.swipeUp(velocity: .slow); usleep(400_000) }
         XCTAssertTrue(t.exists); t.switches.firstMatch.exists ? t.switches.firstMatch.tap() : t.tap()

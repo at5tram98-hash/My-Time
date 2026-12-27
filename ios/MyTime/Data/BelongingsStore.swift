@@ -155,7 +155,7 @@ extension AppModel {
         let allowed = Set(required)
         guard !ids.isEmpty, Set(ids).isSubset(of: allowed) else { return false }
         let finishes = on && autoComplete && allowed.isSubset(of: Set(items.filter(\.done).map(\.id)).union(ids))
-        return perform {
+        return perform(sound: finishes ? .all : on ? .on : .off) {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.setBelongingsChecked(ids, on: on, context: context, expectedUpdatedAt: expectedUpdatedAt)
@@ -173,7 +173,7 @@ extension AppModel {
     func checkAllBelongings(_ context: BelongingsCheckContext) -> Bool {
         let ids = belongingsItems(for: context).map(\.id)
         guard !ids.isEmpty else { return false }
-        return perform {
+        return perform(sound: .all) {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.setBelongingsChecked(ids, on: true, context: context)

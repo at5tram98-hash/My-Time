@@ -46,6 +46,7 @@ public extension Repository {
                     if specJSON == nil, let due = c.due { t.assignment = .object(["deadline": due.json]) }
                     if let specJSON { t.extra = .object(["spec": specJSON]) }
                     if let sym = c.spec.flatMap({ SPEC_BY_ID[$0]?.symbol }) { t.icon = sym }
+                    t = TaskStartDefaults.applied(to: t, now: now)
                     store.put(.task, id: t.id, json: t.json)
                     record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json])
                     made += 1
@@ -66,6 +67,7 @@ public extension Repository {
                 guard p.end > p.start else { throw RepositoryError("準備の終了は開始より後にしてください") }
                 var t = MTTask.make(title: p.title, now: now, id: newId())
                 t.plannedStart = p.start + shift; t.plannedEnd = p.end + shift; t.sourceEventId = eventId
+                t = TaskStartDefaults.applied(to: t, now: now)
                 store.put(.task, id: t.id, json: t.json)
                 record(.task, t.id, op: "put", action: "create", detail: ["via": "text".json, "prepFor": eventId.json])
                 ids.append(t.id)

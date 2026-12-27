@@ -4,7 +4,7 @@ import MyTimeCore
 /// 予定の詳細の2段目。1段目（EventDetailView）は1行に1つの値だけを出し、押すとここの画面で詳しく見る・変える。
 /// 進んだ先でも変更がすぐ見えるよう、予定は渡された写しではなく model から読む。
 struct EventLayerScreen: View {
-    enum Kind: Hashable { case departure, type, place, prep, recurrence, notes, info }
+    enum Kind: Hashable { case departure, type, place, prep, recurrence, source }
 
     var kind: Kind
     var masterId: String
@@ -14,6 +14,7 @@ struct EventLayerScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @State private var prepTitle = ""
+    @State private var editingPlace = false
     @FocusState private var prepFocused: Bool
 
     var body: some View {
@@ -27,8 +28,7 @@ struct EventLayerScreen: View {
                 case .place: EventMapCard(event: shown, start: start, travel: shown.allDay)
                 case .prep: prep(ev)
                 case .recurrence: recurrence(ev)
-                case .notes: Section { Text(shown.notes).textSelection(.enabled) }
-                case .info: info(shown)
+                case .source: source(shown)
                 }
             } else {
                 ContentUnavailableView("予定が見つかりません", systemImage: "calendar.badge.exclamationmark")
@@ -36,6 +36,12 @@ struct EventLayerScreen: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if kind == .place { ToolbarItem(placement: .primaryAction) { Button("変更") { editingPlace = true } } }
+        }
+        .sheet(isPresented: $editingPlace) {
+            QuickEditSheet(kind: .place, target: .event(id: masterId, originalStart: originalStart, start: start, end: end)).environment(model)
+        }
         .onAppear { if kind == .prep && EventLayerScreen.prepTasks(masterId, model: model).isEmpty { prepFocused = true } }
     }
 
@@ -48,8 +54,7 @@ struct EventLayerScreen: View {
         case .place: return "場所"
         case .prep: return "準備"
         case .recurrence: return "繰り返し"
-        case .notes: return "メモ"
-        case .info: return "そのほか"
+        case .source: return "TimeTree"
         }
     }
 
@@ -74,17 +79,6 @@ struct EventLayerScreen: View {
         if let w = r.byWeekday, !w.isEmpty { s += "（" + w.sorted().map { DomainTime.weekdayJa[$0] }.joined(separator: "・") + "）" }
         if until, let u = r.until { s += "・\(model.time.dayLabel(u))まで" }
         return s
-    }
-
-    /// 「そのほか」に出すものがあるか（通知・リンク・勤務先・取り込み元・自分で作った種類）
-    static func infoCount(_ ev: MTEvent, model: AppModel) -> Int {
-        var n = 0
-        if !(ev.extra?["urls"]?.arrayValue ?? []).isEmpty { n += 1 }
-        if !(ev.extra?["notifies"]?.arrayValue ?? []).isEmpty { n += 1 }
-        if spec(of: ev) != .shift, model.employer(ev.employerId) != nil { n += 1 }
-        if ev.extra?["timeTree"] != nil { n += 1 }
-        if model.studioType(ev.extra?["studio"]?["typeId"]?.stringValue) != nil { n += 1 }
-        return n
     }
 
     private var occurrence: EventOccurrence? {
@@ -178,6 +172,7 @@ struct EventLayerScreen: View {
         t.sourceEventId = ev.id
         // その予定の日に入れる（今日より前にはしない）
         t.extra = .object(["onDay": .number(Double(model.time.startOfDay(max(start, model.now))))])
+        t = TaskStartDefaults.applied(to: t, now: model.now)
         let id = t.id
         if model.perform("準備を追加しました", undo: { try model.repo.deleteTask(id) }, { try model.repo.saveTask(t, isNew: true) }) {
             prepTitle = ""
@@ -211,44 +206,12 @@ struct EventLayerScreen: View {
         }
     }
 
-    // MARK: そのほか
+    // MARK: 取り込み元
 
     @ViewBuilder
-    private func info(_ ev: MTEvent) -> some View {
-        let urls = ev.extra?["urls"]?.arrayValue ?? []
-        if !urls.isEmpty {
-            Section("リンク") {
-                ForEach(Array(urls.enumerated()), id: \.offset) { _, l in
-                    if let s = l["url"]?.stringValue, let u = URL(string: s) {
-                        Link(destination: u) {
-                            LabeledContent(l["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? "リンク") {
-                                Text(u.host() ?? s).foregroundStyle(Color.accentColor).lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let notifies = ev.extra?["notifies"]?.arrayValue ?? []
-        let emp = Self.spec(of: ev) == .shift ? nil : model.employer(ev.employerId)
-        if !notifies.isEmpty || emp != nil {
-            Section {
-                if !notifies.isEmpty {
-                    LabeledContent("通知", value: notifies.compactMap { $0.intValue.map { NotifyPicker.label(Int($0)) } }.joined(separator: "・"))
-                }
-                if let emp { LabeledContent("勤務先", value: emp.name) }
-            }
-        }
-        if let st = model.studioType(ev.extra?["studio"]?["typeId"]?.stringValue) {
-            let rows = studioInfoRows(st, values: ev.extra?["studio"]?["values"]?.objectValue ?? [:], time: model.time, hm: model.hm)
-            if !rows.isEmpty {
-                Section {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, r in LabeledContent(r.0, value: r.1) }
-                } header: { Label(st.name, systemImage: IconMap.symbol(st.icon)).foregroundStyle(Color(hex: st.color)) }
-            }
-        }
+    private func source(_ ev: MTEvent) -> some View {
         if let source = ev.extra?["timeTree"] {
-            Section("TimeTree") {
+            Section {
                 if let name = source["calendarName"]?.stringValue, !name.isEmpty { LabeledContent("元のカレンダー", value: name) }
                 let participants = source["participants"]?.arrayValue?.compactMap(\.stringValue) ?? []
                 if !participants.isEmpty { LabeledContent("参加者", value: participants.joined(separator: "、")) }

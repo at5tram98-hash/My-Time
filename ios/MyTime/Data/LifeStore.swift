@@ -231,6 +231,15 @@ extension AppModel {
         return saved
     }
 
+    /// その日だけの工程を決める（nil でいつもの工程に戻す）。準備の見込みが変わるので、朝の配置と起床も合わせる
+    @discardableResult
+    func setMorningSteps(_ ids: Set<String>?, on day: EpochMs) -> Bool {
+        guard perform(nil, { try repo.setMorningSteps(ids, on: day, time: time) }) else { return false }
+        autoPlaceMornings()
+        Task { await AlarmService.sync(model: self) }
+        return true
+    }
+
     @discardableResult
     func startMorning(taskID: String? = nil, stepIDs: Set<String>? = nil) -> Bool {
         let at = now

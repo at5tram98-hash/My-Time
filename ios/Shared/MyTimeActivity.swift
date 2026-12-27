@@ -61,6 +61,16 @@ struct MyTimeActivityAttributes: ActivityAttributes {
         var kindName: String? = nil
         /// 移動の全部の区間が終わって着く時刻（endsAt は今の区間の終わり）
         var arriveAt: Date? = nil
+        // ここから下は 10 で追加。無くても読める（前の版が作った表示もそのまま出せる）
+        /// 配置（LiveLayout の rawValue。無ければ種類から決める。night は工程の配置で、夜のボタンを出す）
+        var layout: String? = nil
+        /// まだ用意していない持ち物の名前
+        var items: [String]? = nil
+        /// 実行中のタスクの始めた時刻と予定の終わり（残りと帯を出す）
+        var startedAt: Date? = nil
+        var plannedEnd: Date? = nil
+        /// 一時停止・再開のボタンを出すか
+        var canPause: Bool? = nil
     }
 
     /// 移動の1区間
@@ -122,6 +132,39 @@ struct FinishTaskIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         guard let h = await LiveActionRouter.handler, await h("finishTask", taskId) else { throw LiveActionError() }
+        return .result()
+    }
+}
+
+/// 夜の工程を進める（完了・スキップ・一時停止）
+struct NightStepIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "夜の工程を進める"
+    static var isDiscoverable = false
+
+    @Parameter(title: "操作") var action: String
+
+    init() {}
+    init(action: String) { self.action = action }
+
+    func perform() async throws -> some IntentResult {
+        guard let h = await LiveActionRouter.handler, await h("night", action) else { throw LiveActionError() }
+        return .result()
+    }
+}
+
+/// 実行中のタスクを一時停止・再開する
+struct TaskPauseIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "タスクを一時停止・再開する"
+    static var isDiscoverable = false
+
+    @Parameter(title: "タスク") var taskId: String
+    @Parameter(title: "再開") var resume: Bool
+
+    init() {}
+    init(taskId: String, resume: Bool) { self.taskId = taskId; self.resume = resume }
+
+    func perform() async throws -> some IntentResult {
+        guard let h = await LiveActionRouter.handler, await h(resume ? "resumeTask" : "pauseTask", taskId) else { throw LiveActionError() }
         return .result()
     }
 }

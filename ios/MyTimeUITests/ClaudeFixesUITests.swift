@@ -94,7 +94,7 @@ final class ClaudeFixesUITests: XCTestCase {
         let add = app.buttons["追加"].firstMatch
         for _ in 0..<3 where !app.staticTexts["新しい予定"].exists { add.tap(); _ = app.staticTexts["新しい予定"].waitForExistence(timeout: 4) }
         if app.keyboards.firstMatch.exists { app.staticTexts["新しい予定"].firstMatch.tap() }
-        let kind = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch
+        let kind = app.collectionViews.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "種類")).firstMatch
         XCTAssertTrue(kind.waitForExistence(timeout: 10))
         kind.tap(); sleep(2)
         shot("spec-1")

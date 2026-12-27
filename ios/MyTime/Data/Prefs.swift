@@ -36,6 +36,14 @@ enum Prefs {
     static let morningCountdown = "pref.morningCountdown" // 朝の準備の10分前から、ダイナミックアイランドで数え下げとチャイム（既定オン）
     static let morningSpeak = "pref.morningSpeak"    // 朝の準備：工程の名前を読み上げる
 
+    static let taskAlarmDefault = "pref.taskAlarmDefault" // 新しいタスクにアラームを付ける（既定オン）
+    static let taskLockDefault = "pref.taskLockDefault"   // 新しいタスクにデバイスロックを付ける（既定オン）
+    static let countdown = "pref.countdown"               // 開始前の数え下げ（音と画面。既定オン）
+    static let countdownFrom = "pref.countdownFrom"       // 何秒前から（180 か 60）
+
+    /// 開始前の数え下げの設定
+    static var countdownPlan: CountdownPlan { CountdownPlan(enabled: bool(countdown, true), fromSeconds: int(countdownFrom, 180)) }
+
     static func int(_ k: String, _ d: Int) -> Int { UserDefaults.standard.object(forKey: k) as? Int ?? d }
     static func bool(_ k: String, _ d: Bool) -> Bool { UserDefaults.standard.object(forKey: k) as? Bool ?? d }
     static func string(_ k: String, _ d: String) -> String { UserDefaults.standard.string(forKey: k) ?? d }
@@ -52,6 +60,7 @@ enum Prefs {
         MorningAuto.leadMinutes = int(morningLead, 120)
         MorningAuto.wakeMargin = int(wakeMargin, 30)
         MorningAuto.firstAlarmLead = int(wakeLead, 15)
+        TaskStartDefaults.settings = TaskStartSettings(alarm: bool(taskAlarmDefault, true), lock: bool(taskLockDefault, true))
         applyDeparture()
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import MyTimeCore
 
 extension Notification.Name {
     static let mytimeOpenLink = Notification.Name("mytime.openLink")
@@ -31,6 +32,11 @@ final class NotificationTapHandler: NSObject, UNUserNotificationCenterDelegate, 
     /// アプリを開いている間も、バナーとして見せる
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        DispatchQueue.main.async { completionHandler([.banner, .sound, .list]) }
+        // 開始前の数え下げは、開いている画面と音が代わりをする（同じ音を重ねない）
+        let id = notification.request.identifier.replacingOccurrences(of: "mytime.", with: "", options: .anchored)
+        // 0秒の知らせも、数え下げの続きの音が鳴るので、見た目だけにする
+        let starts = Prefs.countdownPlan.enabled && (id.hasPrefix("alarm0:") || (id.hasPrefix("lock:") && id.hasSuffix("-0")))
+        let options: UNNotificationPresentationOptions = NoticeCandidate.isCountdown(id) ? [] : starts ? [.banner, .list] : [.banner, .sound, .list]
+        DispatchQueue.main.async { completionHandler(options) }
     }
 }

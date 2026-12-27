@@ -21,12 +21,13 @@ struct TaskSpecPanel: View {
 
 /// タスクの詳細の2段目。タスクは写しではなく model から読む（進んだ先でも変更がすぐ見える）
 struct TaskLayerScreen: View {
-    enum Kind: Hashable { case progress, time, type, place, notes, info }
+    enum Kind: Hashable { case progress, time, type, place }
     var kind: Kind
     var taskId: String
     @Environment(AppModel.self) private var model
     @State private var scrub: Double?
     @State private var step = 0
+    @State private var editingPlace = false
 
     var body: some View {
         Group {
@@ -42,6 +43,10 @@ struct TaskLayerScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.selection, trigger: step)
+        .toolbar {
+            if kind == .place { ToolbarItem(placement: .primaryAction) { Button("変更") { editingPlace = true } } }
+        }
+        .sheet(isPresented: $editingPlace) { QuickEditSheet(kind: .place, target: .task(taskId)).environment(model) }
     }
 
     private func title(_ t: MTTask) -> String {
@@ -50,8 +55,6 @@ struct TaskLayerScreen: View {
         case .time: return "時間"
         case .type: return t.specType.flatMap { SPEC_BY_ID[$0]?.name } ?? "詳しい情報"
         case .place: return "場所"
-        case .notes: return "メモ"
-        case .info: return "そのほか"
         }
     }
 
@@ -68,8 +71,6 @@ struct TaskLayerScreen: View {
                         .listRowInsets(EdgeInsets())
                 }
             }
-        case .notes: Section { Text(task.notes).textSelection(.enabled) }
-        case .info: info(task)
         }
     }
 
@@ -77,10 +78,6 @@ struct TaskLayerScreen: View {
 
     static func place(_ task: MTTask) -> PlaceValue? {
         PlaceValue(task.extra?["place"]) ?? task.location.flatMap { $0.isEmpty ? nil : PlaceValue(name: $0) }
-    }
-
-    static func hasInfo(_ t: MTTask) -> Bool {
-        !(t.category ?? "").isEmpty || t.extra?["alarm"]?.boolValue == true || !(t.extra?["notifies"]?.arrayValue ?? []).isEmpty || !(t.extra?["urls"]?.arrayValue ?? []).isEmpty
     }
 
     struct TimeSummary { var title: String; var symbol: String; var tint: Color; var value: String; var late = false }
@@ -148,30 +145,6 @@ struct TaskLayerScreen: View {
                     switch estimateEnd(task, subtasks: model.subtasks(of: task.id), now: now) {
                     case .estimate(let at): LabeledContent("終わる見込み", value: model.hm(at))
                     case .unavailable(let why): LabeledContent("終わる見込み", value: why)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: そのほか
-
-    @ViewBuilder
-    private func info(_ task: MTTask) -> some View {
-        let notifies = task.extra?["notifies"]?.arrayValue ?? []
-        if !(task.category ?? "").isEmpty || !notifies.isEmpty || task.extra?["alarm"]?.boolValue == true {
-            Section {
-                if let c = task.category, !c.isEmpty { LabeledContent("カテゴリー", value: c) }
-                if task.extra?["alarm"]?.boolValue == true { LabeledContent("アラーム", value: "開始の時刻に鳴らす") }
-                if !notifies.isEmpty { LabeledContent("通知", value: notifies.compactMap { $0.intValue.map { NotifyPicker.label(Int($0)) } }.joined(separator: "・")) }
-            }
-        }
-        let urls = task.extra?["urls"]?.arrayValue ?? []
-        if !urls.isEmpty {
-            Section("リンク") {
-                ForEach(Array(urls.enumerated()), id: \.offset) { _, l in
-                    if let s = l["url"]?.stringValue, let u = URL(string: s) {
-                        Link(destination: u) { Label(l["title"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? (u.host() ?? s), systemImage: "link") }
                     }
                 }
             }
