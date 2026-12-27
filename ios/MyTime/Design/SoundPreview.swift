@@ -12,7 +12,7 @@ enum SoundPreview {
             AudioServicesPlaySystemSound(1005)
             return
         }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)   // 試し聞きも消音モードに従う
         player = try? AVAudioPlayer(contentsOf: url)
         player?.play()
         let mine = round

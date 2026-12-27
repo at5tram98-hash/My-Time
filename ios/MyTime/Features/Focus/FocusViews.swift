@@ -155,8 +155,8 @@ struct DeviceControlView: View {
                 } else {
                     LayerRow(title: "アプリの制限", symbol: "apps.iphone", tint: .gray, value: "使えません")
                 }
-                LayerRow(title: "アラーム", symbol: "alarm.fill", tint: .orange, value: AlarmService.stateText)
-                if !TaskAlarms.systemAlarmsActive || (FocusShared.isEntitled && !focus.approved) {
+                LayerRow(title: "アラーム", symbol: "alarm.fill", tint: .orange, value: AlarmService.modeText)
+                if TaskAlarms.needsPermission || (FocusShared.isEntitled && !focus.approved) {
                     Button("許可する") {
                         // 一度断ったあとは、もう聞けない。設定アプリを開く
                         if AlarmService.stateText == "許可されていません", !FocusShared.isEntitled || focus.approved, let u = URL(string: UIApplication.openSettingsURLString) {

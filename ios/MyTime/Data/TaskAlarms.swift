@@ -13,8 +13,18 @@ import ActivityKit
 /// 使えないとき（許可なし・古い iOS）は、通知とアプリ内のアラーム画面で代わりに知らせる。
 @MainActor
 enum TaskAlarms {
+    /// 消音モードに従うか。iOS の本物のアラームは消音でも必ず鳴り、アプリから消音かどうかを知る方法もないので、
+    /// 従うときは本物のアラームを使わず、消音で鳴らない通知の音で知らせる
+    static var followsSilent: Bool { Prefs.bool(Prefs.alarmsFollowSilent, true) }
+    /// 起床だけは消音でも鳴らす（本物のアラームを使う）
+    static var wakeBreaksSilent: Bool { !followsSilent || Prefs.bool(Prefs.wakeBreaksSilent, false) }
+    /// 本物のアラームの許可を求める必要があるか
+    static var needsPermission: Bool { wakeBreaksSilent && !authorized }
+
     /// AlarmKit で鳴らせる状態か（このときは通知でのアラームとアプリ内の画面を出さない）
-    static var systemAlarmsActive: Bool {
+    static var systemAlarmsActive: Bool { !followsSilent && authorized }
+
+    private static var authorized: Bool {
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) { return AlarmManager.shared.authorizationState == .authorized }
         #endif
@@ -23,6 +33,11 @@ enum TaskAlarms {
 
     /// アラームを使う許可を求める（アラームを初めてオンにしたとき）
     static func requestAuthorization() async -> Bool {
+        if followsSilent {
+            // 通知の音で知らせるので、通知の許可が要る
+            let ok = await NotificationScheduler.requestAuthorization()
+            if !wakeBreaksSilent { return ok }
+        }
         #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
             switch AlarmManager.shared.authorizationState {
@@ -129,6 +144,16 @@ enum AlarmService {
             guard a.next(after: now, time: time) != nil else { continue }
             if !BetaSettings.isEnabled && wokeToday, let next = a.next(after: now, time: time), time.isSameDay(next, now) { continue }
             wanted[TaskAlarms.morningAlarmID(a)] = .morning(a)
+        }
+        // 消音モードに従うときは、本物のアラームを予約しない（前に予約した分は下で取り消し、通知が代わりをする）
+        if TaskAlarms.followsSilent {
+            let wake = TaskAlarms.wakeBreaksSilent
+            wanted = wanted.filter { _, item in
+                switch item {
+                case .wake, .morning: return wake
+                case .once, .focus: return false
+                }
+            }
         }
         var keyOf: [UUID: String] = [:]
         for (id, item) in wanted {
@@ -271,6 +296,9 @@ enum AlarmService {
         [.sunday, .monday, .tuesday, .wednesday, .thursday, .friday, .saturday][safe: d]
     }
     #endif
+
+    /// 鳴らし方（設定の行の値）
+    static var modeText: String { TaskAlarms.followsSilent ? "消音に従う" : stateText }
 
     /// アラームの許可の状態（画面の説明用）
     static var stateText: String {

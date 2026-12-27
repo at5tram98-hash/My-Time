@@ -23,6 +23,16 @@ final class Claude10UITests: XCTestCase {
         any("sound.tone.synth").tap(); sleep(1); shot("v10-sound-synth")
         reveal(any("sound.scene.class")); any("sound.scene.class").tap(); sleep(1); shot("v10-sound-rows")
     }
+    /// 消音モードに従うのが既定で、起床だけ鳴らす設定は従うときだけ出る
+    func testSilentSetting() {
+        launch(["-tab", "more"])
+        any("more.notice").exists ? any("more.notice").tap() : app.staticTexts["通知と音"].firstMatch.tap()
+        sleep(1); reveal(any("more.sound")); any("more.sound").tap(); sleep(1); shot("v10-silent")
+        let all = app.switches["sound.followsSilent"].firstMatch, wake = app.switches["sound.wakeBreaks"].firstMatch
+        XCTAssertEqual(all.value as? String, "1"); XCTAssertEqual(wake.value as? String, "0")
+        all.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap(); sleep(2); shot("v10-silent-off")
+        XCTAssertEqual(all.value as? String, "0"); XCTAssertFalse(wake.exists)
+    }
     func testLockToggle() {
         launch(["-tab", "calendar", "-route", "newEvent"])
         app.buttons["editor.page.alert"].tap(); sleep(2)

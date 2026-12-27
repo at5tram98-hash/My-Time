@@ -7,6 +7,8 @@ struct SoundSettingsView: View {
     @AppStorage(SoundBox.toneKey) private var toneRaw = SoundTone.glass.rawValue
     @AppStorage(Prefs.notifyChime) private var enabled = true
     @AppStorage(SoundBox.effectsKey) private var effects = true
+    @AppStorage(Prefs.alarmsFollowSilent) private var followsSilent = true
+    @AppStorage(Prefs.wakeBreaksSilent) private var wakeBreaks = false
     @State private var playing: SoundTone?
     @State private var scenes: [String: String] = [:]
 
@@ -17,6 +19,18 @@ struct SoundSettingsView: View {
             Section {
                 Toggle(isOn: $enabled) { Label("MyTime の音で知らせる", systemImage: "bell.badge.waveform") }
             } footer: { Text("オフのときは iPhone の標準の音で知らせます。") }
+            Section {
+                Toggle(isOn: $followsSilent.animation(.snappy)) { Label("消音モードではすべて鳴らさない", systemImage: "bell.slash.fill") }
+                    .accessibilityIdentifier("sound.followsSilent")
+                if followsSilent {
+                    Toggle(isOn: $wakeBreaks) { Label("起床だけは鳴らす", systemImage: "sunrise.fill") }
+                        .accessibilityIdentifier("sound.wakeBreaks")
+                }
+            } footer: {
+                Text(!followsSilent ? "アラームは時計アプリと同じで、消音モードやおやすみモードでも鳴ります。"
+                     : wakeBreaks ? "起床のほかは、アラームも数え下げも消音モードでは鳴りません。"
+                     : "アラームも数え下げも消音モードでは鳴りません。起床も鳴らないので、寝る前に消音を切るか「起床だけは鳴らす」をオンにしてください。")
+            }
             Section("音色") {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     ForEach(SoundTone.allCases) { toneCard($0) }
@@ -45,8 +59,18 @@ struct SoundSettingsView: View {
         .onAppear { scenes = SoundBox.choice.scenes }
         .onDisappear { SoundPreview.stop() }
         .onChange(of: enabled) { _, _ in model.scheduleNotifications() }
+        .onChange(of: followsSilent) { _, on in changed(ask: !on) }
+        .onChange(of: wakeBreaks) { _, on in changed(ask: on) }
         .onChange(of: toneRaw) { _, _ in model.scheduleNotifications() }
         .sensoryFeedback(.selection, trigger: toneRaw)
+    }
+
+    /// 鳴らし方を変えたら、アラームと通知を予約し直す（本物のアラームを使うときは許可も）
+    private func changed(ask: Bool) {
+        Task {
+            if ask { _ = await TaskAlarms.requestAuthorization() }
+            model.scheduleNotifications()
+        }
     }
 
     private func toneCard(_ t: SoundTone) -> some View {

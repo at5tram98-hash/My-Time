@@ -233,7 +233,7 @@ enum NotificationScheduler {
                 for _ in 0..<7 {
                     guard let at = a.next(after: t, suppressingDay: wokeAt, time: model.time), at <= horizon else { break }
                     t = at
-                    all.append(Plan(id: "morning:\(a.id)@\(at)", title: "起床", body: "朝の準備を始める時刻です", at: at, alarm: true, subtitle: model.hm(at)))
+                    all.append(Plan(id: "morning:\(a.id)@\(at)", title: "起床", body: "朝の準備を始める時刻です", at: at, alarm: true, subtitle: model.hm(at), sound: a.sound))
                 }
             }
         }
@@ -244,6 +244,13 @@ enum NotificationScheduler {
             let wake = wakes.first { !$0.first && $0.day == w.day && $0.anchorID == w.anchorID }
             let firstBody = wake.map { "\(model.hm($0.at))が起きる時刻です（あと\(max(0, Int(($0.at - w.at) / MINUTE)))分）" } ?? "もうすぐ起きる時刻です"
             all.append(Plan(id: "morning:wake-\(w.key)", title: "起床", body: w.first ? firstBody : "朝の準備を始める時刻です", at: w.at, alarm: true, subtitle: model.hm(w.at)))
+        }
+        // 通知の音は1回で終わるので、次に起きる日の本番だけ1分おきにあと3回（アプリを開けば止まる）
+        if let w = wakes.filter({ !$0.first && $0.at > now && !AlarmService.confirmed.contains("wake:\($0.key)") }).min(by: { $0.at < $1.at }) {
+            for i in 1...3 {
+                let at = w.at + EpochMs(i) * MINUTE
+                all.append(Plan(id: "morning:wake-\(w.key)-again\(i)", title: "起床", body: "MyTime を開くと止まります", at: at, alarm: true, subtitle: model.hm(at)))
+            }
         }
         // 起きたと確かめるまでの、もう一度の知らせ（本物のアラームで予約できなかったとき）
         for w in model.wakeChecks where !AlarmService.confirmed.contains("wake:\(w.key)") {

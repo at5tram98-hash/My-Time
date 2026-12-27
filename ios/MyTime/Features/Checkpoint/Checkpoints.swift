@@ -233,7 +233,7 @@ struct CheckpointSheet: View {
                     Text("しない").tag(String?.none)
                     ForEach(["daily", "weekdays", "weekly"], id: \.self) { r in Text(Self.repeatLabel(r)).tag(Optional(r)) }
                 } label: { Label("繰り返し", systemImage: "repeat") }
-            } footer: { Text("アラームは時計アプリと同じように、マナーモードでも鳴ります。") }
+            } footer: { Text(TaskAlarms.followsSilent ? "消音モードのときは鳴りません。" : "アラームは時計アプリと同じように、消音モードでも鳴ります。") }
             Section("メモ") {
                 TextField("メモ", text: $checkpoint.notes, axis: .vertical).lineLimit(2...6)
             }

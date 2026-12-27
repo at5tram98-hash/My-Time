@@ -93,7 +93,7 @@ struct BetaWakeSettings: View {
             }
             .betaAnimation(value: manual)
             Section {
-                if !TaskAlarms.systemAlarmsActive && authorization != true {
+                if TaskAlarms.needsPermission && authorization != true {
                     Button {
                         Task {
                             authorization = await TaskAlarms.requestAuthorization()

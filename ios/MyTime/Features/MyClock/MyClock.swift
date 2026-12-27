@@ -100,7 +100,7 @@ enum DuckedAudio {
     }
 }
 
-/// 時計の音（無音スイッチでも鳴る .playback。ほかの音は少し下げる）
+/// 時計の音（消音モードでは鳴らない .ambient。ほかの音は止めずに重ねる）
 @MainActor
 final class MyClockSound {
     static let shared = MyClockSound()
@@ -138,7 +138,7 @@ final class MyClockSound {
 
     private func activate() {
         let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playback, options: [.mixWithOthers, .duckOthers])
+        try? s.setCategory(.ambient)
         try? s.setActive(true)
     }
 

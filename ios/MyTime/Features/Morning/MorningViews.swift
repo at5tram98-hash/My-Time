@@ -373,6 +373,7 @@ struct MorningHomeView: View {
     }
 
     private var alarmFooter: String {
+        if !TaskAlarms.wakeBreaksSilent { return "消音モードやおやすみモードのときは鳴りません。起床だけ鳴らすには「通知と音 › 音」で変えられます。" }
         let st = AlarmService.stateText
         if st == "許可済み" { return "時計アプリと同じアラームで鳴らします。マナーモードでも鳴ります。" }
         return "アラームの許可：\(st)。許可が無いときは通知で知らせます（マナーモードでは鳴らないことがあります）。"

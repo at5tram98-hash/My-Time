@@ -312,6 +312,8 @@ public struct AISetting: Sendable {
     ]
     // 通知
     private static let noticePrefs: [AISetting] = [
+        on("pref.alarmsFollowSilent", "消音モードではアラームも鳴らさない（オフは時計アプリと同じで必ず鳴る）", kind: .notification),
+        on("pref.wakeBreaksSilent", "消音モードでも起床だけは鳴らす", false, kind: .notification),
         on("pref.notifyChime", "通知を My Time の音で知らせる（オフは iPhone の標準の音）", kind: .notification),
         device("pref.sound.tone", "音色", .choice(SoundTone.allCases.map(\.rawValue)), "glass".json, kind: .notification),
         device("pref.sound.scenes", "場面ごとの音（場面 → 音色・standard・silent。書いた内容で全部置き換わる）",

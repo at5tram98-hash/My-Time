@@ -60,7 +60,7 @@ final class MorningAssistant {
         Self.log.notice("assistant say \(text, privacy: .public)")
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [speech] in
             let s = AVAudioSession.sharedInstance()
-            try? s.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers])
+            try? s.setCategory(.ambient)   // 消音モードでは話さない
             try? s.setActive(true)
             speech.stopSpeaking(at: .immediate)
             let u = AVSpeechUtterance(string: text)
