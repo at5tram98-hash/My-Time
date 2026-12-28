@@ -124,7 +124,7 @@ final class FocusMode {
             for day in days {
                 // もう自分で始めた・済んだ日は出さない（始めた人をあとから止めない）
                 guard let plan = model.scheduledMorningPlan(on: day), !model.morningStarted(on: day) else { continue }
-                out.append(FocusTarget(id: "morning:\(day)", kind: .morning(day), title: "朝の準備", symbol: "sunrise.fill", tint: .orange, since: plan.start, until: plan.leaveAt))
+                out.append(FocusTarget(id: "morning:\(day)", kind: .morning(day), title: "朝", symbol: "sunrise.fill", tint: .orange, since: plan.start, until: plan.leaveAt))
             }
         }
         let n = model.night

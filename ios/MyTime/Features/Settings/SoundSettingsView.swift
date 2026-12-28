@@ -4,13 +4,16 @@ import MyTimeCore
 /// 音：音色を選ぶ → 場面ごとの音 → 操作の音。どれも押すとその場で聞ける
 struct SoundSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SoundBox.toneKey) private var toneRaw = SoundTone.glass.rawValue
     @AppStorage(Prefs.notifyChime) private var enabled = true
     @AppStorage(SoundBox.effectsKey) private var effects = true
     @AppStorage(Prefs.alarmsFollowSilent) private var followsSilent = true
-    @AppStorage(Prefs.wakeBreaksSilent) private var wakeBreaks = false
+    @AppStorage(Prefs.wakeBreaksSilent) private var wakeBreaks = true
     @State private var playing: SoundTone?
     @State private var scenes: [String: String] = [:]
+    /// 起床を消音モードで鳴らすのに、アラームの許可が足りない
+    @State private var needsPermission = false
 
     private var tone: SoundTone { SoundTone(rawValue: toneRaw) ?? .glass }
 
@@ -26,10 +29,15 @@ struct SoundSettingsView: View {
                     Toggle(isOn: $wakeBreaks) { Label("起床だけは鳴らす", systemImage: "sunrise.fill") }
                         .accessibilityIdentifier("sound.wakeBreaks")
                 }
+                if needsPermission {
+                    Button("アラームを許可する") {
+                        // 一度断ったあとは、もう聞けない。設定アプリを開く
+                        if AlarmService.stateText == "許可されていません", let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+                        else { changed(ask: true) }
+                    }
+                }
             } footer: {
-                Text(!followsSilent ? "アラームは時計アプリと同じで、消音モードやおやすみモードでも鳴ります。"
-                     : wakeBreaks ? "起床のほかは、アラームも数え下げも消音モードでは鳴りません。"
-                     : "アラームも数え下げも消音モードでは鳴りません。起床も鳴らないので、寝る前に消音を切るか「起床だけは鳴らす」をオンにしてください。")
+                Text(silentNote)
             }
             Section("音色") {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
@@ -56,7 +64,8 @@ struct SoundSettingsView: View {
         }
         .navigationTitle("音")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { scenes = SoundBox.choice.scenes }
+        .onAppear { scenes = SoundBox.choice.scenes; needsPermission = TaskAlarms.needsPermission }
+        .onChange(of: scenePhase) { needsPermission = TaskAlarms.needsPermission }
         .onDisappear { SoundPreview.stop() }
         .onChange(of: enabled) { _, _ in model.scheduleNotifications() }
         .onChange(of: followsSilent) { _, on in changed(ask: !on) }
@@ -65,10 +74,19 @@ struct SoundSettingsView: View {
         .sensoryFeedback(.selection, trigger: toneRaw)
     }
 
+    /// 消音モードのときに何が鳴るか
+    private var silentNote: String {
+        if followsSilent && !wakeBreaks { return "アラームも数え下げも消音モードでは鳴りません。起床も鳴らないので、寝る前に消音を切るか「起床だけは鳴らす」をオンにしてください。" }
+        if !TaskAlarms.available { return "この iOS では、起床もアラームも消音モードでは鳴りません（iOS 26 以降で鳴ります）。" }
+        if needsPermission { return "許可するまでは通知の音で知らせるので、起床も消音モードでは鳴りません。" }
+        return followsSilent ? "起床のほかは、アラームも数え下げも消音モードでは鳴りません。" : "アラームは時計アプリと同じで、消音モードやおやすみモードでも鳴ります。"
+    }
+
     /// 鳴らし方を変えたら、アラームと通知を予約し直す（本物のアラームを使うときは許可も）
     private func changed(ask: Bool) {
         Task {
             if ask { _ = await TaskAlarms.requestAuthorization() }
+            needsPermission = TaskAlarms.needsPermission
             model.scheduleNotifications()
         }
     }

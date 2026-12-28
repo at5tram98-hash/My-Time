@@ -91,8 +91,7 @@ struct EventLayerScreen: View {
     private func departure(_ ev: MTEvent) -> some View {
         let _ = model.departureRevision
         if let occ = occurrence {
-            DepartureSection(occurrence: occ, leave: Departure.leave(for: occ),
-                             continues: Departure.isClass(occ.event) && Departure.continuesClass(occ))
+            DepartureSection(occurrence: occ, decision: Departure.decision(for: occ))
         }
         if AppleMaps.place(of: ev) != nil {
             Section("移動の段取り") { TravelPlanSummary(event: ev, start: start) }

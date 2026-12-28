@@ -101,7 +101,7 @@ struct NowTicker: View {
             }
         }
         // 2. 遅れ（予定の終わりを過ぎても終わっていないタスク）
-        let late = model.tasks.filter { !$0.isDone && $0.kind == .do && ($0.plannedEnd.map { $0 < now && $0 >= d0 } ?? false) }
+        let late = model.listTasks.filter { !$0.isDone && $0.kind == .do && ($0.plannedEnd.map { $0 < now && $0 >= d0 } ?? false) }
         if let f = late.first {
             out.append(Item(id: "late", symbol: "exclamationmark.circle.fill", tint: .red,
                             text: late.count == 1 ? "「\(f.title)」が遅れています" : "\(late.count)件のタスクが遅れています",
@@ -123,7 +123,8 @@ struct NowTicker: View {
         // 5. 持ち物（今日の予定のもの）
         let groups = BelongingsList.items(model: model).filter { g in g.left > 0 && (g.when.map { $0 < d1 } ?? true) }
         let left = groups.reduce(0) { $0 + $1.left }
-        if left > 0 {
+        // 朝の準備の最中は、持ち物も朝の中で確認する（2つ並べない）
+        if left > 0, model.morning.active == nil {
             out.append(Item(id: "bring", symbol: "bag.fill", tint: .brown, text: "持ち物の確認がまだ\(left)つ", openTasks: .belongings))
         }
         // 6. 次の空き時間（30分以上）
@@ -133,7 +134,7 @@ struct NowTicker: View {
                             trailing: durationShort(gap.minutes)))
         }
         // 7. 今日のタスクの残り
-        let dayTasks = tasksForDay(model.tasks, day: d0, time: t)
+        let dayTasks = tasksForDay(model.listTasks, day: d0, time: t)
         let notDone = dayTasks.filter { !$0.isDone }.count
         if !dayTasks.isEmpty {
             out.append(Item(id: "tasks", symbol: notDone == 0 ? "checkmark.circle.fill" : "checklist", tint: notDone == 0 ? .green : .blue,

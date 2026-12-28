@@ -9,7 +9,9 @@ struct TravelPlanSummary: View {
     @State private var editing = false
 
     var body: some View {
-        let legs = TravelPlan.legs(event.extra)
+        // 移動時間を変えたあとも、上に出す出発の時刻と区間の時刻をそろえる
+        let actual = Departure.legs(for: Departure.occurrence(of: event, start: start))
+        let legs = actual.isEmpty ? TravelPlan.legs(event.extra) : actual
         Button { editing = true } label: {
             if legs.isEmpty {
                 HStack {
@@ -91,6 +93,8 @@ struct TravelPlanEditor: View {
     @State private var stops: [String] = []
 
     private var event: MTEvent? { model.events.first { $0.id == eventId } }
+    /// この回の出発（前の予定の場所から向かうときは、そこから下書きする）
+    private var leave: DepartureLeave? { event.flatMap { Departure.leave(for: $0, start: start) } }
     private var chained: [TravelLeg] { TravelPlan.chain(legs, endAt: -early) }
 
     var body: some View {
@@ -122,7 +126,7 @@ struct TravelPlanEditor: View {
                     .disabled(drafting)
                     if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 } footer: {
-                    Text("自宅から、電車・バスの時刻表での所要時間と、近くの乗り場（バス停・駅）の名前で組み立てます。路線や乗り換えは自分で直せます。")
+                    Text("\(leave?.from ?? "自宅")から、電車・バスの時刻表での所要時間と、近くの乗り場（バス停・駅）の名前で組み立てます。路線や乗り換えは自分で直せます。")
                 }
                 Section {
                     GlassSlider(value: $early, steps: [0, 3, 5, 10, 15, 20, 30], label: { $0 == 0 ? "ちょうど" : "\($0)分前" },
@@ -144,7 +148,7 @@ struct TravelPlanEditor: View {
                     .onDelete { legs.remove(atOffsets: $0) }
                     .onMove { legs.move(fromOffsets: $0, toOffset: $1) }
                     Button("区間を追加", systemImage: "plus") {
-                        let prev = legs.last?.to ?? "自宅"
+                        let prev = legs.last?.to ?? leave?.from ?? "自宅"
                         legs.append(TravelLeg(id: model.repo.newId(), mode: legs.isEmpty ? .walk : .bus, from: prev, to: event?.placeName ?? "", departMin: 0, arriveMin: 10))
                     }
                 } header: {
@@ -187,11 +191,13 @@ struct TravelPlanEditor: View {
         guard let e = event, let p = PlaceValue(e.extra?["place"]) ?? e.placeName.map({ PlaceValue(name: $0) }) else {
             message = "予定に場所を入れると下書きできます。"; return
         }
-        guard AppleMaps.home != nil else { message = "「その他」の「アカウント」で自宅の住所を入れてください。"; return }
+        // 前の予定の場所が分かればそこから、なければ自宅から
+        let from = leave.flatMap { model.travelOrigin($0) } ?? AppleMaps.home
+        guard let from else { message = "「その他」の「アカウント」で自宅の住所を入れてください。"; return }
         drafting = true
         defer { drafting = false }
         let arrival = model.time.date(start - EpochMs(early) * MINUTE)
-        if let xs = await AppleMaps.draftLegs(to: p, arrival: arrival, newId: { model.repo.newId() }) {
+        if let xs = await AppleMaps.draftLegs(from: from, to: p, arrival: arrival, newId: { model.repo.newId() }) {
             withAnimation(Motion.pop) { legs = xs }
             message = "下書きしました。乗り物の路線や乗り換えは、区間を押して直せます。"
         } else {

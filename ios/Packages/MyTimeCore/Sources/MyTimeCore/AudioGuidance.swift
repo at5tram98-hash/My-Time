@@ -173,13 +173,6 @@ public enum AudioGuidanceSchedule {
             result.append(AudioGuidance(targetID: targetID, category: category, title: title,
                                         startAt: start, revision: revision, leadMinutes: settings[category].leadMinutes, timeZone: timeZone))
         }
-        func departure(start: EpochMs, extra: JSONValue?, minutes: Int?) -> EpochMs? {
-            if let first = TravelPlan.legs(extra).first, first.departMin < 0 {
-                return start + EpochMs(first.departMin) * 60_000
-            }
-            guard let minutes, minutes > 0 else { return nil }
-            return start - EpochMs(minutes) * 60_000
-        }
         func category(_ type: SpecTypeId?, fallback: AudioGuidanceCategory) -> AudioGuidanceCategory {
             switch type {
             case .morning: return .morning
@@ -194,7 +187,7 @@ public enum AudioGuidanceSchedule {
             append(targetID: target, category: kind, title: occurrence.title, start: occurrence.start,
                    revision: event.updatedAt, timeZone: event.timeZone)
             // 出発は、予定の出発の決まり（場所なし・続きの授業では出発しない）に従う
-            if kind != .movement, let start = departure(start: occurrence.start, extra: event.extra, minutes: occurrence.departureMinutes) {
+            if kind != .movement, let start = occurrence.departureTime {
                 append(targetID: target, category: .movement, title: occurrence.title, start: start,
                        revision: event.updatedAt, timeZone: event.timeZone)
             }
@@ -204,9 +197,8 @@ public enum AudioGuidanceSchedule {
             let kind = category(task.specType, fallback: .task), target = "task:\(task.id)"
             append(targetID: target, category: kind, title: task.title, start: start,
                    revision: task.updatedAt, timeZone: task.timeZone)
-            let place = (task.extra?["place"]?["name"]?.stringValue ?? task.location ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let goesOut = !place.isEmpty && place != Departure.settings.home && !Departure.isStayHome(place)
-            if kind != .movement, let start = departure(start: start, extra: task.extra, minutes: goesOut ? task.travelMinutes : nil) {
+            // タスクも同じ決まり（場所の無いタスク・家でするタスクは出発しない）
+            if kind != .movement, let start = Departure.leave(for: task, start: start)?.at {
                 append(targetID: target, category: .movement, title: task.title, start: start,
                        revision: task.updatedAt, timeZone: task.timeZone)
             }

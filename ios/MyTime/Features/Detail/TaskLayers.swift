@@ -67,7 +67,7 @@ struct TaskLayerScreen: View {
         case .place:
             if let p = Self.place(task) {
                 Section {
-                    PlaceMapPreview(place: p, height: 220, subline: task.travelMinutes.flatMap { m in m <= 0 ? nil : task.plannedStart.map { "\(model.hm($0 - EpochMs(m) * MINUTE))に出発・移動\(durationLabel(m))" } })
+                    PlaceMapPreview(place: p, height: 220, subline: Departure.leave(for: task).map { "\(model.hm($0.at))に出発・移動\(durationLabel($0.minutes))" })
                         .listRowInsets(EdgeInsets())
                 }
             }

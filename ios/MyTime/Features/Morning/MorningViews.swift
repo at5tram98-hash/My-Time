@@ -36,9 +36,10 @@ struct MorningHomeView: View {
     @State private var editingWakeDay: EpochMs?
     /// 起床アラームだけを出す（朝の画面の「起床アラーム」の行から開く詳細）
     var alarmsOnly = false
-    /// 朝の画面の行から開く詳細（工程の計画・最近の朝）
+    /// 朝の画面の行から開く詳細（工程の計画・最近の朝・時刻の内訳）
     var only: Part?
-    enum Part { case steps, history }
+    enum Part { case steps, history, times }
+    @State private var showingTimes = false
     private var detail: Bool { alarmsOnly || only != nil }
 
     var body: some View {
@@ -48,12 +49,7 @@ struct MorningHomeView: View {
             if detail {
                 // 詳細：下のそれぞれのまとまりだけ
             } else if !beta {
-                // 今朝のようす：進み具合・いまの工程・終わる時刻の見込み・出発までの余裕・始める／続けるボタン
-                Section {
-                    MorningTodayHero(onStart: start)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
+                dashboard(r)
             } else {
             Section {
                 Button { start() } label: {
@@ -73,32 +69,15 @@ struct MorningHomeView: View {
             }
             }
 
-            if !detail && (beta || showDeparture) { departureSection(r) }
-            if !detail {
-                // 1段目は値だけ。アラーム・工程・履歴の中身は進んだ先で
+            if only == .times || (beta && !detail) { departureSection(r) }
+            if beta && !detail {
                 Section {
-                    if !beta && showAlarms {
-                        NavigationLink { MorningHomeView(alarmsOnly: true) } label: { alarmSummaryRow(r) }
-                    }
-                    if !beta {
-                        NavigationLink { MorningHomeView(only: .steps) } label: {
-                            let e = r.estimate()
-                            LayerRow(title: "工程の計画", symbol: "list.number", tint: .orange,
-                                     value: "\(r.enabledSteps.count)工程" + (e.unknown == 0 && !r.enabledSteps.isEmpty ? "・約\(e.minutes)分" : ""))
-                        }
-                    }
                     if r.active == nil {
-                        Button { choosingSteps = true } label: { LayerRow(title: "日付を選んで工程を決める", symbol: "checklist", tint: .blue,
-                                                                                  value: model.morningDaySteps.ids(on: model.now, time: model.time) == nil ? nil : "今日 \(model.morning(on: model.now).enabledSteps.count)工程") }
+                        Button { choosingSteps = true } label: { LayerRow(title: "日付を選んで工程を決める", symbol: "checklist", tint: .blue) }
                             .disabled(r.enabledSteps.isEmpty)
                             .accessibilityIdentifier("morning.chooseSteps")
                     }
                     NavigationLink { MorningWeekView() } label: { LayerRow(title: "今後の朝を確認", symbol: "calendar", tint: .indigo) }
-                    if !beta && !r.history.isEmpty && showHistory {
-                        NavigationLink { MorningHomeView(only: .history) } label: {
-                            LayerRow(title: "最近の朝", symbol: "chart.bar.fill", tint: .teal, value: "\(min(historyDays, r.history.count))回")
-                        }
-                    }
                 }
             }
             if !detail {
@@ -287,7 +266,7 @@ struct MorningHomeView: View {
             }
             }
         }
-        .navigationTitle(alarmsOnly ? "起床アラーム" : only == .steps ? "工程の計画" : only == .history ? "最近の朝" : "朝")
+        .navigationTitle(alarmsOnly ? "起床アラーム" : only == .steps ? "工程の計画" : only == .history ? "最近の朝" : only == .times ? "朝の時間" : "朝")
         .navigationBarTitleDisplayMode(detail ? .inline : .automatic)
         .toolbar {
             if !beta && !detail {
@@ -301,7 +280,7 @@ struct MorningHomeView: View {
             NavigationStack {
                 Form {
                     Section("出すもの") {
-                        Toggle(isOn: $showDeparture) { Label("出発と準備の見込み", systemImage: "figure.walk.departure") }
+                        Toggle(isOn: $showDeparture) { Label("起きてから出発までの図", systemImage: "figure.walk.departure") }
                         Toggle(isOn: $showAlarms) { Label("起床アラーム", systemImage: "alarm") }
                         Toggle(isOn: $showHistory) { Label("最近の朝", systemImage: "chart.bar.fill") }
                     }
@@ -319,7 +298,7 @@ struct MorningHomeView: View {
                         Toggle(isOn: $morningAssistant) { Label("Morning Assistant", systemImage: "bell.and.waves.left.and.right.fill") }
                         Toggle(isOn: $myClock) { Label("My Clock", systemImage: "clock.badge.fill") }
                     } header: { Text("時間どおりに") } footer: {
-                        Text("Morning Assistant：準備中、出発の30・20・15・10・5・3・1分前と出発の時刻にチャイムと声で知らせ、工程が目安を過ぎたら教えます（スピーカーでも鳴ります）。My Clock：朝・夜・持ち物確認の5分前から画面の下で秒を数え、10秒前からカチッと鳴らします。")
+                        Text("Morning Assistant：準備中、出発の30・20・15・10・5・3・1分前と出発の時刻にチャイムと声で知らせ、工程が目安を過ぎたら教えます（スピーカーでも鳴ります）。My Clock：夜の準備とアラームを付けたタスクの5分前から、ダイナミックアイランドで数え下げます。")
                     }
                     Section {
                         Toggle(isOn: $morningCountdown) { Label("10分前からアイランドで数え下げ・チャイム", systemImage: "timer") }
@@ -359,6 +338,7 @@ struct MorningHomeView: View {
         .onChange(of: bringAlarmLead) { _, _ in model.scheduleNotifications() }
         .refreshable { await model.refreshAll() }
         .navigationDestination(isPresented: $running) { MorningRunView() }
+        .navigationDestination(isPresented: $showingTimes) { MorningHomeView(only: .times) }
         .sheet(isPresented: $choosingSteps) { MorningStepSelectionView { running = true } }
         .sheet(item: $editingAlarm) { a in MorningAlarmEditor(alarm: a).environment(model) }
         .sheet(item: Binding(get: { editingWakeDay.map(WakeDayID.init) }, set: { editingWakeDay = $0?.day })) { d in WakeDayEditor(day: d.day).environment(model) }
@@ -372,6 +352,75 @@ struct MorningHomeView: View {
         .sensoryFeedback(.success, trigger: awake)
     }
 
+    /// 1段目：大きな数字と図 → 工程 → 起床と持ち物 → 今後 → 記録。細かい操作は長押しで
+    @ViewBuilder
+    private func dashboard(_ r: MorningRoutine) -> some View {
+        let board = model.morningBoard(now: model.now)
+        Section {
+            MorningHero(showsFlow: showDeparture, onTimes: { showingTimes = true }, onStart: start)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+        }
+        Section {
+            NavigationLink { MorningHomeView(only: .steps) } label: { MorningStepsCard(board: board) }
+                .contextMenu {
+                    Button("工程を追加", systemImage: "plus") { newStepName = ""; addingStep = true }
+                    Button("朝をカスタマイズ", systemImage: "slider.horizontal.3") { customizing = true }
+                }
+            if r.active == nil {
+                Button { choosingSteps = true } label: {
+                    LayerRow(title: "日付を選んで工程を決める", symbol: "checklist", tint: .blue,
+                             value: model.morningDaySteps.ids(on: model.now, time: model.time) == nil ? nil : "今日 \(model.morning(on: model.now).enabledSteps.count)")
+                }
+                .disabled(r.enabledSteps.isEmpty)
+                .accessibilityIdentifier("morning.chooseSteps")
+            }
+        }
+        Section {
+            if showAlarms {
+                NavigationLink { MorningHomeView(alarmsOnly: true) } label: { alarmSummaryRow(r) }
+                    .contextMenu {
+                        if let day = model.autoWakeAlarmsComputed.first?.day {
+                            Button("次の起床だけ変える", systemImage: "alarm") { editingWakeDay = day }
+                        }
+                        Button("アラームを追加", systemImage: "plus") { editingAlarm = MorningAlarm(hour: 7, minute: 0, label: "第\(r.alarms.count + 1)アラーム") }
+                            .disabled(r.alarms.count >= MorningRoutine.maxAlarms)
+                    }
+            }
+            NavigationLink { BelongingsView(checkContext: board.isToday ? nil : model.belongingsContext(for: board.day)) } label: {
+                LayerRow(title: "持ち物", symbol: "bag.fill", tint: .brown,
+                         value: board.bag.map { $0.left == 0 ? "そろいました" : "\($0.total - $0.left)/\($0.total)" } ?? "なし",
+                         strong: board.bag != nil, valueTint: board.bag?.left == 0 ? .green : nil)
+            }
+            .accessibilityIdentifier("morning.belongings")
+        }
+        Section {
+            NavigationLink { MorningWeekView() } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    LayerRow(title: "今後の朝を確認", symbol: "calendar", tint: .indigo)
+                    MorningWeekStrip(slots: model.morningWeek)
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        let recent = showHistory ? r.recentMornings(limit: historyDays) : []
+        if showHistory, !r.history.isEmpty {
+            Section {
+                NavigationLink { MorningHomeView(only: .history) } label: {
+                    VStack(alignment: .leading, spacing: 10) {
+                        LayerRow(title: "最近の朝", symbol: "chart.bar.fill", tint: .teal,
+                                 value: recent.averageMinutes.map { "平均 " + durationLabel($0) }, strong: true)
+                        if !recent.isEmpty { MorningRecentChart(runs: recent) }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .contextMenu {
+                    Picker("出す回数", selection: $historyDays) { Text("7回").tag(7); Text("14回").tag(14); Text("30回").tag(30) }
+                }
+            }
+        }
+    }
+
     private var alarmFooter: String {
         if !TaskAlarms.wakeBreaksSilent { return "消音モードやおやすみモードのときは鳴りません。起床だけ鳴らすには「通知と音 › 音」で変えられます。" }
         let st = AlarmService.stateText
@@ -383,7 +432,12 @@ struct MorningHomeView: View {
     private func departureSection(_ routine: MorningRoutine) -> some View {
         let anchor = model.nextMorningAnchor
         let day = beta ? model.now : (anchor?.start ?? model.now)
-        let result = model.morningPlanning(on: day)
+        // 自分で動かした朝の時刻も、図と同じように反映する
+        let result: MorningPlanningResult = {
+            var x = model.morningPlanning(on: day)
+            if !beta, x.plan != nil { x.plan = model.scheduledMorningPlan(on: day) ?? x.plan }
+            return x
+        }()
         let estimate = model.morning(on: day).estimate()
         if beta {
         Section("朝の時間") {
@@ -412,7 +466,7 @@ struct MorningHomeView: View {
                         warn: estimate.unknown > 0)
                 flowRow(symbol: "figure.walk.departure", tint: .orange, title: "出発の目安",
                         value: result.plan.map { $0.departs ? "\(dayPrefix($0.leaveAt))\(model.hm($0.leaveAt))" : "なし" } ?? "—",
-                        note: result.plan.map { p in (p.anchor.travelMinutes ?? 0) > 0 ? "移動 \(MorningTodayHero.span(p.anchor.travelMinutes ?? 0))" : "出かける予定はありません" }
+                        note: result.plan.map { p in (p.anchor.travelMinutes ?? 0) > 0 ? "移動 \(durationLabel(p.anchor.travelMinutes ?? 0))" : "出かける予定はありません" }
                             ?? (result.issue.map { $0 == .noAnchor ? "予定に移動時間を入れると出ます" : $0.message } ?? "予定に移動時間を入れると出ます"),
                         warn: result.plan == nil && result.issue != nil && result.issue != .noAnchor)
                 flowRow(symbol: "calendar", tint: .red, title: a?.kind == .task ? "基準のタスク" : "最初の予定",
@@ -735,7 +789,8 @@ struct MorningRunView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var feedback = 0
     @State private var finished: MorningRun?
-    @State private var belongingsRun: MorningRun?
+    /// 準備を終えて、最後の工程（持ち物の確認）をしている
+    @State private var bagging = false
     @State private var confirmPause = false
 
     var body: some View {
@@ -748,6 +803,9 @@ struct MorningRunView: View {
                     }
                     .background { MorningAssistantDriver(run: run, now: now) }
                 }
+            } else if let finished, bagging, let end = finished.finishedAt {
+                // 最後の工程：同じ画面のまま持ち物を確認する
+                MorningBagStep(run: finished, finishedAt: end) { withAnimation(Motion.value) { bagging = false } }
             } else if let finished {
                 summary(finished)
             } else {
@@ -755,7 +813,7 @@ struct MorningRunView: View {
                                        description: Text("朝の画面から準備を始められます。過去の記録は「最近の朝」から確認できます。"))
             }
         }
-        .navigationTitle(beta ? "朝" : "朝の準備")
+        .navigationTitle("朝")
         .navigationBarTitleDisplayMode(.inline)
         // さわらずに進める：振る・伏せる・読み上げ
         .modifier(MorningHandsFree(enabled: !beta && model.morning.active != nil,
@@ -781,11 +839,6 @@ struct MorningRunView: View {
             Button("続ける（計測はそのまま）") {}
         } message: {
             Text("一時停止を選ぶまで、準備の時間は進み続けます")
-        }
-        .navigationDestination(item: $belongingsRun) { run in
-            if let end = run.finishedAt {
-                BelongingsView(checkContext: .morning(runID: run.id, finishedAt: end))
-            }
         }
         .sensoryFeedback(.success, trigger: feedback)
     }
@@ -911,12 +964,14 @@ struct MorningRunView: View {
     private func classicRunning(_ run: MorningRun, now: EpochMs) -> some View {
         let r = model.morning
         let forecast = r.forecast(run: run, now: now)
+        // 持ち物の確認も朝のうち（見込みにも入れる）
+        let bag = model.morningHasBag(on: now), bagReady = model.morningBagReady(on: now)
+        let extra = bag && !bagReady ? MorningAuto.belongingsMinutes : 0
         VStack(spacing: 20) {
             VStack(spacing: 6) {
                 Text("全\(run.steps.count)工程中 \(min(run.steps.count, run.index + 1))工程目").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                // 進み具合は落ち着いた緑（朝の橙は分類の色にとどめる）
-                ProgressView(value: Double(run.doneCount), total: Double(max(1, run.steps.count))).tint(.green)
-                    .animation(Motion.value, value: run.doneCount)
+                // 進み具合は落ち着いた緑（朝の橙は分類の色にとどめる）。最後は持ち物の確認
+                MorningRunProgress(done: run.doneCount, total: run.steps.count, bag: bag, bagDone: bagReady)
             }
             Spacer(minLength: 0)
             if let cur = run.current {
@@ -939,6 +994,8 @@ struct MorningRunView: View {
                 .modifier(FollowsRunDrag(canGoBack: run.index > 0))
                 if let n = run.next {
                     Label("次：\(n.name)", systemImage: "arrow.turn.down.right").font(.headline).foregroundStyle(.secondary)
+                } else if bag, !bagReady {
+                    Label("次：持ち物の確認", systemImage: "bag.fill").font(.headline).foregroundStyle(.secondary)
                 }
             }
             if run.skippedCount > 0 {
@@ -951,11 +1008,11 @@ struct MorningRunView: View {
                 HStack(spacing: 16) {
                     VStack(spacing: 1) {
                         Text("終了見込み").font(.caption2).foregroundStyle(.indigo)
-                        Text(model.hm(end)).font(.headline).monospacedDigit().contentTransition(.numericText())
+                        Text(model.hm(end + EpochMs(extra) * MINUTE)).font(.headline).monospacedDigit().contentTransition(.numericText())
                     }
                     VStack(spacing: 1) {
                         Text("残り").font(.caption2).foregroundStyle(.secondary)
-                        Text("約\(forecast.remainingMinutes)分").font(.headline).monospacedDigit().contentTransition(.numericText())
+                        Text("約\(forecast.remainingMinutes + extra)分").font(.headline).monospacedDigit().contentTransition(.numericText())
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -1024,9 +1081,10 @@ struct MorningRunView: View {
         guard let end = run.finishedAt else { return }
         finished = run
         let context = BelongingsCheckContext.morning(runID: run.id, finishedAt: end)
-        let hasItems = !model.belongingsItems(for: context).isEmpty
+        // 朝を終える前に全部確認してあれば、もう一度たずねない
+        let hasItems = !model.morningBagReady(on: end) && !model.belongingsItems(for: context).isEmpty
         // claim を保存できた時だけ自動遷移。戻る・再描画・再起動では再実行しない。
-        if let claimed = model.consumeMorningBelongings(runID: run.id), hasItems { belongingsRun = claimed }
+        if model.consumeMorningBelongings(runID: run.id) != nil, hasItems { bagging = true }
     }
 
     private func summary(_ run: MorningRun) -> some View {
@@ -1067,175 +1125,6 @@ struct MorningRunView: View {
             Section { Button("閉じる") { dismiss() } }
         }
         .listStyle(.insetGrouped)
-    }
-}
-
-
-/// 朝の一番上：今朝のようす。
-/// - 準備中：輪（済んだ工程の割合）・いまの工程・「7:58ごろ終わる見込み」（その日の進み具合から毎分計算）・工程の粒
-/// - まだ：いま始めたら何時に終わるか・出発までの余裕
-/// - 済み：何時に終わったか・かかった時間
-struct MorningTodayHero: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var onStart: () -> Void
-    /// 輪がはじめに0から描かれる
-    @State private var drawn = false
-    @State private var blink = false
-    /// 準備は済んだが持ち物が残っている朝（その朝の持ち物確認を開く）
-    @State private var bagRun: MorningRun?
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { ctx in
-            let now = model.time.ms(ctx.date)
-            let r = model.morning(on: now)
-            let run = r.active
-            let todayDone = r.history.first { $0.finishedAt.map { model.time.isSameDay($0, now) } ?? false }
-            let f = r.forecast(run: run, now: now)
-            let steps = run?.steps ?? r.enabledSteps
-            let done = run?.index ?? 0
-            let plan = model.morningPlanning(on: now).plan
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 14) {
-                    ZStack {
-                        // 進み具合・済みは落ち着いた緑。朝の橙は分類（見出しとアイコン）にとどめる
-                        Circle().stroke(Color(.tertiarySystemFill), lineWidth: 7)
-                        Circle().trim(from: 0, to: drawn ? (todayDone != nil && run == nil ? 1 : steps.isEmpty ? 0 : Double(done) / Double(steps.count)) : 0)
-                            .stroke(Color.green.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        Image(systemName: todayDone != nil && run == nil ? "checkmark" : "sunrise.fill")
-                            .font(.title3.weight(.bold)).foregroundStyle(todayDone != nil && run == nil ? Color.green : Color.orange)
-                            .contentTransition(.symbolEffect(.replace))
-                            .symbolEffect(.bounce, value: done)
-                    }
-                    .frame(width: 62, height: 62)
-                    .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.75), value: done)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(run != nil ? "準備中 \(min(done + 1, steps.count))/\(steps.count)" : todayDone != nil ? "今朝の準備は済みました" : "今朝の準備")
-                            .font(.caption.weight(.bold)).foregroundStyle(.orange)
-                        Text(run?.current?.name ?? (todayDone.map { "\(model.hm($0.finishedAt ?? now))に完了" } ?? "\(steps.count)工程"))
-                            .font(.title3.weight(.bold)).lineLimit(1)
-                            .contentTransition(.interpolate)
-                        forecastLine(f: f, run: run, done: todayDone, now: now)
-                    }
-                    Spacer(minLength: 0)
-                }
-                // 工程の粒：済み（塗り）・いま（大きく）・これから（うすく）
-                if !steps.isEmpty && (run != nil || todayDone == nil) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(steps.enumerated()), id: \.offset) { i, _ in
-                            Capsule().fill(i < done ? Color.orange : i == done && run != nil ? Color.orange.opacity(blink ? 0.85 : 0.4) : Color.orange.opacity(0.15))
-                                .frame(height: i == done && run != nil ? 8 : 5)
-                                // 粒は左から順にのびる
-                                .scaleEffect(x: drawn ? 1 : 0.2, anchor: .leading)
-                                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.8).delay(0.03 * Double(i)), value: drawn)
-                        }
-                    }
-                    .frame(height: 8)
-                    .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8), value: done)
-                    .accessibilityLabel("\(steps.count)工程中 \(done)工程済み")
-                }
-                if let plan, run != nil || todayDone == nil, let finish = f.estimatedFinishAt ?? (run == nil ? now + f.remainingMs : nil) {
-                    slackLine(plan: plan, finish: finish, now: now, running: run != nil)
-                }
-                // 準備は済んだが、その朝の持ち物がまだ残っていれば、持ち物の確認をいちばん大きな操作にする
-                // 今日の持ち物の確認（持ち物センター・タイルと同じ数え方）がそろっていれば、残りは出さない
-                let bagLeft = BelongingsList.leftCount(model: model).left == 0 ? 0 : todayDone.flatMap { d in d.finishedAt.map { end in
-                    model.belongingsItems(for: .morning(runID: d.id, finishedAt: end)).filter { !$0.done }.count } } ?? 0
-                if run == nil, let d = todayDone, bagLeft > 0 {
-                    primary("持ち物を確認・あと\(bagLeft)個", symbol: "bag.fill") { bagRun = d }
-                    Button("もう一度始める", systemImage: "arrow.counterclockwise", action: onStart)
-                        .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
-                        .disabled(r.enabledSteps.isEmpty)
-                } else {
-                    primary(run != nil ? "朝の準備を続ける" : todayDone != nil ? "もう一度始める" : "朝の準備を始める",
-                            symbol: run != nil ? "arrow.forward.circle.fill" : "play.fill", action: onStart)
-                        .accessibilityIdentifier("morning.start")
-                        .disabled(run == nil && r.enabledSteps.isEmpty)
-                }
-            }
-            .padding(16)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: run?.id)
-        }
-        .sheet(item: $bagRun) { d in
-            NavigationStack {
-                if let end = d.finishedAt { BelongingsView(checkContext: .morning(runID: d.id, finishedAt: end)) }
-            }
-        }
-        .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.9, dampingFraction: 0.85).delay(0.1)) { drawn = true }
-            // いまの工程の粒がゆっくり明滅する
-            if !reduceMotion { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { blink = true } }
-        }
-    }
-
-    private func primary(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.headline)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundStyle(.white)
-                .background(Color.orangeFill.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(PressableStyle())
-    }
-
-    /// 準備の終わりまでの余裕。遠いときは「準備の予定」と「開始まで」に分け、時間は人の感覚の単位で
-    @ViewBuilder
-    private func slackLine(plan: MorningPlan, finish: EpochMs, now: EpochMs, running: Bool) -> some View {
-        let slack = Int((plan.end - finish) / MINUTE)
-        let untilStart = Int((plan.start - now) / MINUTE)
-        if !running && now >= plan.leaveAt {
-            // 出発の時刻も過ぎた日中・夜に「12時間おくれそう」と赤く出さない
-            Label(plan.departs ? "今日の出発の目安 \(model.hm(plan.leaveAt)) は過ぎました" : "今日の開始 \(model.hm(plan.anchor.start)) は過ぎました", systemImage: "clock")
-                .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
-        } else if !running && untilStart > 90 {
-            Label("準備の予定 \(model.hm(plan.start))〜\(model.hm(plan.end))・開始まで約\(Self.span(untilStart))",
-                  systemImage: "clock")
-                .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
-        } else {
-            Label(slack >= 0 ? "準備の終わり \(model.hm(plan.end))まで余裕 \(Self.span(slack))" : "準備の終わり \(model.hm(plan.end))より \(Self.span(-slack))おくれそう",
-                  systemImage: slack >= 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.footnote.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(slack >= 0 ? Color.green : Color.red)
-                .contentTransition(.numericText())
-        }
-    }
-
-    /// 596分 → 9時間56分
-    static func span(_ m: Int) -> String {
-        m < 60 ? "\(m)分" : m % 60 == 0 ? "\(m / 60)時間" : "\(m / 60)時間\(m % 60)分"
-    }
-
-    @ViewBuilder
-    private func forecastLine(f: MorningForecast, run: MorningRun?, done: MorningRun?, now: EpochMs) -> some View {
-        if let d = done, run == nil {
-            Text("かかった時間 " + formatSeconds(d.elapsed(now: d.finishedAt ?? now))).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-        } else if f.isPaused {
-            Label("一時停止中", systemImage: "pause.circle").font(.subheadline).foregroundStyle(.secondary)
-        } else if let end = f.estimatedFinishAt ?? (run == nil && f.unknownSteps == 0 ? now + f.remainingMs : nil) {
-            // 終了見込みと残りを2つに分けて、どちらも省略しない（見込みは藍）
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(run == nil ? "いま始めると終了見込み" : "終了見込み").foregroundStyle(.indigo)
-                    Text(model.hm(end)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                        .contentTransition(.numericText())
-                }
-                Text("あと約\(max(1, Int(f.remainingMs / MINUTE)))分")
-            }
-            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-            .fixedSize(horizontal: false, vertical: true)
-        } else if f.unknownSteps > 0 {
-            // 時間の分からない工程があるときも、分かる分だけは出す（工程の行で目安を入れると見込みが出る）
-            VStack(alignment: .leading, spacing: 1) {
-                if f.remainingMs > 0 {
-                    Text("分かる工程だけで あと約\(max(1, Int(f.remainingMs / MINUTE)))分").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                }
-                Label("\(f.unknownSteps)工程は時間が未入力", systemImage: "clock.badge.questionmark").font(.caption).foregroundStyle(.orange)
-            }
-        }
     }
 }
 

@@ -3,7 +3,7 @@ import MyTimeCore
 
 // MARK: - 開始前の数え下げ（アプリを開いているとき）
 //
-// 3分前：下に小さく／1分前：大きなカード／10秒前：強い色と大きな数字／0秒：「時間です」。
+// いつも下の小さな帯だけ。残りは細い輪で見せ、10秒前から数字を赤にする。0秒で「時間です」。押すと始める画面へ。
 // 音は同じ決まり（CountdownPlan）で、拍がずれないように途中の位置から鳴らす。
 // 見張りは1つだけ（CountdownDriver）。表示は、相手が見つかったときだけ1秒ごとに描き直す。
 
@@ -48,6 +48,8 @@ final class CountdownCenter {
         if starting {
             // タスク・予定の開始は、本物のアラームが同じ音で鳴る
             if (t.kind == .task || t.kind == .event) && TaskAlarms.systemAlarmsActive { return MyClockSound.shared.stopCue() }
+            // 朝・夜も、集中モードの開始を本物のアラームで鳴らすときは重ねない
+            if AlarmService.confirmed.contains("focus:\(t.kind.rawValue):\(model.time.startOfDay(t.at))") { return MyClockSound.shared.stopCue() }
         } else if dismissed.contains(t.id) { return }
         MyClockSound.shared.play(cue: cue.sound, offset: cue.offset, key: "\(t.id)@\(from)")
     }
@@ -74,7 +76,7 @@ struct CountdownDriver: View {
     }
 }
 
-/// 数え下げの表示。compact はシートや実行中の画面の上（操作のじゃまをしない小さい形のまま、色だけ強くする）
+/// 数え下げの表示。compact はシートや実行中の画面の上
 struct CountdownOverlay: View {
     var compact = false
     @Environment(AppModel.self) private var model
@@ -88,10 +90,11 @@ struct CountdownOverlay: View {
                 let stage = Prefs.countdownPlan.stage(left: left)
                 VStack {
                     Spacer(minLength: 0)
-                    if compact || stage == .early { small(t, left: left, stage: stage) } else if stage != .idle { large(t, left: left, stage: stage) }
+                    if stage != .idle { small(t, left: left, stage: stage) }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.bottom, compact ? 12 : 84)
+                // カレンダーの鍵と切り替え・タスクの検索欄に重ねない
+                .padding(.bottom, compact ? 12 : router.tab == .calendar || router.tab == .tasks ? 144 : 84)
                 .animation(Motion.sheet, value: stage)
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -101,57 +104,35 @@ struct CountdownOverlay: View {
     private func clock(_ left: Int) -> String { String(format: "%d:%02d", max(0, left) / 60, max(0, left) % 60) }
 
     private func small(_ t: MyClockTarget, left: Int, stage: CountdownStage) -> some View {
-        let strong = stage >= .final
-        return HStack(spacing: 10) {
-            Image(systemName: t.symbol).font(.subheadline.weight(.semibold)).foregroundStyle(strong ? Color.white : t.tint)
-            Text(t.title).font(.subheadline.weight(.medium)).lineLimit(1)
-            Text(stage == .start ? "時間です" : clock(left)).font(.headline).monospacedDigit()
+        let strong = stage >= .final, whole = Double(Prefs.countdownPlan.fromSeconds)
+        return HStack(spacing: 4) {
+            Button { act(t) } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
+                        Circle().trim(from: 0, to: min(1, max(0, Double(left) / whole)))
+                            .stroke(strong ? Color.red : t.tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))
+                        Image(systemName: t.symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(strong ? Color.red : t.tint)
+                    }
+                    .frame(width: 26, height: 26)
+                    Text(t.title).font(.footnote.weight(.medium)).lineLimit(1)
+                    Text(stage == .start ? "時間です" : clock(left)).font(.footnote.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(strong ? Color.red : Color.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("myclock.action")
             Button { center.dismiss(t) } label: {
-                Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(strong ? Color.white : Color.secondary)
-                    .frame(width: 32, height: 44).contentShape(Rectangle())
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
+                    .frame(width: 32, height: 40).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel("閉じる").accessibilityIdentifier("myclock.close")
         }
-        .foregroundStyle(strong ? Color.white : Color.primary)
-        .padding(.leading, 16).padding(.trailing, 8).frame(height: 44)
-        .background { if strong { Capsule().fill(Color.red) } }
+        .padding(.leading, 9).padding(.trailing, 4).frame(height: 40)
         .glass(Capsule())
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 40)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("myclock.small")
-    }
-
-    private func large(_ t: MyClockTarget, left: Int, stage: CountdownStage) -> some View {
-        let strong = stage >= .final
-        let ink: Color = strong ? .white : .primary, sub: Color = strong ? .white : .secondary
-        return VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: t.symbol).foregroundStyle(strong ? Color.white : t.tint)
-                Text(t.title).lineLimit(1)
-                Spacer(minLength: 8)
-                Button { center.dismiss(t) } label: {
-                    Image(systemName: "xmark").font(.subheadline.weight(.bold)).foregroundStyle(sub).frame(width: 40, height: 40).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityLabel("閉じる").accessibilityIdentifier("myclock.close")
-            }
-            .font(.headline).foregroundStyle(ink)
-            Text(stage == .start ? "時間です" : "\(max(0, left))")
-                .font(.system(size: stage == .start ? 52 : strong ? 128 : 84, weight: .bold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.5)
-                .contentTransition(.numericText(countsDown: true)).animation(Motion.value, value: left)
-            Text(stage == .start ? t.subtitle : "秒後に開始").font(.subheadline).foregroundStyle(sub)
-            Button { act(t) } label: {
-                Text(t.action).font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                    .foregroundStyle(strong ? Color.red : Color.white)
-                    .background(strong ? Color.white : Color.accentColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityIdentifier("myclock.action")
-        }
-        .padding(18)
-        .background(strong ? Color.red : Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 20, y: 8)
-        .padding(.horizontal, 12)
     }
 
     private func act(_ t: MyClockTarget) {

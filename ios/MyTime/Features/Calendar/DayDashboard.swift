@@ -7,13 +7,15 @@ struct DayDashboard: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @State private var nav = HomeNavigator()
 
     var body: some View {
         let d0 = model.time.startOfDay(day)
-        NavigationStack {
-            TimelineView(.everyMinute) { _ in
+        @Bindable var path = nav
+        NavigationStack(path: $path.path) {
+            TimelineView(.everyMinute) { ctx in
                 ScrollView {
-                    VStack(spacing: 14) { DayBriefContent(day: d0) }
+                    VStack(spacing: 14) { DayBriefContent(day: d0, tick: ctx.date) }
                         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 28)
                 }
             }
@@ -30,7 +32,9 @@ struct DayDashboard: View {
                         .accessibilityLabel("この日に追加")
                 }
             }
+            .navigationDestination(for: HomeRoute.self) { HomeDestination(route: $0) }
         }
+        .environment(nav)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

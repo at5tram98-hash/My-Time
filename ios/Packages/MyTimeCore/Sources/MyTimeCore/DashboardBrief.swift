@@ -53,6 +53,8 @@ public struct DashboardBrief: Equatable, Sendable {
         /// 出発する時刻（場所へ行く予定だけ）
         public var leaveAt: EpochMs?
         public var place: String?
+        /// 前の予定の場所からそのまま向かう（家からではない）
+        public var chained = false
         /// 間に合わせる時刻（出発があれば出発、なければ開始）
         public var deadline: EpochMs { leaveAt ?? start }
     }
@@ -79,6 +81,10 @@ public struct DashboardBrief: Equatable, Sendable {
         public var title: String
         public var detail: String?
         public var ref: Ref?
+        /// いくつ分か（持ち物の数・まとめたタスクの数）
+        public var count = 1
+        /// まとめたタスク（その場で片づけられるように）
+        public var refs: [Ref] = []
     }
 
     /// 1日の詰まり具合
@@ -163,6 +169,8 @@ public struct DashboardBrief: Equatable, Sendable {
     /// その日の予定の数（終日も含む）
     public var eventCount: Int
     public var allDayTitles: [String]
+    /// その日の流れ（停留所）。時刻の順
+    public var stops: [Stop]
 
     // MARK: 計算
 
@@ -206,7 +214,10 @@ public struct DashboardBrief: Equatable, Sendable {
         let freeMinutes = slots.reduce(0) { $0 + minutes($1) }
         let fits = phase == .past ? [] : fitting(slot: slots.first { minutes($0) >= 20 }, tasks: tasks, cleaning: phase == .today ? input.cleaning : [],
                                                  day: d0, now: now, time: time)
+        let later = timed.filter { $0.start >= d1 }
+        // 今日の残りに予定が無くても、日付が変わってすぐの予定へ今夜のうちに出るなら、それを次にする
         let next = phase == .past ? nil : dayEvents.first { $0.start > (phase == .today ? now : d0 - 1) }.map { nextOf($0) }
+            ?? (phase == .today ? later.lazy.map { nextOf($0) }.first { ($0.leaveAt ?? .max) < d1 } : nil)
         let load = loadOf(dayBusy, phase: phase, now: now, time: time)
         let recap = phase == .past ? recapOf(tasks: input.tasks, day: d0, to: d1, now: now, time: time) : nil
 
@@ -235,7 +246,8 @@ public struct DashboardBrief: Equatable, Sendable {
             load: load, prep: prep,
             meals: phase == .past ? [] : mealsOf(day: d0, to: d1, events: dayEvents, tasks: input.tasks, busy: busy.slots,
                                                  wake: input.wakes.filter { $0 >= d0 && $0 < d1 }.min(), phase: phase, now: now, time: time),
-            recap: recap, eventCount: dayEvents.count + allDay.count, allDayTitles: allDay.map(\.title))
+            recap: recap, eventCount: dayEvents.count + allDay.count, allDayTitles: allDay.map(\.title),
+            stops: stopsOf(day: d0, to: d1, events: dayEvents, later: later, tasks: tasks, now: now))
     }
 
     // MARK: 部品
@@ -251,10 +263,11 @@ public struct DashboardBrief: Equatable, Sendable {
         return out
     }
 
-    private static func nextOf(_ o: EventOccurrence) -> Next {
+    /// 予定1つの、出発と場所
+    public static func nextOf(_ o: EventOccurrence) -> Next {
         let room = o.event.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) }
         let place = o.event.placeName.flatMap { $0.isEmpty ? nil : $0 }
-        return Next(ref: .event(o.id), title: o.title, start: o.start, end: o.end, leaveAt: o.departureTime, place: room ?? place)
+        return Next(ref: .event(o.id), title: o.title, start: o.start, end: o.end, leaveAt: o.departureTime, place: room ?? place, chained: Departure.leave(for: o)?.chained ?? false)
     }
 
     /// 空き時間のあとに何があるか（「15:00まで」「この後は空いています」）
@@ -281,19 +294,19 @@ public struct DashboardBrief: Equatable, Sendable {
         case .continue:
             let t = live.first { $0.id == base.taskId }
             let over = t?.plannedEnd.map { $0 < now } ?? false
-            return Focus(kind: .running, title: base.title, detail: t?.plannedEnd.map { over ? "\(time.hm($0))に終わる予定でした" : "\(time.hm($0))までの予定" } ?? "実行中",
+            return Focus(kind: .running, title: MorningMerge.title(base.title), detail: t?.plannedEnd.map { over ? "\(time.hm($0))に終わる予定でした" : "\(time.hm($0))までの予定" } ?? "実行中",
                          ref: ref(base), at: t?.plannedEnd)
         case .leave:
-            return Focus(kind: .leave, title: base.title, detail: base.detail, ref: ref(base), at: base.at)
+            return Focus(kind: .leave, title: MorningMerge.title(base.title), detail: base.detail, ref: ref(base), at: base.at)
         case .start where base.at == nil:
             // 授業や勤務の最中に、止めてあるタスクを勧めない
             if let current { return current }
-            return Focus(kind: .resume, title: base.title, detail: "一時停止中", ref: ref(base))
+            return Focus(kind: .resume, title: MorningMerge.title(base.title), detail: "一時停止中", ref: ref(base))
         case .start where (base.at ?? .max) <= soon:
             // 予定より前に始めるはずだったタスクは、予定が終わるまで待つ
             if let current, let o = ongoing, let at = base.at, at < o.start { return current }
             let at = base.at ?? now
-            return Focus(kind: .start, title: base.title, detail: at <= now ? "\(time.hm(at))に始める予定でした" : "\(time.hm(at))から",
+            return Focus(kind: .start, title: MorningMerge.title(base.title), detail: at <= now ? "\(time.hm(at))に始める予定でした" : "\(time.hm(at))から",
                          ref: ref(base), at: at)
         case .event where ongoing != nil:
             if let current { return current }
@@ -306,7 +319,7 @@ public struct DashboardBrief: Equatable, Sendable {
             return Focus(kind: .suggest, title: f.title, detail: detail, reason: slotReason(slot, now: now, time: time), ref: f.ref)
         }
         if let at = base.at, at < dayEnd, base.kind == .event || base.kind == .start {
-            return Focus(kind: .upcoming, title: base.title, detail: "\(time.hm(at))から", ref: ref(base), at: at)
+            return Focus(kind: .upcoming, title: MorningMerge.title(base.title), detail: "\(time.hm(at))から", ref: ref(base), at: at)
         }
         return Focus(kind: .rest, title: "この後の予定はありません", detail: "ゆっくり過ごせます")
     }
@@ -315,7 +328,7 @@ public struct DashboardBrief: Equatable, Sendable {
         let first = tasks.filter { !$0.isDone && !$0.isAutoMorning && !$0.isAutoNight && ($0.plannedStart.map { $0 >= d0 && $0 < d1 } ?? false) }
             .min { ($0.plannedStart ?? 0, $0.id) < ($1.plannedStart ?? 0, $1.id) }
         if let first, let at = first.plannedStart, at < (next?.start ?? .max) {
-            return Focus(kind: .upcoming, title: first.title, detail: "\(time.hm(at))から", ref: .task(first.id), at: at)
+            return Focus(kind: .upcoming, title: MorningMerge.title(first.title), detail: "\(time.hm(at))から", ref: .task(first.id), at: at)
         }
         if let next {
             let detail = "\(time.hm(next.start))から" + (next.place.map { "・\($0)" } ?? "")
@@ -382,18 +395,18 @@ public struct DashboardBrief: Equatable, Sendable {
             if let s = t.plannedStart, let e = t.plannedEnd, e > s, s < d1, e > d0 { items.append((ref: Ref.task(t.id), title: t.title, start: s, end: e)) }
         }
         items = items.filter { $0.end > from }.sorted { ($0.start, $0.end, $0.title) < ($1.start, $1.end, $1.title) }
-        for (i, a) in items.enumerated() where out.count < 3 {
+        for (i, a) in items.enumerated() where out.count < 9 {
             // 始まりの順なので、最初に重ならなくなったらその先も重ならない
-            for b in items.dropFirst(i + 1).prefix(while: { $0.start < a.end }) where out.count < 3 {
+            for b in items.dropFirst(i + 1).prefix(while: { $0.start < a.end }) where out.count < 9 {
                 out.append(Reminder(id: "overlap:\(a.ref)-\(b.ref)", kind: .overlap, title: "\(a.title)と\(b.title)が重なっています",
-                                    detail: "\(time.hm(b.start))〜\(time.hm(min(a.end, b.end)))", ref: b.ref))
+                                    detail: "\(time.hm(b.start))〜\(time.hm(min(a.end, b.end)))", ref: b.ref, refs: [a.ref, b.ref]))
             }
         }
 
         if !input.belongings.isEmpty {
             let names = input.belongings.prefix(3).joined(separator: "・")
             out.append(Reminder(id: "belongings", kind: .belongings, title: "持ち物の確認が\(input.belongings.count)個残っています",
-                                detail: input.belongings.count > 3 ? "\(names) ほか" : names))
+                                detail: input.belongings.count > 3 ? "\(names) ほか" : names, count: input.belongings.count))
         }
 
         if phase == .today {
@@ -405,7 +418,8 @@ public struct DashboardBrief: Equatable, Sendable {
             }.sorted { ($0.plannedEnd ?? $0.onDay ?? 0, $0.id) > ($1.plannedEnd ?? $1.onDay ?? 0, $1.id) }
             if let f = late.first {
                 out.append(Reminder(id: "late", kind: .late, title: late.count == 1 ? "「\(f.title)」がまだ終わっていません" : "終わっていないタスクが\(late.count)件あります",
-                                    detail: late.count == 1 ? nil : late.prefix(2).map(\.title).joined(separator: "・"), ref: late.count == 1 ? .task(f.id) : nil))
+                                    detail: late.count == 1 ? nil : late.prefix(2).map(\.title).joined(separator: "・"), ref: late.count == 1 ? .task(f.id) : nil,
+                                    count: late.count, refs: late.map { .task($0.id) }))
             }
         }
 
@@ -413,7 +427,7 @@ public struct DashboardBrief: Equatable, Sendable {
         let lo = phase == .today ? now - 7 * DAY : d0, hi = phase == .today ? now + 48 * HOUR : d1
         let due = tasks.filter { t in !t.isDone && (t.deadline.map { $0 >= lo && $0 < hi } ?? false) }
             .sorted { ($0.deadline ?? 0, $0.id) < ($1.deadline ?? 0, $1.id) }
-        for t in due.prefix(3) {
+        for t in due.prefix(12) {
             out.append(Reminder(id: "due:\(t.id)", kind: .deadline, title: t.title, detail: deadlineText(t.deadline ?? now, now: now, time: time), ref: .task(t.id)))
         }
 
@@ -424,8 +438,11 @@ public struct DashboardBrief: Equatable, Sendable {
         }
 
         if phase == .today {
-            let inbox = tasks.filter { $0.kind == .do && !$0.isDone && $0.plannedStart == nil && $0.onDay == nil }.count
-            if inbox > 0 { out.append(Reminder(id: "unassigned", kind: .unassigned, title: "いつするか決めていないタスクが\(inbox)件あります")) }
+            let inbox = tasks.filter { $0.kind == .do && !$0.isDone && $0.plannedStart == nil && $0.onDay == nil }
+            if !inbox.isEmpty {
+                out.append(Reminder(id: "unassigned", kind: .unassigned, title: "いつするか決めていないタスクが\(inbox.count)件あります",
+                                    count: inbox.count, refs: inbox.map { .task($0.id) }))
+            }
         }
         return out.enumerated().sorted { ($0.element.kind.rawValue, $0.offset) < ($1.element.kind.rawValue, $1.offset) }.map(\.element)
     }
@@ -488,7 +505,7 @@ public struct DashboardBrief: Equatable, Sendable {
             }.sorted { ($0.plannedStart ?? .max, $0.id) < ($1.plannedStart ?? .max, $1.id) }
             let task = mine.first { !$0.isDone } ?? mine.first
             if let task {
-                return Meal(type: w.type, title: task.title, state: task.isDone ? .done : .planned(at: task.plannedStart), ref: .task(task.id))
+                return Meal(type: w.type, title: (MealPlan.details(task)?.objectValue).flatMap(MealPlan.menu) ?? task.title, state: task.isDone ? .done : .planned(at: task.plannedStart), ref: .task(task.id))
             }
             if let o = events.first(where: { $0.event.specType == .meal && $0.start >= d0 && kind(at: $0.start) == w.type }) {
                 return Meal(type: w.type, title: o.title, state: o.end <= now ? .done : .planned(at: o.start), ref: .event(o.id))

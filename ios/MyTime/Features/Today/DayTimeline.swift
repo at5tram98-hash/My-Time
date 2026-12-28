@@ -26,6 +26,10 @@ struct DayTimeline: View {
     var tomorrowFraction: CGFloat? = nil
     var calendarJump: CalendarTimeJump? = nil
     var betaMorning: MorningCalendarEntry? = nil
+    /// 鍵を閉めている間は、動かす・伸び縮み・長押しでの作成をしない
+    var locked = false
+    /// 閉めている間に動かそうとした
+    var onBlocked: () -> Void = {}
     /// 計画のレーンの空白を長押し→その時間で計画を作る
     var onPlanCreate: ((EpochMs, EpochMs) -> Void)? = nil
     /// 計画をタップ
@@ -122,6 +126,7 @@ struct DayTimeline: View {
     /// 札の並びなど、時刻の間隔に関係しない計算の覚え（変えても画面を描き直さない入れ物）
     private final class Still {
         var revision = -1
+        var key = ""
         var day: EpochMs = 0
         var blocks: [Block] = []
         var wakes: [Checkpoint] = []
@@ -135,10 +140,17 @@ struct DayTimeline: View {
         let revision = model.departureRevision
         let moving = pinchBase != nil || creating != nil || dragging
         if moving && still.revision == revision && still.day == day { return }
+        // 起床の線は、起床の補正が読み直しなしで変わることがあるので毎回
+        still.wakes = beta ? [] : wakeMarks
+        // 読み直しも分の変わり目もなければ、並びは同じ（15秒ごと・メニューの開閉などの描き直しで、全部の札を組み立て直さない）。
+        // 組み立てない回も、変わったら描き直せるように、もとのデータは見張っておく
+        _ = (model.tasks, model.events, model.subtasks, model.settings, model.belongingsCatalog, model.wakeRule)
+        let key = "\(model.dataRevision)|\(revision)|\(day)|\(now / MINUTE)|\(mainFraction == nil)|\(tomorrowFraction == nil)|\(Prefs.string(Prefs.otherPeople, "faint"))"
+        if !beta && still.key == key { return }
+        still.key = key
         still.others = minimizedOthers()
         still.blocks = makeBlocks()
         still.gaps = beta ? [] : freeGaps()
-        still.wakes = beta ? [] : wakeMarks
         still.revision = revision
         still.day = day
     }
@@ -184,6 +196,7 @@ struct DayTimeline: View {
                                 // 空き時間（1時間以上）：押すとその時間で予定を作る
                                 ForEach(still.gaps, id: \.0) { g in
                                     FreeGapChip(minutes: Int((g.1 - g.0) / MINUTE)) {
+                                        if locked { onBlocked(); return }
                                         router.open(.editor(EditorSeed(kind: .event, start: g.0, end: min(g.1, g.0 + HOUR))))
                                     }
                                     .frame(width: max(40, laneWidth(0, width) - 6))
@@ -195,7 +208,7 @@ struct DayTimeline: View {
                             ForEach(blocks) { b in
                                 let cardWidth = max(8, laneWidth(b.lane, width) / CGFloat(b.placed.columns) - 3)
                                 TimelineBlock(
-                                    block: b, hourHeight: hourHeight, cardWidth: cardWidth,
+                                    block: b, hourHeight: hourHeight, cardWidth: cardWidth, locked: locked, onBlocked: onBlocked,
                                     conflicts: { s, e in blocks.contains { o in o.id != b.id && o.lane == b.lane && !o.faded && !o.struck && o.person == nil && o.kind != .session && o.start < e && s < o.end } },
                                     onMove: { move(b, to: $0) },
                                     onResize: { s, e in resize(b, start: s, end: e) },
@@ -322,6 +335,10 @@ struct DayTimeline: View {
                 guard pinchHold != nil else { return }
                 var t = Transaction(); t.disablesAnimations = true
                 withTransaction(t) { proxy.scrollTo("pinchTop", anchor: .top) }
+            }
+            // 動かしている途中・範囲を決めている途中で鍵を閉めたら、その操作はやめる（スクロールも戻す）
+            .onChange(of: locked) { _, on in
+                if on { creating = nil; dragging = false }
             }
             // 離したとき・取り消されたとき
             .onChange(of: pinching) { _, on in
@@ -472,8 +489,13 @@ struct DayTimeline: View {
                 // 予定の追加は少し長めの長押し（スクロールや札のつかみ損ねで出ないように）
                 PressDragRecognizer(
                     minimumDuration: 0.75,
-                    onBegan: { p in updateCreating(start: p, current: p, moved: false, width: width) },
+                    onBegan: { p in
+                        if locked { onBlocked(); return }
+                        updateCreating(start: p, current: p, moved: false, width: width)
+                    },
                     onChanged: { p, t in
+                        // 鍵を閉めて始めた・途中で閉めた長押しでは、範囲を出さない
+                        guard !locked, creating != nil else { return }
                         updateCreating(start: CGPoint(x: p.x - t.width, y: p.y - t.height), current: p, moved: abs(t.height) > 6, width: width)
                     },
                     onEnded: { _, _ in finishCreating() },
@@ -584,7 +606,7 @@ struct DayTimeline: View {
             let symbol = e.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar"
             let id = "event:\(e.id)"
             add(0, Draft(item: TimedItem(id: id, start: e.start, end: e.end)) { p in
-                Block(id: id, kind: .event, refId: e.id, title: e.title, start: e.start, end: e.end, plannedEnd: e.end, color: color, symbol: symbol, lane: 0, placed: p, faded: e.end <= now, running: false, meta: eventMeta(e.event), pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck ? nil : e.departureMinutes)
+                Block(id: id, kind: .event, refId: e.id, title: e.title, start: e.start, end: e.end, plannedEnd: e.end, color: color, symbol: symbol, lane: 0, placed: p, faded: e.end <= now, running: false, meta: eventMeta(e.event), pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck ? nil : e.departureLead)
             })
         }
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -604,6 +626,8 @@ struct DayTimeline: View {
             // 朝のあとに持ち物チェック（その日の出発の持ち物の数と、確認した数）
             let bag: (total: Int, left: Int)? = {
                 guard t.specType == .morning || t.isAutoMorning else { return nil }
+                // ほかの日の朝の分は数えない（札に出ない）
+                guard t.status == .running || [t.plannedStart, t.plannedEnd, t.actualStart, t.actualEnd].contains(where: { $0.map { $0 >= d0 - DAY && $0 < d1 + DAY } ?? false }) else { return nil }
                 let items = model.belongingsItems(for: model.belongingsContext(for: t.plannedEnd ?? t.plannedStart ?? d0))
                 return items.isEmpty ? nil : (items.count, items.filter { !$0.done }.count)
             }()
@@ -613,10 +637,12 @@ struct DayTimeline: View {
                 if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
                     // 伸ばすのは、実行中か、予定が今日のものだけ（きのうの未着手の札が、いまの時刻まで伸びて画面を埋めないように）
                     let delayed = delayInfo(t, now: now).delayed
-                    let end = delayed && (t.status == .running || model.time.isSameDay(s, now)) ? max(e, now) : e
+                    // 朝は持ち物の確認まで（見た目だけ。動かす・伸ばすときは保存してある終わりを使う）
+                    let full = model.shownEnd(t) ?? e
+                    let end = delayed && (t.status == .running || model.time.isSameDay(s, now)) ? max(full, now) : full
                     let id = "task:\(t.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: bag != nil ? "\(t.title) → 持ち物チェック" : t.title, start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayed)
+                        Block(id: id, kind: .task, refId: t.id, title: model.shownTitle(t), start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayed)
                     })
                 }
             } else if t.kind == .do {
@@ -625,7 +651,7 @@ struct DayTimeline: View {
                     let actual = span.source == .actual
                     let id = "task:\(span.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: span.start, end: span.end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: beta && t.specType == .morning ? (bag.map { _ in "朝 → 持ち物チェック" } ?? "朝") : t.title, start: span.start, end: span.end,
+                        Block(id: id, kind: .task, refId: t.id, title: beta && t.specType == .morning ? "朝" : t.title, start: span.start, end: span.end,
                               plannedEnd: span.end, color: taskColor(t), symbol: beta && t.specType == .morning ? "sunrise.fill" : actual ? "clock.fill" : "calendar",
                               lane: taskLane, placed: p, faded: actual && t.isDone, running: actual && span.running,
                               meta: bagMeta + [Meta(symbol: actual ? "clock" : "calendar", text: actual ? "実績" : "予定")] + taskMeta(t),
@@ -669,7 +695,7 @@ struct DayTimeline: View {
             }()
             let shown = beta ? en : max(en, st + 15 * MINUTE)
             add(taskLane, Draft(item: TimedItem(id: id, start: st, end: shown)) { p in
-                Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝の準備 \(r.index + 1)/\(r.steps.count)" : "朝の準備 " + formatSeconds(r.elapsed(now: en)),
+                Block(id: id, kind: .session, refId: "morning:", title: beta ? (r.pausedAt != nil && r.finishedAt == nil ? "朝（一時停止）" : "朝") : running ? "朝 \(r.index + 1)/\(r.steps.count)" : "朝 " + formatSeconds(r.elapsed(now: en)),
                       start: st, end: shown, plannedEnd: en, color: .orange, symbol: "sunrise.fill", lane: taskLane, placed: p,
                       faded: !running, running: running, meta: running ? [Meta(symbol: "arrow.turn.down.right", text: r.current?.name ?? "")] + bagRun : bagRun, actual: beta)
             })
@@ -792,7 +818,12 @@ struct DayTimeline: View {
 
     private func quickLook(_ source: Block) -> some View {
         // 遅れて現在まで伸ばした札でも、カードには本来の終了を出す
-        let b: Block = { var x = source; x.end = x.plannedEnd; return x }()
+        let b: Block = {
+            var x = source
+            x.end = x.plannedEnd
+            if x.kind == .task, let t = model.tasks.first(where: { $0.id == x.refId }), t.specType == .morning, let end = model.shownEnd(t) { x.end = end }
+            return x
+        }()
         let master = parseOccurrenceId(b.refId)?.masterId ?? b.refId
         let event = b.kind == .event ? model.events.first { $0.id == master } : nil
         let task = b.kind != .event ? model.tasks.first { $0.id == b.refId } : nil
@@ -802,7 +833,7 @@ struct DayTimeline: View {
             case .event: return event?.specType.flatMap { SPEC_BY_ID[$0]?.name } ?? "予定"
             case .task: return task?.specType.flatMap { SPEC_BY_ID[$0]?.name } ?? "タスク"
             case .check: return "確認"
-            case .session: return b.refId == "morning:" ? "朝の準備の記録" : "作業枠"
+            case .session: return b.refId == "morning:" ? "朝の記録" : "作業枠"
             }
         }()
         let bagContext: BelongingsCheckContext? = event.flatMap { e in
@@ -991,6 +1022,9 @@ struct TimelineBlock: View {
     var hourHeight: CGFloat
     /// 札の幅（重なって細くなったときは、名前を「…」だけにせず記号と時刻だけにする）
     var cardWidth: CGFloat
+    /// 鍵を閉めている間は、移動・伸び縮みをしない（押して開く・長押しのカードはそのまま）
+    var locked = false
+    var onBlocked: () -> Void = {}
     /// 仮の位置が他と重なるか（重なっても保存はできる。赤い枠で知らせるだけ）
     var conflicts: (EpochMs, EpochMs) -> Bool
     /// 保存したら true を返す（false なら札はばねで元の位置へ戻る）
@@ -1021,6 +1055,10 @@ struct TimelineBlock: View {
     @State private var lifted = false
     /// 長押しが始まった時刻（長押しのあとに離したときは、タップとして詳細を開かない）
     @State private var lastPress = Date.distantPast
+    /// この長押しで動かしてよいか（鍵が開いているときに始めた長押しだけ。途中で閉めたら false）
+    @State private var armed = false
+    /// 閉めている間に動かそうとしたことを、この長押しでもう知らせたか
+    @State private var refused = false
 
     private var stepMinutes: Int { Int((drag.dy / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded()) * Int(DayTimeline.snap) }
 
@@ -1044,17 +1082,24 @@ struct TimelineBlock: View {
             if beta && CGFloat(block.placed.height) / 60 * hourHeight < 22 { shortMarker }
             else { blockCard }
         }
+            // 動かしている途中で鍵を閉めたら、保存せずに元の位置へ戻す
+            .onChange(of: locked) { _, on in
+                guard on else { return }
+                if armed { refused = true }
+                armed = false; snapped = 0; lifted = false
+                if drag.active { drag = DragInfo() }
+            }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(.isButton)
             // 読み上げのダブルタップで開く
             .accessibilityAction { onTap() }
             .accessibilityAction(named: "操作メニュー") { onMenu() }
-            .accessibilityAction(named: "15分遅らせる") { if block.movable { _ = onMove(block.start + 15 * MINUTE) } }
-            .accessibilityAction(named: "15分早める") { if block.movable { _ = onMove(block.start - 15 * MINUTE) } }
-            .accessibilityAction(named: "終了を15分延ばす") { if block.movable { _ = onResize(block.start, block.plannedEnd + 15 * MINUTE) } }
+            .accessibilityAction(named: "15分遅らせる") { if block.movable && !locked { _ = onMove(block.start + 15 * MINUTE) } }
+            .accessibilityAction(named: "15分早める") { if block.movable && !locked { _ = onMove(block.start - 15 * MINUTE) } }
+            .accessibilityAction(named: "終了を15分延ばす") { if block.movable && !locked { _ = onResize(block.start, block.plannedEnd + 15 * MINUTE) } }
             .accessibilityAction(named: "終了を15分縮める") {
-                guard block.movable, block.plannedEnd - block.start > 15 * MINUTE else { return }
+                guard block.movable, !locked, block.plannedEnd - block.start > 15 * MINUTE else { return }
                 _ = onResize(block.start, block.plannedEnd - 15 * MINUTE)
             }
     }
@@ -1322,12 +1367,18 @@ struct TimelineBlock: View {
             onTap: { if Date().timeIntervalSince(lastPress) > 0.6 { onTap() } },
             onBegan: { _ in
                 lastPress = Date()
+                armed = !locked; refused = false
+                guard armed else { return }
                 pickedUp += 1
                 drag = DragInfo(active: block.movable || edge == nil, edge: block.movable ? edge : nil, dy: 0)
                 lifted = edge == nil
             },
             onChanged: { _, t in
                 lastPress = Date()
+                guard armed, !locked else {
+                    if locked, block.movable, !refused, hypot(t.width, t.height) > 10 { refused = true; onBlocked() }
+                    return
+                }
                 guard block.movable else { return }
                 // 15分の目盛りをまたいだときだけ書く（間の動きでは見た目が変わらないのに、毎回札を組み立て直さない）
                 let m = Int((t.height / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded())
@@ -1336,6 +1387,12 @@ struct TimelineBlock: View {
             onEnded: { _, t in
                 lastPress = Date()
                 snapped = 0
+                // 閉めている間は、動かさずに離したときのカードだけ
+                guard armed, !locked else {
+                    if !refused, hypot(t.width, t.height) < 6 { onMenu() }
+                    return
+                }
+                armed = false
                 let dy = t.height
                 let m = Int((dy / hourHeight * 60 / CGFloat(DayTimeline.snap)).rounded()) * Int(DayTimeline.snap)
                 // 動かさずに離した：メニュー
@@ -1366,7 +1423,7 @@ struct TimelineBlock: View {
                     drag = DragInfo(); lifted = false
                 }
             },
-            onCancelled: { drag = DragInfo(); lifted = false; snapped = 0 },
+            onCancelled: { armed = false; drag = DragInfo(); lifted = false; snapped = 0 },
             // つかんで動かしている間は、日をめくらない
             onSwipe: onSwipeDay.map { f in { n in if !drag.active { f(n) } } },
             // 札そのものが指に付いて動くので、移動量は画面の座標で測る

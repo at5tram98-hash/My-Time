@@ -18,6 +18,8 @@ enum Prefs {
     static let classTravel = "pref.classTravel"               // 授業の移動時間（1つの授業で入れた値を全授業に）
     static let classPlace = "pref.classPlace"                 // 授業の場所が空のときの学校
     static let employerTravel = "pref.employerTravel"         // バイト先ごとの移動時間（勤務先 ID → 分）
+    static let travelRoutes = "pref.travelRoutes"             // 場所から場所への移動時間（手で決めた分。「出発地→行き先」→ 分）
+    static let travelRoutesAuto = "pref.travelRoutesAuto"     // 同じ形で、マップで調べた分（手で決めた分が優先）
     static let weekFromToday = "pref.weekFromToday"  // 週表示は今日から（オフ：日曜から）
     static let haptics = "pref.haptics"              // 軽い振動
     static let bringAlarm = "pref.bringAlarm"        // 出発前に、持ち物の確認がまだなら鳴らす
@@ -26,6 +28,7 @@ enum Prefs {
     static let bringEveHour = "pref.bringEveHour"    // 前の晩の何時に（時）
     static let morningNudge = "pref.morningNudge"    // 朝の準備を始めていなければ、もう一度知らせる
     static let monthShowRoutine = "pref.monthShowRoutine" // 月の表示に朝・夜・持ち物チェックを出す（既定は出さない）
+    static let calendarLocked = "pref.calendarLocked"     // カレンダーの鍵（閉めている間は、動かす・長押しで作るを止める。既定オフ）
     static let myClock = "pref.myClock"              // My Clock：始める前に秒の数え下げと音
     static let morningAssistant = "pref.morningAssistant" // Morning Assistant：朝の準備中のチャイムと声
     static let morningShake = "pref.morningShake"    // 朝の準備：振ると次の工程へ
@@ -33,7 +36,7 @@ enum Prefs {
     static let liveDuring = "pref.liveDuring"             // 授業中・勤務中も、終わるまでダイナミックアイランドに出す（既定オン）
     static let audioLockScreen = "pref.audioLockScreen"   // 画面を閉じても（ロック中も）音声案内を続ける（既定オン）
     static let alarmsFollowSilent = "pref.alarmsFollowSilent" // 消音モードではアラームも鳴らさない（既定オン。通知の音で知らせる）
-    static let wakeBreaksSilent = "pref.wakeBreaksSilent"     // その間も、起床だけは消音モードで鳴らす（既定オフ）
+    static let wakeBreaksSilent = "pref.wakeBreaksSilent"     // その間も、起床だけは消音モードで鳴らす（既定オン）
     static let notifyChime = "pref.notifyChime"           // 予定・朝・チェックポイントの通知をチャイムの音で（既定オン）
     static let morningCountdown = "pref.morningCountdown" // 朝の準備の10分前から、ダイナミックアイランドで数え下げとチャイム（既定オン）
     static let morningSpeak = "pref.morningSpeak"    // 朝の準備：工程の名前を読み上げる
@@ -72,13 +75,39 @@ enum Prefs {
         let wd = (UserDefaults.standard.dictionary(forKey: classDepartWeekday) as? [String: Int]) ?? [:]
         let dd = (UserDefaults.standard.dictionary(forKey: classDepartDay) as? [String: Int]) ?? [:]
         let ct = (UserDefaults.standard.object(forKey: classTravel) as? Int).flatMap { $0 > 0 ? $0 : nil }
-        let place = UserDefaults.standard.string(forKey: classPlace).flatMap { $0.isEmpty ? nil : $0 } ?? "京都産業大学"
-        let et = (UserDefaults.standard.dictionary(forKey: employerTravel) as? [String: Int]) ?? [:]
+        // 授業の学校：設定 → アカウントの学校 → 既定（地図に出す学校と同じにする）
+        let place = [UserDefaults.standard.string(forKey: classPlace), UserDefaults.standard.string(forKey: AccountKeys.school)]
+            .compactMap { $0 }.first { !$0.isEmpty } ?? "京都産業大学"
+        // 勤務先の「勤務先への移動」で決めた時間があれば、前にシフトで入れた値より優先する（編集画面と同じ順）
+        let et = ((UserDefaults.standard.dictionary(forKey: employerTravel) as? [String: Int]) ?? [:])
+            .merging(employerCommutes.mapValues(\.totalMinutes)) { _, set in set }
         Departure.settings = DepartureSettings(
             defaultTravelMinutes: travel > 0 ? travel : nil,
             classWeekday: Dictionary(uniqueKeysWithValues: wd.compactMap { k, v in Int(k).map { ($0, v) } }),
             classDay: Dictionary(uniqueKeysWithValues: dd.compactMap { k, v in EpochMs(k).map { ($0, v) } }),
-            classTravelMinutes: ct, classPlace: place, employerTravel: et)
+            classTravelMinutes: ct, classPlace: place, employerTravel: et,
+            employerBuffer: employerCommutes.mapValues(\.bufferMinutes), employerPlaces: employerNames,
+            routes: routes(travelRoutesAuto).merging(routes(travelRoutes)) { _, hand in hand })
+    }
+
+    /// 勤務先の移動の設定と名前（AppModel が読み直すたびに渡す）
+    private static var employerCommutes: [String: WorkplaceCommute] = [:]
+    private static var employerNames: [String: String] = [:]
+    static func useEmployers(_ list: [MTEmployer]) {
+        employerCommutes = Dictionary(list.compactMap { e in e.pay.commute.map { (e.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        employerNames = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        applyDeparture()
+    }
+
+    static func routes(_ key: String) -> [String: Int] { (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:] }
+    /// 場所から場所への移動時間を覚える（minutes が nil なら忘れる）
+    static func rememberRoute(from: String, to: String, minutes: Int?, measured: Bool = false) {
+        guard !from.isEmpty, !to.isEmpty else { return }
+        let key = measured ? travelRoutesAuto : travelRoutes
+        var d = routes(key)
+        d[DepartureSettings.routeKey(from: from, to: to)] = minutes
+        UserDefaults.standard.set(d, forKey: key)
+        applyDeparture()
     }
 
     /// 授業・バイトの移動時間を覚えて、ほかの授業・同じバイト先のシフトに引き継ぐ

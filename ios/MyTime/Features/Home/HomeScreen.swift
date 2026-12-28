@@ -6,15 +6,23 @@ struct HomeScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
 
+    @State private var nav = HomeNavigator()
+
     var body: some View {
-        NavigationStack {
+        @Bindable var path = nav
+        NavigationStack(path: $path.path) {
             // 日付が変わったら見出しも変わるよう、1分ごとに見直す（計算はその1回だけ。ほかのタブを見ている間は計算しない）
-            TimelineView(.everyMinute) { _ in
+            TimelineView(.everyMinute) { ctx in
                 let day = model.time.startOfDay(model.now)
                 ScrollView {
-                    VStack(spacing: 14) {
-                        DayBriefContent(day: day, active: router.tab == .home)
-                        MyWorkShortcuts()
+                    VStack(spacing: 18) {
+                        DayBriefContent(day: day, active: router.tab == .home, home: true, tick: ctx.date)
+                        Button { nav.go(.layout) } label: {
+                            Label("カードを編集", systemImage: "slider.horizontal.3").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 16).frame(minHeight: 40)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityIdentifier("home.layout")
                     }
                     .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 28)
                 }
@@ -24,18 +32,24 @@ struct HomeScreen: View {
             }
             .background(Color(.systemGroupedBackground))
             .toolbar { MainToolbar() }
+            .navigationDestination(for: HomeRoute.self) { HomeDestination(route: $0) }
+        }
+        .environment(nav)
+        // 深い画面へ進む・戻るときは、隠れたタブバーを出す
+        .onChange(of: nav.path) { _, _ in
+            if router.tabBarHidden { withAnimation(DockTabBar.motion) { router.tabBarHidden = false } }
         }
     }
 }
 
 /// My Work への入口（朝・夜・清掃・持ち物）。詳しい中身と並び替えはタスクの中
-private struct MyWorkShortcuts: View {
+struct MyWorkShortcuts: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("My Work").font(.headline)
+            HomeCardHead(.mywork, chevron: false)
             HStack(spacing: 0) {
                 item("朝", "sunrise.fill", .orange, model.morning.active != nil) { router.openTasks(model.morning.active != nil ? .morningRun : .morning) }
                 item("夜", "moon.stars.fill", .indigo, model.night.active != nil) { router.openTasks(model.night.active != nil ? .nightRun : .night) }
@@ -45,7 +59,7 @@ private struct MyWorkShortcuts: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 20)
+        .card(radius: 22)
     }
 
     private func item(_ title: String, _ symbol: String, _ tint: Color, _ running: Bool, action: @escaping () -> Void) -> some View {

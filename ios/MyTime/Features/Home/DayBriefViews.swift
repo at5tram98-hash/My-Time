@@ -1,28 +1,92 @@
 import SwiftUI
 import MyTimeCore
 
-/// 1日のようす（ホームと「この日」で共通）。
-/// 上から：いますること → 次に出るまでの余裕 → AI の助言 → 忘れそうなこと → 空き時間 → 食事・勤務・明日の準備（押すと詳しく）
+/// 1日のようす（ホームと「この日」で共通）。どのカードも、押すとこの中で深く進み、長押しで操作が出る。
+/// 並びは HomeLayout（長押し › カードの並び）。中身は 1分ごとに1回だけ計算した DayBoard を読むだけ
 struct DayBriefContent: View {
     var day: EpochMs
     var active = true
+    /// ホームだけ：My Work の入口も並べる
+    var home = false
+    /// 1分ごとに変わる値。渡さないと、中身が同じと見なされて描き直されない
+    var tick = Date.distantPast
     @Environment(AppModel.self) private var model
+    @AppStorage(HomePrefs.cards) private var raw = ""
+    /// 長押しで身支度の長さを変えたら、すぐ計算し直す
+    @AppStorage(HomePrefs.outPrep) private var prep = HomePrefs.outPrepDefault
 
     var body: some View {
+        let _ = (tick, prep)
         let now = model.now
         let board = model.dayBoard(day, now: now, active: active)
-        let brief = board.brief
-        FocusCard(board: board, now: now)
-        // 大きく出しているものと同じ予定なら、重ねて出さない（準備の最中は、出発を下に出す）
-        let routine = brief.phase == .today && (model.morning.active.map { $0.finishedAt == nil } ?? false || model.night.active != nil || model.cleaning.active != nil)
-        if let next = brief.next, routine || next.ref != brief.focus.ref {
-            NextCard(next: next, today: brief.phase == .today, now: now)
+        let shown = HomeLayout(raw: raw).visible(HomeCard.defaults, available: available(board))
+        VStack(spacing: 14) {
+            ForEach(rows(shown), id: \.first) { row in
+                if row.count == 2 {
+                    HStack(alignment: .top, spacing: 14) { ForEach(row, id: \.self) { card($0, board, now, wide: false) } }
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let id = row.first { card(id, board, now, wide: true) }
+            }
+            if shown.isEmpty { AllHiddenCard() }
         }
-        if !board.advice.isEmpty { AdviceCard(items: board.advice) }
-        if !brief.reminders.isEmpty { ReminderCard(items: brief.reminders) }
-        if let recap = brief.recap, !recap.leftIds.isEmpty { LeftoverCard(ids: recap.leftIds) }
-        FreeTimeCard(board: board, now: now)
-        DayRowsCard(board: board, now: now)
+        .environment(\.homeShown, shown)
+    }
+
+    /// 中身のあるカードだけ
+    private func available(_ board: DayBoard) -> Set<String> {
+        let b = board.brief
+        var out: [HomeCard] = [.focus, .route, .free, .items]
+        // 大きく出しているものと同じ予定で、出発も無ければ、残り時間を重ねて出さない
+        if board.moving != nil { out.append(.leave) } else if let t = board.leave, let next = b.next, t.departs || (next.ref != b.focus.ref && board.transit == nil) { out.append(.leave) }
+        if !board.groups.isEmpty { out.append(.remind) }
+        if b.recap?.leftIds.isEmpty == false { out.append(.leftover) }
+        if b.phase != .past { out.append(.meals) }
+        if b.prep != nil { out.append(.prep) }
+        if !board.shifts.isEmpty || (!model.employers.isEmpty && b.phase == .today) { out.append(.work) }
+        if !board.advice.isEmpty { out.append(.advice) }
+        if home { out.append(.mywork) }
+        return Set(out.map(\.rawValue))
+    }
+
+    /// 小さなカードが続くときは、横に2つ並べる
+    private func rows(_ ids: [String]) -> [[String]] {
+        var out: [[String]] = []
+        for id in ids {
+            let half = HomeCard(rawValue: id)?.half == true
+            if half, let last = out.last, last.count == 1, HomeCard(rawValue: last[0])?.half == true { out[out.count - 1].append(id) } else { out.append([id]) }
+        }
+        return out
+    }
+
+    @ViewBuilder
+    private func card(_ id: String, _ board: DayBoard, _ now: EpochMs, wide: Bool) -> some View {
+        switch HomeCard(rawValue: id) {
+        case .focus: FocusCard(board: board, now: now)
+        case .route: RouteCard(board: board, now: now)
+        case .leave: if let trip = board.moving { TripCard(board: board, trip: trip, now: now) } else if let t = board.leave, let next = board.brief.next { LeaveCard(board: board, timeline: t, next: next, now: now) }
+        case .remind: ReminderCard(board: board)
+        case .leftover: LeftoverCard(ids: board.brief.recap?.leftIds ?? [], day: board.brief.day)
+        case .free: FreeTimeCard(board: board, now: now)
+        case .meals: MealCard(board: board)
+        case .prep: PrepCard(board: board)
+        case .work: WorkCard(board: board, wide: wide)
+        case .items: ItemsCard(board: board, wide: wide)
+        case .advice: AdviceCard(items: board.advice, day: board.brief.day)
+        case .mywork: MyWorkShortcuts().homeCard(.mywork) { EmptyView() }
+        case nil: EmptyView()
+        }
+    }
+}
+
+/// すべてのカードを消したとき
+private struct AllHiddenCard: View {
+    @Environment(HomeNavigator.self) private var nav
+    var body: some View {
+        Button { nav.go(.layout) } label: {
+            Label("カードを選ぶ", systemImage: "rectangle.grid.1x2").font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 80).card(radius: 22)
+        }
+        .buttonStyle(PressableStyle())
     }
 }
 
@@ -33,185 +97,175 @@ private struct FocusCard: View {
     var now: EpochMs
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
     @State private var feedback = 0
 
     /// 朝・夜・清掃の最中は、その続きを出す
-    private struct Routine { var title: String; var detail: String; var symbol: String; var tint: Color; var route: TasksRoute }
+    private struct Routine { var label: String; var title: String; var done: Int; var total: Int; var symbol: String; var tint: Color; var route: TasksRoute }
     private var routine: Routine? {
         guard board.brief.phase == .today else { return nil }
         if let r = model.morning.active, r.finishedAt == nil {
-            return Routine(title: r.current?.name ?? "朝の準備", detail: "朝の準備 \(min(r.index + 1, r.steps.count))/\(r.steps.count)", symbol: "sunrise.fill", tint: .orange, route: .morningRun)
+            return Routine(label: "朝", title: r.current?.name ?? "朝", done: min(r.index, r.steps.count), total: r.steps.count, symbol: "sunrise.fill", tint: .orange, route: .morningRun)
         }
         if let r = model.night.active {
-            return Routine(title: "夜の準備", detail: "\(r.doneCount)/\(r.steps.count) 済み", symbol: "moon.stars.fill", tint: .indigo, route: .nightRun)
+            return Routine(label: "実行中", title: "夜の準備", done: r.doneCount, total: r.steps.count, symbol: "moon.stars.fill", tint: .indigo, route: .nightRun)
         }
         if model.cleaning.active != nil {
-            return Routine(title: "清掃", detail: "途中の清掃があります", symbol: "bubbles.and.sparkles.fill", tint: .teal, route: .cleaningRun)
+            return Routine(label: "実行中", title: "清掃", done: 0, total: 0, symbol: "bubbles.and.sparkles.fill", tint: .teal, route: .cleaningRun)
         }
         return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             if let r = routine {
-                heading("実行中", r.symbol, r.tint)
-                texts(title: r.title, detail: r.detail, reason: nil)
+                row(label: r.label, symbol: r.symbol, tint: r.tint, title: r.title, detail: r.total > 0 ? "\(r.done)/\(r.total)" : nil) {
+                    if r.total > 0 {
+                        RingGauge(value: Double(r.done) / Double(r.total), tint: r.tint, size: 84, line: 9) {
+                            Text("\(r.total - r.done)").font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
+                        }
+                    } else { disc(r.symbol, r.tint) }
+                }
                 action("続ける", "arrow.right", r.tint) { router.closeAll(); router.openTasks(r.route) }
+            } else if let t = board.transit {
+                trip(t)
             } else {
                 let f = board.brief.focus
-                Group {
-                    if let route = f.ref?.route {
-                        Button { router.open(route) } label: { summary(f) }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier(isEvent(f) ? "dash.event" : "dash.focus")
-                    } else { summary(f) }
+                if let ref = f.ref {
+                    Button { nav.go(.item(board.brief.day, ref)) } label: { summary(f) }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityIdentifier(isEvent(f) ? "dash.event" : "dash.focus")
+                } else {
+                    Button { nav.go(.route(board.brief.day)) } label: { summary(f) }.buttonStyle(PressableStyle())
                 }
-                buttons(f)
+                button(f)
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(radius: 24)
         .sensoryFeedback(.success, trigger: feedback)
+        .homeCard(.focus) {
+            if routine == nil, let t = board.transit { TripMenu(trip: t, model: model, router: router) }
+            else if routine == nil, let ref = board.brief.focus.ref { RefMenu(ref: ref, model: model, router: router) }
+        }
+    }
+
+    /// 移動中・着いて待っている間
+    @ViewBuilder
+    private func trip(_ t: DashboardBrief.Transit) -> some View {
+        let moving = t.phase == .moving
+        let left = moving ? t.minutesLeft(at: now) : Int((t.start - now + MINUTE - 1) / MINUTE)
+        Button { nav.go(moving ? .leave(board.brief.day, t.ref) : .item(board.brief.day, t.ref)) } label: {
+            row(label: moving ? (t.returning ? "帰り道" : "移動中") : "着きました", symbol: moving ? t.mode(at: now).symbol : "checkmark.circle.fill", tint: moving ? .blue : .green,
+                title: moving ? "\(t.to)へ" : t.title, detail: moving ? "\(model.hm(t.arriveAt))に着く予定" + (t.late > 0 ? "・\(t.late)分遅れ" : "") : "\(model.hm(t.start))から") {
+                RingGauge(value: moving ? 1 - t.share(at: now) : Double(left) / 60, tint: moving ? .blue : .green, size: 84, line: 9) { RingTime(minutes: left, size: 84) }
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("dash.trip")
+        if moving {
+            action(t.returning ? "家に着いた" : "着いた", "checkmark", .blue) { withAnimation(Motion.value) { model.tripArrived(t.key) }; feedback += 1 }
+        }
     }
 
     private func isEvent(_ f: DashboardBrief.Focus) -> Bool { if case .event? = f.ref { return true }; return false }
 
-    private func summary(_ f: DashboardBrief.Focus) -> some View {
-        let look = lookOf(f)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                heading(look.label, look.symbol, look.tint)
-                Spacer(minLength: 8)
-                if let left = countdown(f) {
-                    Text(left).font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(look.tint)
-                        .contentTransition(.numericText())
-                }
+    /// 左に題名と1行、右に図
+    private func row<G: View>(label: String, symbol: String, tint: Color, title: String, detail: String?, @ViewBuilder figure: () -> G) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(label, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(tint).labelStyle(CompactLabel())
+                Text(title).font(.title2.weight(.bold)).foregroundStyle(Color.primary).lineLimit(2).minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
             }
-            texts(title: f.title, detail: f.detail, reason: f.reason)
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            figure()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private func heading(_ label: String, _ symbol: String, _ tint: Color) -> some View {
-        Label(label, systemImage: symbol).font(.subheadline.weight(.semibold)).foregroundStyle(tint).labelStyle(CompactLabel())
+    private func disc(_ symbol: String, _ tint: Color) -> some View {
+        Image(systemName: symbol).font(.system(size: 30, weight: .semibold)).foregroundStyle(tint)
+            .frame(width: 84, height: 84).background(tint.opacity(0.13), in: Circle())
     }
 
-    private func texts(title: String, detail: String, reason: String?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title2.weight(.bold)).foregroundStyle(Color.primary).lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(detail).font(.body).foregroundStyle(.secondary).monospacedDigit()
-            if let reason { Text(reason).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
+    private func summary(_ f: DashboardBrief.Focus) -> some View {
+        let look = lookOf(f)
+        return row(label: look.label, symbol: look.symbol, tint: look.tint, title: f.title, detail: f.detail) {
+            if let ring = ringOf(f) {
+                RingGauge(value: ring.share, tint: look.tint, size: 84, line: 9) { RingTime(minutes: ring.minutes, size: 84) }
+            } else { disc(look.symbol, look.tint) }
         }
-        .multilineTextAlignment(.leading)
     }
 
     private func lookOf(_ f: DashboardBrief.Focus) -> (label: String, symbol: String, tint: Color) {
+        let today = board.brief.phase == .today
         switch f.kind {
         case .running: return ("実行中", "timer", .green)
-        case .resume: return ("途中のタスク", "pause.circle.fill", .orange)
-        case .start: return ("いますること", "play.circle.fill", .blue)
+        case .resume: return ("途中のタスク", "pause.fill", .orange)
+        case .start: return ("いますること", "play.fill", .blue)
         case .leave: return ("出発", "figure.walk", .orange)
         case .ongoing: return ("いまの予定", "calendar", .indigo)
-        case .suggest: return board.brief.phase == .today ? ("いまできること", "lightbulb.fill", .blue) : ("この日にできること", "lightbulb.fill", .blue)
-        case .upcoming: return board.brief.phase == .today ? ("次にすること", "clock.fill", .blue) : ("この日のはじまり", "sunrise.fill", .orange)
-        case .rest: return board.brief.phase == .today ? ("いま", "cup.and.saucer.fill", .teal) : ("この日", "cup.and.saucer.fill", .teal)
+        case .suggest: return (today ? "いまできること" : "この日にできること", "lightbulb.fill", .blue)
+        case .upcoming: return today ? ("次にすること", "clock.fill", .blue) : ("この日のはじまり", "sunrise.fill", .orange)
+        case .rest: return (today ? "いま" : "この日", "cup.and.saucer.fill", .teal)
         case .recap: return ("この日のまとめ", "checkmark.seal.fill", .green)
         }
     }
 
-    private func countdown(_ f: DashboardBrief.Focus) -> String? {
-        guard board.brief.phase == .today, let at = f.at else { return nil }
-        let m = Int((at - now + MINUTE - 1) / MINUTE)
+    /// 輪：最中のものは残りの割合、これからのものは最後の1時間で減っていく
+    private func ringOf(_ f: DashboardBrief.Focus) -> (minutes: Int, share: Double)? {
+        guard board.brief.phase == .today, let at = f.at, at > now else { return nil }
+        let left = Int((at - now + MINUTE - 1) / MINUTE)
         switch f.kind {
-        case .leave, .upcoming: return m > 0 ? "あと\(lateText(m))" : "時刻です"
-        case .ongoing, .running: return m > 0 ? "残り\(lateText(m))" : nil
-        case .start: return m > 0 ? "あと\(lateText(m))" : nil
-        default: return nil
+        case .leave, .upcoming, .start: return (left, Double(left) / 60)
+        case .ongoing, .running:
+            var start: EpochMs?
+            switch f.ref {
+            case .event(let id)?: start = board.events.first { $0.id == id }?.start
+            case .task(let id)?: start = model.tasks.first { $0.id == id }.flatMap { $0.actualStart ?? $0.plannedStart }
+            case nil: break
+            }
+            guard let start, at > start else { return (left, 1) }
+            return (left, Double(at - now) / Double(at - start))
+        case .resume, .suggest, .rest, .recap: return nil
         }
     }
 
+    /// 大事な操作を1つだけ。ほかは長押し
     @ViewBuilder
-    private func buttons(_ f: DashboardBrief.Focus) -> some View {
+    private func button(_ f: DashboardBrief.Focus) -> some View {
         let task: MTTask? = { if case .task(let id)? = f.ref { return model.tasks.first { $0.id == id } }; return nil }()
         switch f.kind {
         case .running:
-            if let task { action("完了", "checkmark", .green) { model.finishTask(task.id); feedback += 1 } }
+            if let task { action("完了", "checkmark", .green) { withAnimation(Motion.value) { model.finishTask(task.id) }; feedback += 1 } }
         case .start, .resume:
-            if let task { action(f.kind == .resume ? "再開" : "開始", "play.fill", .blue) { model.startTask(task, router: router) } }
+            if let task {
+                if task.kind == .check { action("確認した", "checkmark", .blue) { withAnimation(Motion.value) { model.completeTask(task.id) }; feedback += 1 } }
+                else { action(f.kind == .resume ? "再開" : "開始", "play.fill", .blue) { model.startTask(task, router: router) } }
+            }
         case .suggest:
             if let task {
-                HStack(spacing: 10) {
-                    if board.brief.phase == .today { action("開始", "play.fill", .blue) { model.startTask(task, router: router) } }
-                    action("時刻を決める", "calendar.badge.clock", .blue, quiet: board.brief.phase == .today) {
-                        router.open(.editor(EditorSeed(kind: .task, taskId: task.id)))
-                    }
-                }
+                if board.brief.phase == .today { action("開始", "play.fill", .blue) { model.startTask(task, router: router) } }
+                else { action("この日に入れる", "calendar.badge.plus", .blue) { withAnimation(Motion.value) { model.placeTask(task.id, in: board.brief.slots) } } }
             }
         case .leave:
-            if case .event(let id)? = f.ref, let o = board.events.first(where: { $0.id == id }), let place = AppleMaps.place(of: o.event) {
-                action("経路を見る", "map.fill", .orange) { Task { await AppleMaps.openDirections(to: place) } }
-            }
+            if case .event(let id)? = f.ref { action("出発した", "figure.walk", .orange) { withAnimation(Motion.value) { model.tripLeft(id) }; feedback += 1 } }
         case .upcoming, .ongoing, .rest, .recap: EmptyView()
         }
     }
 
-    private func action(_ title: String, _ symbol: String, _ tint: Color, quiet: Bool = false, run: @escaping () -> Void) -> some View {
+    private func action(_ title: String, _ symbol: String, _ tint: Color, run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Label(title, systemImage: symbol).font(.body.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(quiet ? tint : tint == .orange ? Color.white : tint.inkOnFill)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(quiet ? tint.opacity(0.13) : tint == .orange ? Color.orangeFill : tint, in: Capsule())
+                .foregroundStyle(tint == .orange ? Color.white : tint.inkOnFill)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(tint == .orange ? Color.orangeFill : tint, in: Capsule())
         }
         .buttonStyle(PressableStyle())
-    }
-}
-
-// MARK: - 次の出発・予定
-
-private struct NextCard: View {
-    var next: DashboardBrief.Next
-    var today: Bool
-    var now: EpochMs
-    @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
-
-    var body: some View {
-        let left = Int((next.deadline - now + MINUTE - 1) / MINUTE)
-        let late = today && next.leaveAt != nil && left <= 0
-        Button { router.open(next.ref.route) } label: {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(caption(late: late)).font(.subheadline.weight(.semibold)).foregroundStyle(late ? Color.red : Color.secondary)
-                    Text(today ? (left > 0 ? lateText(left) : "いま") : model.hm(next.deadline))
-                        .font(.system(.title, design: .rounded).weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(late ? Color.red : today && left <= 15 ? Color.orange : Color.primary)
-                        .contentTransition(.numericText())
-                    Text(line).font(.subheadline).foregroundStyle(.secondary).monospacedDigit().lineLimit(2).multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card(radius: 20)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityIdentifier("dash.event")
-    }
-
-    private func caption(late: Bool) -> String {
-        if next.leaveAt == nil { return today ? "次の予定まで" : "最初の予定" }
-        return late ? "出発の時刻を過ぎています" : today ? "家を出るまで" : "家を出る時刻"
-    }
-
-    private var line: String {
-        let what = "\(model.hm(next.start)) \(next.title)" + (next.place.map { "・\($0)" } ?? "")
-        guard today, let leave = next.leaveAt else { return what }
-        return "\(model.hm(leave))に出発 → \(what)"
     }
 }
 
@@ -219,190 +273,224 @@ private struct NextCard: View {
 
 private struct AdviceCard: View {
     var items: [AIAdvice]
+    var day: EpochMs
     @Environment(AppModel.self) private var model
-    @State private var all = false
+    @Environment(HomeNavigator.self) private var nav
 
     var body: some View {
-        BriefCard(title: "AI からの助言", symbol: "text.bubble.fill", tint: .purple) {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(all ? items : Array(items.prefix(2))) { a in
-                    Group {
-                        if let url = a.url {
-                            Button { NotificationCenter.default.post(name: .mytimeOpenLink, object: url) } label: { row(a, link: true) }.buttonStyle(.plain)
-                        } else { row(a, link: false) }
-                    }
-                    .contextMenu {
-                        Button("この助言を閉じる", systemImage: "xmark") {
-                            withAnimation(.snappy) { _ = model.perform { try model.repo.dismissAdvice(a.id) } }
-                        }
-                    }
+        Button { nav.go(.advice(day)) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HomeCardHead(.advice, value: items.count > 1 ? "\(items.count)" : nil)
+                if let a = items.first {
+                    Text(a.title).font(.body.weight(.semibold)).foregroundStyle(Color.primary).lineLimit(2).multilineTextAlignment(.leading)
                 }
-                if items.count > 2 { MoreButton(open: $all, hidden: items.count - 2) }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(radius: 22)
+        }
+        .buttonStyle(PressableStyle())
+        .homeCard(.advice) {
+            if let a = items.first {
+                Button("この助言を閉じる", systemImage: "xmark") { withAnimation(.snappy) { _ = model.perform { try model.repo.dismissAdvice(a.id) } } }
             }
         }
-    }
-
-    private func row(_ a: AIAdvice, link: Bool) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(a.title).font(.body.weight(.semibold))
-                if !a.body.isEmpty { Text(a.body).font(.subheadline).foregroundStyle(.secondary) }
-            }
-            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if link { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
-        }
-        .contentShape(Rectangle())
     }
 }
 
 // MARK: - 忘れそうなこと
 
+extension DashboardBrief.Reminder.Kind {
+    var symbol: String {
+        switch self {
+        case .overlap: return "square.on.square"
+        case .belongings: return "bag.fill"
+        case .late: return "clock.badge.exclamationmark.fill"
+        case .deadline: return "flag.fill"
+        case .note: return "note.text"
+        case .unassigned: return "tray.fill"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .overlap, .late: return .red
+        case .belongings: return .brown
+        case .deadline: return .orange
+        case .note: return .blue
+        case .unassigned: return .indigo
+        }
+    }
+    var label: String {
+        switch self {
+        case .overlap: return "重なり"
+        case .belongings: return "持ち物"
+        case .late: return "やり残し"
+        case .deadline: return "締切"
+        case .note: return "メモ"
+        case .unassigned: return "日時未定"
+        }
+    }
+}
+
+/// 種類ごとの記号と数のタイル。押すとその一覧で、その場で片づけられる
 private struct ReminderCard: View {
-    var items: [DashboardBrief.Reminder]
+    var board: DayBoard
     @Environment(AppModel.self) private var model
-    @Environment(Router.self) private var router
-    @State private var all = false
+    @Environment(HomeNavigator.self) private var nav
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
 
     var body: some View {
-        BriefCard(title: "忘れそうなこと", symbol: "exclamationmark.bubble.fill", tint: .orange) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(all ? items : Array(items.prefix(3))) { r in
-                    Button { open(r) } label: { row(r) }.buttonStyle(.plain)
+        let day = board.brief.day
+        VStack(spacing: 12) {
+            Button { nav.go(.remind(day, nil)) } label: { HomeCardHead(.remind) }.buttonStyle(.plain)
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(board.groups) { g in
+                    Button { nav.go(.remind(day, g.kind)) } label: { tile(g) }
+                        .buttonStyle(PressableStyle())
+                        .contextMenu { menu(g) }
+                        .accessibilityIdentifier("home.remind.\(g.kind.rawValue)")
                 }
-                if items.count > 3 { MoreButton(open: $all, hidden: items.count - 3).padding(.top, 8) }
             }
         }
+        .padding(16)
+        .card(radius: 22)
+        .homeCard(.remind) { Button("すべて見る", systemImage: "list.bullet") { nav.go(.remind(day, nil)) } }
     }
 
-    private func row(_ r: DashboardBrief.Reminder) -> some View {
-        let look = lookOf(r.kind)
-        return HStack(spacing: 12) {
-            Image(systemName: look.symbol).font(.body.weight(.medium)).foregroundStyle(look.tint).frame(width: 26)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(r.title).font(.body).foregroundStyle(Color.primary).lineLimit(2)
-                if let d = r.detail, !d.isEmpty { Text(d).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
+    private func tile(_ g: DashboardBrief.ReminderGroup) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                Image(systemName: g.kind.symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(g.kind.tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Spacer(minLength: 0)
+                Text("\(g.count)").font(.system(.title, design: .rounded).weight(.bold)).monospacedDigit().foregroundStyle(Color.primary)
+                    .lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
             }
-            .multilineTextAlignment(.leading)
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            Text(g.kind.label).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(g.kind.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func lookOf(_ k: DashboardBrief.Reminder.Kind) -> (symbol: String, tint: Color) {
-        switch k {
-        case .overlap: return ("square.on.square", .red)
-        case .belongings: return ("bag", .brown)
-        case .late: return ("clock.badge.exclamationmark", .red)
-        case .deadline: return ("flag", .orange)
-        case .note: return ("note.text", .blue)
-        case .unassigned: return ("tray", .indigo)
+    @ViewBuilder
+    private func menu(_ g: DashboardBrief.ReminderGroup) -> some View {
+        Button("\(g.kind.label)を見る", systemImage: "list.bullet") { nav.go(.remind(board.brief.day, g.kind)) }
+        if g.kind == .late {
+            Button("すべて今日へ", systemImage: "sun.max") { withAnimation(Motion.value) { model.moveToToday(g.taskIds) } }
         }
     }
+}
 
-    private func open(_ r: DashboardBrief.Reminder) {
-        if let ref = r.ref { router.open(ref.route); return }
-        switch r.kind {
-        case .belongings: router.closeAll(); router.openTasks(.belongings)
-        case .late: router.closeAll(); router.openTaskFilter("期限切れ")
-        case .unassigned: router.open(.inbox)
-        default: break
-        }
+extension DashboardBrief.ReminderGroup {
+    var taskIds: [String] {
+        items.flatMap { $0.refs.isEmpty ? [$0.ref].compactMap { $0 } : $0.refs }.compactMap { if case .task(let id) = $0 { return id }; return nil }
     }
 }
 
 /// 過ぎた日に終わらなかったタスク
 private struct LeftoverCard: View {
     var ids: [String]
+    var day: EpochMs
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
 
     var body: some View {
         let tasks = ids.compactMap { id in model.tasks.first { $0.id == id } }
-        if !tasks.isEmpty {
-            BriefCard(title: "残っているタスク", symbol: "tray.full.fill", tint: .orange) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(tasks.prefix(5), id: \.id) { t in
-                        Button { router.open(.task(t.id)) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "circle").foregroundStyle(.secondary).frame(width: 26)
-                                Text(t.title).foregroundStyle(Color.primary).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 10) {
+            HomeCardHead(.leftover, value: "\(tasks.count)", chevron: false)
+            ForEach(tasks.prefix(4), id: \.id) { t in
+                Button { nav.go(.item(day, .task(t.id))) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "circle").foregroundStyle(.secondary)
+                        Text(MorningMerge.title(t.title)).foregroundStyle(Color.primary).lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    Button { withAnimation(.snappy) { model.moveToToday(tasks.map(\.id)) } } label: {
-                        Text(tasks.count == 1 ? "今日へ移す" : "\(tasks.count)件を今日へ移す").font(.body.weight(.semibold)).foregroundStyle(.blue)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(Color.blue.opacity(0.13), in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .padding(.top, 10)
+                    .frame(minHeight: 40).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .contextMenu { RefMenu(ref: .task(t.id), model: model, router: router) }
             }
+            Button { withAnimation(.snappy) { model.moveToToday(tasks.map(\.id)) } } label: {
+                Text("今日へ移す").font(.body.weight(.semibold)).foregroundStyle(.blue)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.blue.opacity(0.13), in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
         }
+        .padding(16)
+        .card(radius: 22)
+        .homeCard(.leftover) { EmptyView() }
     }
 }
 
-// MARK: - 空き時間と負担
+// MARK: - 空き時間
 
 private struct FreeTimeCard: View {
     var board: DayBoard
     var now: EpochMs
+    @Environment(AppModel.self) private var model
+    @Environment(HomeNavigator.self) private var nav
 
     var body: some View {
         let b = board.brief
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(b.phase == .past ? "使った時間" : "空き時間").font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: HomeCard.free.symbol).font(.footnote.weight(.bold)).foregroundStyle(.teal)
+                Text(b.phase == .past ? "使った時間" : "空き時間").font(.subheadline.weight(.semibold)).foregroundStyle(.teal)
                 Spacer(minLength: 8)
-                NavigationLink { DayTimeDetail(day: b.day) } label: {
-                    HStack(spacing: 4) {
-                        Text(durationLabel(b.phase == .past ? b.load.busyMinutes : b.freeMinutes)).font(.headline).monospacedDigit().foregroundStyle(Color.primary)
+                Button { nav.go(.time(b.day)) } label: {
+                    HStack(spacing: 6) {
+                        Text(durationLabel(b.phase == .past ? b.load.busyMinutes : b.freeMinutes))
+                            .font(.system(.title2, design: .rounded).weight(.bold)).monospacedDigit().foregroundStyle(Color.primary)
                             .contentTransition(.numericText())
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .frame(minHeight: 32).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("dash.time")
             }
-            DayLoadBar(spans: b.load.spans, day: b.day, now: b.phase == .today ? now : nil)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(b.load.level.tint).frame(width: 8, height: 8)
-                Text(b.load.level.label).fontWeight(.semibold)
-                Text(b.load.message).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.subheadline)
-            // すぐ次の空きに入るもの（上に大きく出しているものは除く）
-            let fits = b.fits.filter { $0.ref == nil || $0.ref != b.focus.ref }.prefix(2)
-            if !fits.isEmpty {
-                Divider()
-                Text(b.phase == .today ? "次の空きに入ります" : "空きに入ります").font(.subheadline).foregroundStyle(.secondary)
-                ForEach(Array(fits)) { FitRow(fit: $0) }
-            }
+            DayLoadBar(spans: b.load.spans, day: b.day, now: b.phase == .today ? now : nil, height: 20)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 20)
+        .card(radius: 22)
+        .contentShape(Rectangle())
+        .onTapGesture { nav.go(.time(b.day)) }
+        .homeCard(.free) { FreeMenu(board: board, model: model, nav: nav) }
+    }
+}
+
+/// 空き時間の長押し：次の空きに入るものを、その場で入れる
+private struct FreeMenu: View {
+    var board: DayBoard
+    var model: AppModel
+    var nav: HomeNavigator
+
+    var body: some View {
+        ForEach(board.brief.fits.filter { $0.kind == .task }) { f in
+            Button("\(model.hm(f.start)) に「\(f.title)」", systemImage: "plus") { withAnimation(Motion.value) { model.putInSlot(f) } }
+        }
+        Button("空き時間を見る", systemImage: "hourglass") { nav.go(.time(board.brief.day)) }
     }
 }
 
 /// 空き時間に入るもの1つ。右のボタンでその時刻に入れる（清掃は清掃の画面へ）
 struct FitRow: View {
     var fit: DashboardBrief.Fit
+    var day: EpochMs
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
 
     var body: some View {
         HStack(spacing: 12) {
             Button {
-                if let ref = fit.ref { router.open(ref.route) } else { openCleaning() }
+                if let ref = fit.ref { nav.go(.item(day, ref)) } else { openCleaning() }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(fit.title).foregroundStyle(Color.primary).lineLimit(1)
@@ -433,6 +521,7 @@ struct DayLoadBar: View {
     var spans: [TimeSlot]
     var day: EpochMs
     var now: EpochMs?
+    var height: CGFloat = 14
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -449,7 +538,7 @@ struct DayLoadBar: View {
                 }
                 if let now, now > from { ctx.fill(Path(CGRect(x: x(now) - 1, y: 0, width: 2, height: h)), with: .color(.red)) }
             }
-            .frame(height: 14)
+            .frame(height: height)
             HStack { Text("6"); Spacer(); Text("12"); Spacer(); Text("18"); Spacer(); Text("24時") }
                 .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
         }
@@ -467,101 +556,227 @@ extension DashboardBrief.Load.Level {
     }
 }
 
-// MARK: - 食事・勤務・明日の準備・予定とタスク（値は1つ、押すと詳しく）
+// MARK: - 夜から朝
 
-private struct DayRowsCard: View {
-    var board: DayBoard
-    var now: EpochMs
+/// 寝る前から朝の出発までの帯。眠る所を濃く、朝へ向かって明るく
+struct NightStrip: View {
+    var band: DashboardBrief.NightBand
+    var height: CGFloat = 26
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
+            func x(_ t: EpochMs) -> CGFloat { CGFloat(band.position(t)) * w }
+            ctx.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: h / 2))
+            let whole = Path(CGRect(origin: .zero, size: size))
+            let dawn = band.wake.map(band.position) ?? 0.75
+            ctx.fill(whole, with: .linearGradient(Gradient(stops: [
+                .init(color: Color.indigo.opacity(0.45), location: 0),
+                .init(color: Color.indigo.opacity(0.45), location: max(0, dawn - 0.12)),
+                .init(color: Color.orange.opacity(0.55), location: min(1, dawn + 0.06)),
+                .init(color: Color.yellow.opacity(0.4), location: 1),
+            ]), startPoint: .zero, endPoint: CGPoint(x: w, y: 0)))
+            if let bed = band.bed, let wake = band.wake {
+                ctx.fill(Path(roundedRect: CGRect(x: x(bed), y: 0, width: max(2, x(wake) - x(bed)), height: h), cornerRadius: h / 2), with: .color(.indigo))
+                var zz = ctx.resolve(Text(Image(systemName: "bed.double.fill")).font(.system(size: h * 0.5, weight: .semibold)))
+                zz.shading = .color(.white)
+                ctx.draw(zz, at: CGPoint(x: (x(bed) + x(wake)) / 2, y: h / 2))
+            }
+            for t in [band.leave, band.first].compactMap({ $0 }) {
+                ctx.fill(Path(CGRect(x: min(w - 3, x(t)), y: 0, width: 3, height: h)), with: .color(t == band.leave ? Color.orangeFill : Color.blue))
+            }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 帯の下の、記号と時刻（寝る・起きる・出発か最初の予定）
+struct NightTimes: View {
+    var band: DashboardBrief.NightBand
+    var shortNight: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let b = board.brief
-        VStack(spacing: 0) {
-            if b.phase != .past {
-                row("食事", "fork.knife", .orange, mealValue) { DayMealsDetail(day: b.day) }
-                Divider().padding(.leading, 40)
-            }
-            if !board.shifts.isEmpty || (!model.employers.isEmpty && b.phase == .today) {
-                row("勤務と給料", "yensign", .green, workValue) { DayWorkDetail(day: b.day) }
-                Divider().padding(.leading, 40)
-            }
-            if b.prep != nil {
-                row(b.phase == .today ? "明日の準備" : "朝の準備", "alarm.fill", .indigo, prepValue) { DayPrepDetail(day: b.day) }
-                Divider().padding(.leading, 40)
-            }
-            row("予定とタスク", "list.bullet", .blue, "予定 \(b.eventCount)・タスク \(board.tasks.count)") { DayItemsDetail(day: b.day) }
+        HStack(spacing: 8) {
+            if let bed = band.bed { mark("bed.double.fill", .indigo, bed, tint: shortNight ? .orange : .primary); Spacer(minLength: 0) }
+            if let wake = band.wake { mark("alarm.fill", .orange, wake); Spacer(minLength: 0) }
+            if let leave = band.leave { mark("figure.walk", .orange, leave) } else if let first = band.first { mark("calendar", .blue, first) }
         }
-        .padding(.horizontal, 16).padding(.vertical, 6)
-        .card(radius: 20)
     }
 
-    private func row<D: View>(_ title: String, _ symbol: String, _ tint: Color, _ value: String?, @ViewBuilder destination: @escaping () -> D) -> some View {
-        NavigationLink(destination: destination) {
-            HStack(spacing: 8) {
-                LayerRow(title: title, symbol: symbol, tint: tint, value: value)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .frame(minHeight: 48)
+    private func mark(_ symbol: String, _ color: Color, _ at: EpochMs, tint: Color = .primary) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.footnote.weight(.semibold)).foregroundStyle(color)
+            Text(model.hm(at)).font(.system(.title3, design: .rounded).weight(.semibold)).monospacedDigit().foregroundStyle(tint)
         }
-        .buttonStyle(.plain)
-    }
-
-    /// これから食べる最初の1回
-    private var mealValue: String {
-        for m in board.brief.meals {
-            switch m.state {
-            case .done, .passed: continue
-            case .planned(let at): return "\(m.name) \(at.map(model.hm) ?? "決定")"
-            case .open(let s): return "\(m.name) \(model.hm(s.start))ごろ"
-            case .tight: return "\(m.name)の時間が短め"
-            }
-        }
-        return "このあとはなし"
-    }
-
-    private var workValue: String? {
-        if let s = board.shifts.first { return "\(model.hm(s.start))〜\(model.hm(s.end))" }
-        return board.payday.map { "次の支給 \(model.time.dayLabel($0.period.payday))" }
-    }
-
-    private var prepValue: String {
-        guard let p = board.brief.prep else { return "" }
-        if let w = p.wake { return "起床 \(model.hm(w))" }
-        if let f = p.first { return "\(model.hm(f.start)) \(f.title)" }
-        return "予定なし"
+        .lineLimit(1)
     }
 }
 
-// MARK: - 共通の部品
-
-/// 見出しつきのカード
-struct BriefCard<Content: View>: View {
-    var title: String
-    var symbol: String
-    var tint: Color
-    @ViewBuilder var content: Content
+private struct PrepCard: View {
+    var board: DayBoard
+    @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label { Text(title).foregroundStyle(Color.primary) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
-                .font(.headline).labelStyle(CompactLabel())
-            content
+        let day = board.brief.day, today = board.brief.phase == .today
+        Button { nav.go(.prep(day)) } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HomeCardHead(.prep, title: today ? nil : "朝の準備")
+                if let band = board.night {
+                    NightStrip(band: band)
+                    HStack(spacing: 12) {
+                        NightTimes(band: band, shortNight: board.brief.prep?.shortNight == true)
+                        if today, board.tomorrowBelongings > 0 { bag }
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "moon.zzz.fill").font(.title2).foregroundStyle(.indigo)
+                        Text("ゆっくり眠れます").font(.headline).foregroundStyle(Color.primary)
+                        Spacer(minLength: 0)
+                        if today, board.tomorrowBelongings > 0 { bag }
+                    }
+                }
+            }
+            .padding(16)
+            .card(radius: 22)
+            .contentShape(Rectangle())
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 20)
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("home.prep")
+        .homeCard(.prep) {
+            Button("朝", systemImage: "sunrise") { router.closeAll(); router.openTasks(.morning) }
+            Button("夜の準備", systemImage: "moon.stars") { router.closeAll(); router.openTasks(.night) }
+            Button("持ち物", systemImage: "bag") { router.closeAll(); router.openTasks(.belongings) }
+        }
+    }
+
+    private var bag: some View {
+        Label("\(board.tomorrowBelongings)", systemImage: "bag.fill").labelStyle(CompactLabel())
+            .font(.subheadline.weight(.bold)).monospacedDigit().foregroundStyle(Color.brown.deepened)
+            .padding(.horizontal, 10).frame(minHeight: 30)
+            .background(Color.brown.opacity(0.15), in: Capsule())
     }
 }
 
-/// 「ほか◯件」を開く・閉じる
-private struct MoreButton: View {
-    @Binding var open: Bool
-    var hidden: Int
+// MARK: - 勤務と給料・予定とタスク（小さなカード）
+
+/// 週ごとの棒。濃い所が終わった勤務、うすい所がこれから
+private struct PayBars: View {
+    var weeks: [DashboardBrief.PayWeek]
+
     var body: some View {
-        Button { withAnimation(.snappy) { open.toggle() } } label: {
-            Text(open ? "少なく表示" : "ほか\(hidden)件").font(.subheadline.weight(.semibold)).foregroundStyle(.blue)
-                .frame(minHeight: 32).contentShape(Rectangle())
+        let top = max(1, weeks.map(\.total).max() ?? 1)
+        Canvas { ctx, size in
+            let n = CGFloat(max(1, weeks.count)), gap: CGFloat = 6, w = (size.width - gap * (n - 1)) / n
+            for (i, k) in weeks.enumerated() {
+                let x = CGFloat(i) * (w + gap), radius = min(5, w / 2)
+                func bar(_ yen: Int) -> Path {
+                    let h = max(4, size.height * CGFloat(yen) / CGFloat(top))
+                    return Path(roundedRect: CGRect(x: x, y: size.height - h, width: w, height: h), cornerRadius: radius)
+                }
+                ctx.fill(bar(k.total), with: .color(k.total == 0 ? Color(.tertiarySystemFill) : Color.green.opacity(0.35)))
+                if k.done > 0 { ctx.fill(bar(k.done), with: .color(.green)) }
+            }
         }
-        .buttonStyle(.plain)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct WorkCard: View {
+    var board: DayBoard
+    var wide: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
+
+    var body: some View {
+        Button { nav.go(.work(board.brief.day)) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HomeCardHead(.work)
+                Text(yen(board.monthPay)).font(.system(.title2, design: .rounded).weight(.bold)).monospacedDigit().foregroundStyle(Color.primary)
+                    .lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
+                Spacer(minLength: 0)
+                PayBars(weeks: board.payWeeks).frame(height: 54)
+                if let s = board.shifts.first {
+                    Label("\(model.hm(s.start))〜\(model.hm(s.end))", systemImage: "briefcase.fill").labelStyle(CompactLabel())
+                        .font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 166, maxHeight: wide ? nil : .infinity, alignment: .topLeading)
+            .card(radius: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("home.pay")
+        .homeCard(.work) {
+            if let s = board.shifts.first { RefMenu(ref: .event(s.id), model: model, router: router) }
+            Button("給与の画面", systemImage: "yensign.circle") { router.closeAll(); router.openMore(.payroll) }
+        }
+    }
+}
+
+/// 終わった割合の2重の輪（外がタスク、内が予定）
+struct ProgressRings: View {
+    var progress: DashboardBrief.Progress
+    var size: CGFloat = 92
+
+    var body: some View {
+        RingGauge(value: progress.taskShare, tint: .blue, size: size, line: size * 0.115) {
+            RingGauge(value: progress.eventShare, tint: .indigo, size: size * 0.7, line: size * 0.115) {
+                Image(systemName: progress.tasksTotal > 0 && progress.tasksDone == progress.tasksTotal ? "checkmark" : "checklist")
+                    .font(.system(size: size * 0.19, weight: .bold)).foregroundStyle(.blue)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ItemsCard: View {
+    var board: DayBoard
+    var wide: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    @Environment(HomeNavigator.self) private var nav
+
+    var body: some View {
+        let p = board.progress
+        Button { nav.go(.items(board.brief.day)) } label: {
+            VStack(spacing: 8) {
+                HomeCardHead(.items)
+                Spacer(minLength: 0)
+                ProgressRings(progress: p)
+                Spacer(minLength: 0)
+                HStack(spacing: 14) {
+                    count(p.tasksDone, p.tasksTotal, .blue)
+                    count(p.eventsDone, p.eventsTotal, .indigo)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 166, maxHeight: wide ? nil : .infinity)
+            .card(radius: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("home.items")
+        .homeCard(.items) {
+            Button("予定を追加", systemImage: "calendar.badge.plus") { add(.event) }
+            Button("タスクを追加", systemImage: "checklist") { add(.task) }
+        }
+    }
+
+    private func count(_ done: Int, _ total: Int, _ tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 7, height: 7)
+            Text("\(done)/\(total)").font(.footnote.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+    }
+
+    private func add(_ kind: EditorSeed.Kind) {
+        let st = model.defaultStart(on: board.brief.day)
+        router.open(.editor(EditorSeed(kind: kind, start: st, end: st + HOUR)))
     }
 }

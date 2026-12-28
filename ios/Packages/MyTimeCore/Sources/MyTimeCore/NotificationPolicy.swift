@@ -81,6 +81,11 @@ public struct NoticeCandidate: Equatable, Sendable {
         var parts = URLComponents()
         parts.scheme = scheme
         let identifier = String(pieces[1])
+        // 朝・夜・持ち物の数え下げ（「count60:night@時刻」）
+        if Self.isCountdown(id), let host = ["morning": "morning", "night": "night", "bring": "belongings"].first(where: { identifier.hasPrefix($0.key + "@") })?.value {
+            parts.host = host
+            return parts.string
+        }
         switch Self.family(id) {
         case "event", "event0", "leave", "leave0", "quiz", "count-event":
             parts.host = "event"

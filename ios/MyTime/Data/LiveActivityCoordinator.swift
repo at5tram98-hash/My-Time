@@ -570,8 +570,8 @@ final class LiveActivityCoordinator {
         // 移動：出発の何分前から出発まで（移動時間が入っている予定だけ。根拠のない出発時刻は出さない）。
         // 移動の段取りがあれば、家を出る前から着くまで出し、今の区間と次の乗り場（バス停・駅）を時刻に合わせて出す
         for o in occ where !o.event.allDay {
-            guard let leave = o.departureTime else { continue }
-            let legs = TravelPlan.legs(o.event.extra)
+            guard let departure = Departure.leave(for: o) else { continue }
+            let leave = departure.at, legs = Departure.legs(for: o, leave: departure)
             let until = legs.isEmpty ? leave + 5 * MINUTE : o.start + EpochMs(legs.last?.arriveMin ?? 0) * MINUTE
             guard until > now else { continue }
             let from = leave - EpochMs(prefs.transitLeadMinutes) * MINUTE
@@ -630,7 +630,7 @@ final class LiveActivityCoordinator {
                 candidate: LiveCandidate(id: "morning:\(r.id)", kind: .morning, showFrom: r.startedAt, showUntil: now + 4 * HOUR, start: r.startedAt),
                 content: .init(title: cur.name, headline: nil, detail: cur.group.isEmpty ? nil : cur.group,
                                elapsedFrom: date(now - elapsed), pausedElapsed: r.isPaused ? Double(elapsed) / 1000 : nil,
-                               progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name, status: r.isPaused ? "一時停止中" : nil,
+                               progressDone: r.doneCount, progressTotal: r.steps.count, next: r.next?.name ?? (model.morningHasBag(on: now) && !model.morningBagReady(on: now) ? "持ち物の確認" : nil), status: r.isPaused ? "一時停止中" : nil,
                                tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: true,
                                token: "\(r.id):\(r.index):\(r.isPaused ? "paused" : "running")", compactLeading: Self.short(cur.name, 5), compactTrailing: "\(r.index + 1)/\(r.steps.count)", phase: "run",
                                progressSkipped: r.skippedCount),
@@ -646,7 +646,7 @@ final class LiveActivityCoordinator {
                 let from = plan.start - 10 * MINUTE
                 out.append(Item(
                     candidate: LiveCandidate(id: "morning-pre:\(day)", kind: .morning, showFrom: from, showUntil: plan.start + MINUTE, start: plan.start),
-                    content: .init(title: "朝の準備", headline: "\(time.hm(plan.start))から", detail: plan.leaveLabel(time.hm),
+                    content: .init(title: "朝", headline: "\(time.hm(plan.start))から", detail: plan.leaveLabel(time.hm),
                                    countdownTo: date(plan.start), endsAt: date(plan.start),
                                    tint: "#FF9F0A", symbol: "sunrise.fill", url: "mytime://morning", canComplete: false,
                                    compactLeading: "朝まで", phase: "before"),
@@ -674,14 +674,17 @@ final class LiveActivityCoordinator {
         }
 
         // 持ち物：確認がまだのとき、知らせの5分前から出発まで（残りの品を並べる）
-        if Prefs.bool(Prefs.bringAlarm, true), let plan = model.scheduledMorningPlan(on: now), plan.departs, plan.leaveAt > now {
+        // 朝の準備の最中・始める前は、持ち物は「朝」の中で確認するので別の候補にしない
+        if Prefs.bool(Prefs.bringAlarm, true), !(m.active.map { !$0.needsReview(now: now) } ?? false),
+           let plan = model.scheduledMorningPlan(on: now), plan.departs, plan.leaveAt > now,
+           model.morningStarted(on: now) || plan.start <= now {
             let ctx = model.belongingsContext(for: plan.leaveAt)
             let left = model.belongingsItems(for: ctx).filter { !$0.done }.map(\.name)
             if !left.isEmpty {
                 let from = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10) + 5) * MINUTE
                 out.append(Item(
                     candidate: LiveCandidate(id: "bring:\(ctx.id)@\(from)", kind: .checkpoint, showFrom: from, showUntil: plan.leaveAt, start: plan.leaveAt, priority: 74),
-                    content: .init(title: "持ち物", headline: "あと\(left.count)個", detail: plan.leaveLabel(time.hm),
+                    content: .init(title: "朝の持ち物", headline: "あと\(left.count)個", detail: plan.leaveLabel(time.hm),
                                    countdownTo: date(plan.leaveAt), endsAt: date(plan.leaveAt),
                                    tint: "#A2845E", symbol: "bag.fill", url: "mytime://belongings", canComplete: false,
                                    compactLeading: "\(left.count)個", phase: "before", kindName: "持ち物", layout: "bring", items: Array(left.prefix(6))),

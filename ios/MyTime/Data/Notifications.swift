@@ -45,14 +45,19 @@ enum NotificationScheduler {
             let own = chosenNoticeLeads(ev.extra)
             // どこで（教室・場所・オンライン）
             let whereText: String? = isClass ? room : place ?? (ev.extra?["meetingUrl"]?.stringValue != nil ? "オンライン" : nil)
-            if let tm = e.departureMinutes, let leave = e.departureTime, !policy.mutedKinds.contains(.departure) {
+            if let trip = Departure.leave(for: e), !policy.mutedKinds.contains(.departure) {
                 // 出発：純正の「出発時刻」と同じく、出発のときに知らせる（前もって＋出発ちょうど）
-                let (at, overflow) = leave.subtractingReportingOverflow(EpochMs(minutesBefore) * MINUTE)
+                let leave = trip.at
+                var (at, overflow) = leave.subtractingReportingOverflow(EpochMs(minutesBefore) * MINUTE)
                 if !overflow {
-                    let body = ["\(time.hm(e.start))に開始", "移動\(tm)分", whereText].compactMap { $0 }.joined(separator: "・")
+                    // 前の授業・勤務の途中では鳴らさない（終わるときに知らせる）
+                    if let end = trip.previousEnd, at < end { at = min(end, leave) }
+                    let lead = Int((leave - at) / MINUTE)
+                    let late = trip.late > 0 && !trip.estimated ? "\(trip.late)分遅れそう" : nil
+                    let body = ["\(time.hm(e.start))に開始", (trip.chained && !trip.from.isEmpty ? "\(trip.from)から" : "") + "移動\(trip.minutes)分", whereText, late].compactMap { $0 }.joined(separator: "・")
                     out.append(Plan(id: "leave:\(e.id)", title: e.title, body: body,
-                                    at: at, subtitle: minutesBefore == 0 ? "出発の時刻です" : soon(minutesBefore, "出発"), calendarID: ev.calendarId))
-                    if minutesBefore > 0 {
+                                    at: at, subtitle: lead == 0 ? "出発の時刻です" : soon(lead, "出発"), calendarID: ev.calendarId))
+                    if lead > 0 {
                         out.append(Plan(id: "leave0:\(e.id)", title: e.title, body: body, at: leave, subtitle: "出発の時刻です", calendarID: ev.calendarId))
                     }
                     // 編集画面は既定の組もそのまま保存する。それと違う組を選んだときだけ、開始を基準にした通知も足す
@@ -133,12 +138,36 @@ enum NotificationScheduler {
 
     /// 数え下げの相手：アラームかロックを付けた、まだ始めていないもの
     static func countdownTargets(model: AppModel, events: [EventOccurrence], now: EpochMs) -> [CountdownTarget] {
-        var out: [CountdownTarget] = model.tasks.compactMap { t in
-            guard let at = alarmTime(t) ?? lockTime(t), at > now else { return nil }
-            return CountdownTarget(id: t.id, title: t.title, at: at)
+        let routines = routineTargets(model: model, now: now)
+        var out = routines
+        for t in model.listTasks {
+            guard let at = alarmTime(t) ?? lockTime(t), at > now else { continue }
+            // 朝・夜のタスクに付けたアラームは、同じ時刻の朝・夜の数え下げと1つにする
+            if t.specType == .morning || t.isAutoNight, routines.contains(where: { $0.at == at }) { continue }
+            out.append(CountdownTarget(id: t.id, title: t.title, at: at))
         }
         for o in events where FocusMode.isOn(o.event.extra) && !o.event.allDay && !o.isStruck && o.start > now {
             out.append(CountdownTarget(id: o.id, isEvent: true, title: o.title, at: o.start))
+        }
+        return out
+    }
+
+    /// 朝・夜・持ち物も、アプリを開いているときの数え下げと同じ相手にする。
+    /// 夜にアプリを閉じたままでも翌朝に鳴るよう、明日の朝と夜も入れる（ID は開いているときと同じ形）
+    private static func routineTargets(model: AppModel, now: EpochMs) -> [CountdownTarget] {
+        var out: [CountdownTarget] = []
+        for t in model.startTargets(now: now) where t.at > now {
+            switch t.kind {
+            case .morning, .night, .belongings: out.append(CountdownTarget(id: t.id, title: t.title, at: t.at))
+            case .task, .event: break
+            }
+        }
+        let tomorrow = model.time.addDays(model.time.startOfDay(now), 1)
+        if !model.morningStarted(on: tomorrow), let s = model.scheduledMorningPlan(on: tomorrow)?.start {
+            out.append(CountdownTarget(id: "morning@\(s)", title: "朝", at: s))
+        }
+        if let s = model.tasks.first(where: { $0.isAutoNight && $0.status == .notStarted && $0.plannedStart.map { model.time.isSameDay($0, tomorrow) } == true })?.plannedStart {
+            out.append(CountdownTarget(id: "night@\(s)", title: "夜の準備", at: s))
         }
         return out
     }
@@ -170,6 +199,8 @@ enum NotificationScheduler {
         chain = next
         await next.value
         if revision == generation { chain = nil }
+        // 予約が済んでから聞く（答えるまでの間も、通知での知らせは予約されている）
+        TaskAlarms.askForWakeOnce(model: model)
     }
 
     private static func rescheduleNow(model: AppModel, revision: Int) async {
@@ -210,7 +241,7 @@ enum NotificationScheduler {
         let policy = model.notificationPolicy
         let events = model.visibleEvents(from: now, to: horizon)
         // 通知がオフでも、アラームを付けたタスクは鳴らす
-        var all = plans(events: events, tasks: model.tasks, minutesBefore: model.notifyMinutesBefore, now: now, time: model.time,
+        var all = plans(events: events, tasks: model.alertTasks, minutesBefore: model.notifyMinutesBefore, now: now, time: model.time,
                         calendarKinds: Dictionary(model.calendars.map { ($0.id, $0.kind) }, uniquingKeysWith: { a, _ in a }),
                         employers: Dictionary(model.employers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }), policy: policy)
         for c in cps {
@@ -268,7 +299,7 @@ enum NotificationScheduler {
                 let left = model.belongingsItems(for: ctx).filter { !$0.done }
                 let at = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10)) * MINUTE
                 if !left.isEmpty && at > now {
-                    all.append(Plan(id: "bring:\(ctx.id)", title: "持ち物の確認", body: "まだ\(left.count)個：" + left.prefix(4).map(\.name).joined(separator: "・"),
+                    all.append(Plan(id: "bring:\(ctx.id)", title: "朝の持ち物", body: "まだ\(left.count)個：" + left.prefix(4).map(\.name).joined(separator: "・"),
                                     at: at, alarm: true, subtitle: plan.leaveLabel(model.hm)))
                 }
                 // 何段かで知らせる：前の晩（用意しておく）・出発の時刻（最後のひと声）
@@ -312,7 +343,15 @@ enum NotificationScheduler {
             }
         }
         // 数え下げ：近い4件だけに、3分前・1分前・30秒前の音を付ける（アプリを開いている間は画面と音が代わりをする）
-        all += Prefs.countdownPlan.notices(countdownTargets(model: model, events: events, now: now), now: now, time: model.time)
+        let counted = countdownTargets(model: model, events: events, now: now)
+        let counts = Prefs.countdownPlan.notices(counted, now: now, time: model.time)
+        // 朝・夜は、ロックの知らせが無いと0秒に何も鳴らない。数え下げの続きの開始音を付ける
+        for t in counted where Prefs.countdownPlan.enabled && (t.id.hasPrefix("morning@") || t.id.hasPrefix("night@")) {
+            // 数え下げを付けた近いものだけ（残り30秒を切ってから予約し直しても外さない）
+            guard t.at - now <= 30_000 || counts.contains(where: { $0.id == "count30:\(t.id)" }), !all.contains(where: { $0.alarm && $0.at == t.at }) else { continue }
+            all.append(Plan(id: "count0:\(t.id)", title: t.title, body: "\(model.hm(t.at))に開始", at: t.at, alarm: true, subtitle: "時間です", sound: CountdownPlan.startSound))
+        }
+        all += counts
         // アラームの通知は、本物のアラームとして予約できなかったものだけ（二重に鳴らさない）
         func coveredByAlarm(_ p: Plan) -> Bool {
             let c = AlarmService.confirmed

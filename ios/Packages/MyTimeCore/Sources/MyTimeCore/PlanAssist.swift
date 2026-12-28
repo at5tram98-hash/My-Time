@@ -460,10 +460,12 @@ public func detectIssues(events: [EventOccurrence], tasks: [MTTask], subtasks: [
         guard let prev = prior, next.start >= from, next.start < to, next.start > now, next.start >= prev.end else { continue }
         let gap = Int((next.start - prev.end) / MINUTE)
         let pa = prev.event.placeName ?? "", pb = next.event.placeName ?? ""
-        if let departure = next.departureTime, departure < prev.end, let travel = next.departureMinutes {
-            out.append(PlanIssue(id: "travel:\(prev.id):\(next.id)", kind: .travel, severity: .alert, title: "「\(next.title)」に間に合わない恐れ",
-                                 reason: "「\(prev.title)」の終了から\(gap)分しかありません（移動に\(travel)分）", confident: true, taskIds: [], eventIds: [prev.id, next.id], proposals: []))
-        } else if next.event.travelMinutes != 0, next.departureTime == nil, !pa.isEmpty, !pb.isEmpty, pa != pb, gap < 60 {
+        let decision = Departure.decision(for: next)
+        if let leave = decision.leave, leave.late > 0 || leave.at < prev.end {
+            // 場所どうしの時間が分からず、自宅からの時間で代えているときは、言い切らない
+            out.append(PlanIssue(id: "travel:\(prev.id):\(next.id)", kind: .travel, severity: leave.estimated ? .warn : .alert, title: "「\(next.title)」に間に合わない恐れ",
+                                 reason: "「\(prev.title)」の終了から\(gap)分しかありません（移動に\(leave.estimated ? "およそ" : "")\(leave.minutes)分）", confident: !leave.estimated, taskIds: [], eventIds: [prev.id, next.id], proposals: []))
+        } else if decision.reason == .unknownTime, !pa.isEmpty, !pb.isEmpty, pa != pb, gap < 60 {
             out.append(PlanIssue(id: "travel?:\(prev.id):\(next.id)", kind: .travel, severity: .info, title: "「\(next.title)」までの移動時間が未入力",
                                  reason: "場所が「\(pa)」から「\(pb)」に変わり、間が\(gap)分です。経路が分からないため確かではありません", confident: false, taskIds: [], eventIds: [next.id], proposals: []))
         }

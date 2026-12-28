@@ -7,6 +7,9 @@ import MyTimeCore
 struct WeekTimeline: View {
     @Binding var selected: Date
     var now: EpochMs
+    /// 鍵を閉めている間は、長押しで作らない
+    var locked = false
+    var onBlocked: () -> Void = {}
     var onOpenDay: (EpochMs) -> Void
 
     @Environment(AppModel.self) private var model
@@ -291,15 +294,15 @@ struct WeekTimeline: View {
             Item(id: "e:\(o.id)", title: o.title, start: max(o.start, d), end: min(o.end, d1), color: o.isStruck ? .gray : Color(hex: model.eventColor(o.event)), isEvent: true, done: o.isStruck, pending: isShiftPending(o.event), open: .event(o.id),
                  symbol: o.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? (model.calendar(o.event.calendarId)?.kind == .class ? "graduationcap.fill" : model.calendar(o.event.calendarId)?.kind == .job ? "briefcase.fill" : "calendar"),
                  sub: o.isStruck ? nil : (o.event.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) } ?? o.event.placeName),
-                 travel: o.isStruck || o.start < d ? nil : o.departureMinutes,
+                 travel: o.isStruck || o.start < d ? nil : o.departureLead,
                  other: model.dimOther(o.event.calendarId))
         }
-        for t in model.tasks {
+        for t in model.listTasks {
             if beta && t.specType == .morning && t.isArchived { continue }
             if t.kind == .do && !beta {
                 // 前の札（予定の時間に1枚）
-                if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d {
-                    out.append(Item(id: "t:\(t.id)", title: t.title, start: max(s, d), end: min(e, d1), color: t.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .accentColor, isEvent: false, done: t.isDone, pending: false, open: .task(t.id), symbol: IconMap.symbol(t.icon), sub: PlaceValue(t.extra?["place"])?.name))
+                if let s = t.plannedStart, s < d1, let p = t.plannedEnd, p > d - DAY, let e = model.shownEnd(t), e > d {
+                    out.append(Item(id: "t:\(t.id)", title: model.shownTitle(t), start: max(s, d), end: min(e, d1), color: t.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .accentColor, isEvent: false, done: t.isDone, pending: false, open: .task(t.id), symbol: IconMap.symbol(t.icon), sub: PlaceValue(t.extra?["place"])?.name))
                 }
             } else if t.kind == .do {
                 for span in beta ? betaCalendarSpans(t, day: d, now: now, time: model.time) : taskTimeSpans(t, now: now)
@@ -334,6 +337,7 @@ struct WeekTimeline: View {
                         minimumDuration: 0.75,
                         onEnded: { p, t in
                             guard abs(t.width) < 10 && abs(t.height) < 10 else { return }
+                            if locked { onBlocked(); return }
                             // 一番下（24時の近く）を押しても、その日の 23:45 までに収める
                             let m = min(23 * 60 + 45, max(0, Int(p.y / hourHeight * 60) / 15 * 15))
                             let s = d + EpochMs(m) * MINUTE

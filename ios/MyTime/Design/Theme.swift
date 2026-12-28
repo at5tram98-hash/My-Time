@@ -59,6 +59,10 @@ enum Motion {
     private static let fade = Animation.easeInOut(duration: 0.15)
     static var sheet: Animation { reduce ? fade : .spring(response: 0.42, dampingFraction: 0.86) }
     static var pop: Animation { reduce ? fade : .spring(response: 0.32, dampingFraction: 0.78) }
+    /// 図が伸びて出てくるとき
+    static var draw: Animation { reduce ? fade : .easeInOut(duration: 0.9) }
+    /// 道を進むとき（重さのある、ゆっくり止まる動き）
+    static var drive: Animation { reduce ? fade : .timingCurve(0.3, 0.55, 0.15, 1, duration: 1.4) }
     static var value: Animation { reduce ? fade : .spring(response: 0.5, dampingFraction: 0.9) }
 }
 

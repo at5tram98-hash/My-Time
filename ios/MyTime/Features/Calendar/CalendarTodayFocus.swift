@@ -14,7 +14,7 @@ struct CalendarTodayFocus: View {
     var body: some View {
         let day = model.time.startOfDay(now)
         let events = model.myEvents(from: day, to: model.time.addDays(day, 2))
-        let next = nextAction(events: events, tasks: beta ? model.tasks.filter { $0.specType != .morning || $0.status == .running || ($0.plannedEnd ?? $0.plannedStart ?? now) >= now } : model.tasks, now: now, time: model.time)
+        let next = nextAction(events: events, tasks: beta ? model.listTasks.filter { $0.specType != .morning || $0.status == .running || ($0.plannedEnd ?? $0.plannedStart ?? now) >= now } : model.listTasks, now: now, time: model.time)
         VStack(spacing: 6) {
             if !showDisclosure {
                 HStack { Spacer(); Button("今日の一覧", systemImage: "list.bullet") { router.open(.dayTasks(day)) } }.font(.caption).foregroundStyle(.secondary)

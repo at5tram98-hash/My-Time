@@ -104,11 +104,11 @@ struct TodayView: View {
         // 今日の画面は「自分」の予定だけ（みおの予定はカレンダーで見る）。時間軸には取り消した予定も灰色で出す。上のカード・空き時間・件数には入れない
         let occ = model.myEvents(from: model.time.addDays(day, -1), to: model.time.addDays(day, 2), includeStruck: true)
         let live = occ.filter { !$0.isStruck }
-        let dayTasks = orderHomeTasks(tasksForDay(model.tasks, day: day, time: model.time), now: now)
+        let dayTasks = orderHomeTasks(tasksForDay(model.listTasks, day: day, time: model.time), now: now)
         let done = dayTasks.filter(\.isDone).count
-        let busy = busyItems(events: live, tasks: model.tasks)
+        let busy = busyItems(events: live, tasks: model.listTasks)
         let freeMin = freeMinutes(day: day, now: now, busy: busy)
-        let next = nextAction(events: live, tasks: model.tasks, now: now, time: model.time)
+        let next = nextAction(events: live, tasks: model.listTasks, now: now, time: model.time)
         let dayEvents = live.filter { $0.start < d1 && $0.end > day && !$0.event.allDay }
         let focus = model.settings.laneFocus
         let mainFraction: CGFloat = focus == "main" ? 0.68 : focus == "detail" ? 0.34 : 0.52
@@ -138,7 +138,7 @@ struct TodayView: View {
                 }
             }
             laneHeader(mainFraction: mainFraction, tomorrowFraction: tomorrowFraction, events: dayEvents.count, tasks: dayTasks.count, tomorrow: tomorrowCount, focus: focus)
-            DayTimeline(day: day, now: now, events: occ, tasks: model.tasks, mainFraction: mainFraction, tomorrowFraction: tomorrowFraction,
+            DayTimeline(day: day, now: now, events: occ, tasks: model.listTasks, mainFraction: mainFraction, tomorrowFraction: tomorrowFraction,
                         onPlanCreate: { s, e in
                             if plan?.isApproved == true { planNotice = true } else { editingPlan = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: s, end: e) }
                         },
@@ -206,7 +206,7 @@ struct TodayView: View {
 
     /// 状況チップの1行（遅れ・締切・タスク・空き時間・未割当・要約をたたむ）。0件のものは出さない
     private func statusRow(taskLabel: String, taskValue: String, freeMin: Int, isToday: Bool, now: EpochMs) -> some View {
-        let overdue = model.tasks.filter { t in
+        let overdue = model.listTasks.filter { t in
             // 遅れは「今日」の分だけ数える（前の日のやり残しで数が大きくならないように）
             !t.isDone && t.kind == .do && (t.plannedEnd.map { $0 < now && $0 >= model.time.startOfDay(now) } ?? false)
         }.count
@@ -220,14 +220,16 @@ struct TodayView: View {
         let dated = all.filter { g in g.when.map { model.time.isSameDay($0, day) } ?? false }
         let bringLeft = dated.isEmpty ? 0 : dated.reduce(0) { $0 + $1.left } + all.filter { $0.when == nil }.reduce(0) { $0 + $1.left }
         // 札は多くても3〜4個：急ぎの札（朝・持ち物・遅れ・締切）が多い日は、タスク・空き・未割当を出さない
-        let urgent = [morningValue != nil, bringLeft > 0, overdue > 0, dueSoon > 0].filter { $0 }.count
+        // 朝の札が出ている間は、持ち物はその中（2つ並べない）
+        let showBring = bringLeft > 0 && morningValue == nil
+        let urgent = [morningValue != nil, showBring, overdue > 0, dueSoon > 0].filter { $0 }.count
         return HStack(spacing: 6) {
             if let v = morningValue {
                 StatusChip(symbol: "sunrise.fill", label: "朝", value: v, tint: .orange) {
                     router.openTasks(m.active != nil ? .morningRun : .morning)
                 }
             }
-            if bringLeft > 0 {
+            if showBring {
                 StatusChip(symbol: "bag", label: "持ち物", value: "\(bringLeft)", tint: .brown) { router.openTasks(.belongings) }
             }
             if overdue > 0 {
@@ -262,7 +264,7 @@ struct TodayView: View {
     private func tomorrowItemCount(after day: EpochMs) -> Int {
         let d1 = model.time.addDays(model.time.startOfDay(model.now), 1), d2 = model.time.addDays(d1, 1)
         let ev = model.myEvents(from: d1, to: d2).filter { !$0.event.allDay && $0.start >= d1 && $0.start < d2 }.count
-        let tk = model.tasks.filter { t in !t.isDone && ((t.kind == .check ? t.checkAt : t.plannedStart).map { $0 >= d1 && $0 < d2 } ?? false) }.count
+        let tk = model.listTasks.filter { t in !t.isDone && ((t.kind == .check ? t.checkAt : t.plannedStart).map { $0 >= d1 && $0 < d2 } ?? false) }.count
         return ev + tk
     }
 
@@ -512,7 +514,7 @@ struct NowCard: View {
     private var tomorrowFirst: (title: String, detail: String)? {
         let d1 = model.time.addDays(model.time.startOfDay(now), 1), d2 = model.time.addDays(d1, 1)
         let ev = model.myEvents(from: d1, to: d2).filter { !$0.event.allDay && $0.start >= d1 }.min { $0.start < $1.start }
-        let tk = model.tasks.filter { !$0.isDone && ($0.plannedStart.map { $0 >= d1 && $0 < d2 } ?? false) }.min { $0.plannedStart! < $1.plannedStart! }
+        let tk = model.listTasks.filter { !$0.isDone && ($0.plannedStart.map { $0 >= d1 && $0 < d2 } ?? false) }.min { $0.plannedStart! < $1.plannedStart! }
         if let ev, ev.start <= (tk?.plannedStart ?? .max) {
             let extra = room(ev) ?? ev.event.placeName
             return (ev.title, "\(model.hm(ev.start))〜" + (extra.map { "・\($0)" } ?? ""))

@@ -110,6 +110,7 @@ struct DailyProgress: View {
 
 extension MTTask {
     func displayTitle(beta: Bool) -> String {
-        beta && specType == .morning ? "朝" : title
+        guard specType == .morning else { return title }
+        return beta ? "朝" : MorningMerge.title(title)
     }
 }

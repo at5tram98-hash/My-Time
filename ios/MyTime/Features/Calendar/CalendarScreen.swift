@@ -35,6 +35,11 @@ struct CalendarScreen: View {
     /// 月の表示の密度（純正の「コンパクト・スタック・詳細」）。月の表示の行の高さと同じ値
     @AppStorage("calendar.monthRowHeight2") private var monthRow: Double = 128
     @Namespace private var zoom
+    /// 鍵（閉めている間は、札を動かす・長押しで作るを止める）
+    @AppStorage(Prefs.calendarLocked) private var calendarLocked = false
+    @State private var lockNudge = CalendarLockNudge()
+    /// 鍵のボタンが出ない見た目では、閉めない
+    private var locked: Bool { calendarLocked && !beta }
 
     var body: some View {
         NavigationStack {
@@ -85,7 +90,7 @@ struct CalendarScreen: View {
                         } else {
                             switch mode {
                             case "week":
-                                WeekTimeline(selected: $selected, now: now) { d in open(d, from: .center) }
+                                WeekTimeline(selected: $selected, now: now, locked: locked, onBlocked: { lockNudge.shake() }) { d in open(d, from: .center) }
                                     .transition(beta ? .opacity : zoomTransition(level: 1))
                             case "month":
                                 MonthView(selected: $selected, todayTick: todayTick, visibleMonth: $visibleMonth) { d, p in open(d, from: p) }
@@ -270,7 +275,7 @@ struct CalendarScreen: View {
     private func todayCard(now: EpochMs) -> some View {
         let d0 = model.time.startOfDay(now)
         let events = model.myEvents(from: d0, to: model.time.addDays(d0, 2))
-        let next = nextAction(events: events, tasks: model.tasks, now: now, time: model.time)
+        let next = nextAction(events: events, tasks: model.listTasks, now: now, time: model.time)
         return NowCard(next: next, now: now, occurrences: events)
     }
 
@@ -471,6 +476,7 @@ struct CalendarScreen: View {
                 .accessibilityLabel("今日へ移動")
             }
             Spacer(minLength: 0)
+            CalendarLockButton(locked: $calendarLocked, nudge: lockNudge)
             HStack(spacing: 0) {
                 Button { showCalendars = true } label: {
                     Image(systemName: "calendar").font(.title3).frame(width: 50, height: 46)
@@ -498,6 +504,7 @@ struct CalendarScreen: View {
         }
         .padding(.horizontal, 16).padding(.bottom, 10)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.8), value: isShowingToday(day))
+        .animation(Motion.pop, value: calendarLocked)
     }
 
     /// 「…」のメニュー：表示（日・週・月・リスト）、月の密度（月のときだけ）、カレンダーと未割当。
@@ -666,10 +673,12 @@ struct CalendarScreen: View {
                         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8)
                 }
             }
-            DayTimeline(day: day, now: now, events: occ, tasks: model.tasks, mainFraction: fraction,
+            DayTimeline(day: day, now: now, events: occ, tasks: model.listTasks, mainFraction: fraction,
                         tomorrowFraction: showPlan ? 0.24 : nil,
                         calendarJump: jump,
                         betaMorning: morning,
+                        locked: locked,
+                        onBlocked: { lockNudge.shake() },
                         onPlanCreate: { s, e in
                             if plan?.isApproved == true { planNotice = true }
                             else { editingPlan = PlanItem(id: model.repo.newId(), kind: .task, title: "", start: s, end: e) }
@@ -693,6 +702,9 @@ struct AgendaList: View {
     let selected: EpochMs
     var hideEmpty = false
     let select: (EpochMs) -> Void
+    /// カレンダーの鍵を閉めている間は、端までなぞっただけでは変えない（出てきたボタンを押したときだけ）
+    @AppStorage(Prefs.calendarLocked) private var calendarLocked = false
+    private var fullSwipe: Bool { !calendarLocked || beta }
     /// 下の「さらに先を表示」で足した日数
     @State private var more = 0
 
@@ -802,7 +814,7 @@ struct AgendaList: View {
         var out: [Item] = dayOcc.filter { !(minimize && model.isOtherPerson($0.event.calendarId)) }.map { .event($0) }
         let others = minimize ? dayOcc.filter { model.isOtherPerson($0.event.calendarId) } : []
         if !others.isEmpty { out.append(.others(others)) }
-        for t in model.tasks {
+        for t in model.listTasks {
             if t.kind == .do {
                 let spans = taskTimeSpans(t, now: now)
                 let relevant = spans.last(where: { $0.start < d1 && max($0.end, $0.start + MINUTE) > d })
@@ -867,13 +879,13 @@ struct AgendaList: View {
                 Button(o.isOccurrence ? "この回を削除" : "削除", systemImage: "trash", role: .destructive) { deleteEvent(o) }
             }
             // 純正カレンダー・リマインダーと同じく、左へなぞると削除（取り消せる）
-            .swipeActions(edge: .trailing) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipe) {
                 Button(role: .destructive) { deleteEvent(o) } label: {
                     Label(o.isOccurrence ? "この回を削除" : "削除", systemImage: "trash")
                 }
             }
             // 右へなぞると取り消す（灰色と線だけ。削除はしない）・もう一度なぞると戻す
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            .swipeActions(edge: .leading, allowsFullSwipe: fullSwipe) {
                 Button {
                     let snap = o.event
                     model.perform(o.isStruck ? "中止を戻しました" : "予定を中止にしました", undo: { try model.repo.saveEvent(snap, isNew: false) }) {
@@ -884,11 +896,11 @@ struct AgendaList: View {
             }
         case .task(let t, let at):
             taskButton(t, at: at)
-                .swipeActions(edge: .trailing) {
+                .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipe) {
                     Button(role: .destructive) { deleteTask(t) } label: { Label("削除", systemImage: "trash") }
                 }
                 // 右へなぞると完了（確認のタスクは確認済み）
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                .swipeActions(edge: .leading, allowsFullSwipe: fullSwipe) {
                     Button {
                         if t.kind == .check {
                             model.perform(t.checked ? "未確認に戻しました" : "確認しました", undo: { try model.repo.toggleCheck(t.id) }) { try model.repo.toggleCheck(t.id) }
@@ -905,7 +917,7 @@ struct AgendaList: View {
             OthersAgendaRow(list: list)
         case .due(let t, let at):
             dueRow(t, at: at)
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                .swipeActions(edge: .leading, allowsFullSwipe: fullSwipe) {
                     Button { model.perform("完了しました", undo: { if t.specType == .morning { try model.repo.taskAction(t.id, .undoFinish) } else { try model.repo.saveTask(t, isNew: false) } }) {
                         if t.status == .notStarted && t.specType != .morning { try model.repo.taskAction(t.id, .start) }
                         try model.repo.taskAction(t.id, .finish)
@@ -913,7 +925,7 @@ struct AgendaList: View {
                         Label("完了", systemImage: "checkmark")
                     }.tint(.green)
                 }
-                .swipeActions(edge: .trailing) {
+                .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipe) {
                     // 締切を1日のばす（予定の種類の締切 dueAt を動かす）
                     Button {
                         var x = t
@@ -955,7 +967,7 @@ struct AgendaList: View {
                             Text("\(model.hm(at)) 確認").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         } else {
                             ForEach(taskTimeSpans(t, now: now)) { span in
-                                Text("\(span.source == .actual ? "実績" : "予定") \(model.hm(span.start))〜\(model.hm(span.end))")
+                                Text("\(span.source == .actual ? "実績" : "予定") \(model.hm(span.start))〜\(model.hm(span.source == .planned && t.specType == .morning ? (model.shownEnd(t) ?? span.end) : span.end))")
                                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
@@ -1043,7 +1055,7 @@ struct CalendarsSheet: View {
                             Text("出さない").tag("hidden")
                         }
                     }
-                    Toggle("月に朝・夜・持ち物チェックを出す", isOn: $monthShowRoutine)
+                    Toggle("月に朝・夜・持ち物を出す", isOn: $monthShowRoutine)
                 }
             }
             .navigationTitle("カレンダー")

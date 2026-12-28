@@ -48,7 +48,7 @@ struct LifeTaskRows: View {
                         Button("進行中の朝を開く", systemImage: "sunrise.fill") { router.tasksPath = [.morningRun] }
                     }
                     Button("工程とアラーム", systemImage: "list.bullet") { router.tasksPath = [.morning] }
-                    Button("朝の持ち物チェック", systemImage: "bag") { router.tasksPath = [.belongings] }
+                    Button("持ち物を確認", systemImage: "bag") { router.tasksPath = [.belongings] }
                 }
             }
         case .night:
@@ -243,7 +243,7 @@ struct MyWorkFlow: View {
                 ?? (asleep ? nil : steps.first { !$0.done && !$0.passed })
             VStack(spacing: 14) {
                 if let r = model.night.active, r.needsReview(now: model.now) { unclosed("夜の準備", r) { _ = model.finishNight() } }
-                if let r = model.morning.active, r.needsReview(now: model.now) { unclosed("朝の準備", r) {
+                if let r = model.morning.active, r.needsReview(now: model.now) { unclosed("朝", r) {
                     // 記録を閉じるだけなので、持ち物の案内は出さない
                     if model.completeMorning(runID: r.id, at: r.stepStartedAt) != nil { _ = model.consumeMorningBelongings(runID: r.id) }
                 } }
@@ -363,17 +363,24 @@ struct MyWorkFlow: View {
         let now = model.now, today = model.time.startOfDay(now)
         var out: [Step] = []
         let plan = model.scheduledMorningPlan(on: today)
+        let bag = showBelongings ? BelongingsList.leftCount(model: model) : (left: 0, groups: 0, tomorrow: 0)
+        let prepared = model.morning.history.contains { $0.cancelledAt == nil && $0.finishedAt != nil && model.time.isSameDay($0.startedAt, now) }
+        // 朝のある日は、持ち物の確認も「朝」の中（朝の無い日だけ、持ち物を別に出す）
+        let bagInMorning = showMorning && bag.groups > 0 && (plan != nil || prepared || model.morningStarted(on: today))
         if showMorning {
             // 前の日から閉じ忘れている分は「進行中」にしない（下に、終える1行を出す）
             let running = model.morning.active.map { !$0.needsReview(now: now) } ?? false
             out.append(Step(id: "morning", title: "朝", symbol: "sunrise.fill", tint: .orange, at: plan?.start,
-                            done: !running && model.morning.history.contains { $0.cancelledAt == nil && $0.finishedAt != nil && model.time.isSameDay($0.startedAt, now) },
-                            running: running, passed: !running && now > max(plan?.leaveAt ?? 0, today + 12 * HOUR), start: "朝の準備を始める") {
+                            done: !running && prepared && (!bagInMorning || bag.left == 0),
+                            running: running, passed: !running && now > max(plan?.leaveAt ?? 0, today + 12 * HOUR),
+                            start: prepared ? "朝の持ち物を確認する" : "朝の準備を始める") {
+                // 準備まで済んでいれば、残りは持ち物の確認
+                if prepared && !running { router.tasksPath = [.belongings]; return }
                 if running || model.startMorning() { router.tasksPath = [.morningRun] } else { router.tasksPath = [.morning] }
             })
         }
-        if showBelongings {
-            let b = BelongingsList.leftCount(model: model)
+        if showBelongings, !bagInMorning {
+            let b = bag
             if b.groups > 0 {
                 out.append(Step(id: "bring", title: "持ち物", symbol: "bag.fill", tint: .brown, at: plan.flatMap { $0.departs ? $0.leaveAt : nil }, done: b.left == 0, running: false, passed: plan.map { now > $0.leaveAt + HOUR } ?? false, start: "持ち物を確認する") { router.tasksPath = [.belongings] })
             }

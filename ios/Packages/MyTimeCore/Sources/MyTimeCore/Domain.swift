@@ -478,6 +478,8 @@ public extension EventOccurrence {
     var departureTime: EpochMs? { Departure.leave(for: self)?.at }
     /// 出発までの移動の分（出発するときだけ）
     var departureMinutes: Int? { Departure.leave(for: self)?.minutes }
+    /// 開始の何分前に出るか（◆ を置く位置。前の予定が終わってから出るときは、移動の分より短い）
+    var departureLead: Int? { Departure.leave(for: self)?.lead(to: start) }
 
     /// この回が取り消されているか
     var isStruck: Bool {

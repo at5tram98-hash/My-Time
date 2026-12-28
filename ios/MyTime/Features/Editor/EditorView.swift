@@ -63,6 +63,10 @@ struct EditorView: View {
     @State private var timedRange: DateInterval?
     /// 種類の既定で入れた長さ（自分で決めた長さは変えない）
     @State private var autoMinutes = 60
+    /// 予定かタスクかを自分で選んだ（題名からは切り替えない）
+    @State private var kindPicked = false
+    /// 題名から予定をタスクに切り替えた（題名を別のものに変えたら予定に戻す）
+    @State private var kindSwitched = false
     @State private var meetingUrl = ""
     @State private var links: [LinkItem] = []
     @State private var color: String?
@@ -219,6 +223,7 @@ struct EditorView: View {
                     let at = model.time.ms(start)
                     router.replace(.checkpoint(Checkpoint(id: model.repo.newId(), title: title, at: at)))
                 } else {
+                    kindPicked = true
                     withAnimation(.snappy) { switchKind(v == 0 ? .task : .event) }
                 }
             })) {
@@ -1098,7 +1103,7 @@ struct EditorView: View {
     // MARK: 種類（S01〜S25）
 
     /// タイトルから種類を自動で決め、アイコン（タスク）・種類のしるし（予定）を合わせる。
-    /// 自分で種類を選んだ・自分で作った種類を使っているときはしない。予定とタスクの切り替えはしない（入力中に画面が変わらないように）
+    /// 自分で種類を選んだ・自分で作った種類を使っているときはしない。予定をタスクに切り替えるのは、食事・お風呂・薬だけ
     private func autoDetect(_ t: String) {
         guard isNew, !specPicked, studioId == nil, loaded else { return }
         let d = detectSpec(t).flatMap { SPEC_BY_ID[$0] }
@@ -1106,6 +1111,18 @@ struct EditorView: View {
         guard spec == nil || spec == autoSpec else { return }
         // 決まった種類が同じなら何もしない（1文字ごとに、選んだアイコン・長さ・確認の切り替えを既定へ戻さない）
         guard d?.id != autoSpec else { return }
+        // 食事・お風呂・薬は、献立や材料などの機能があるタスクにする（自分で予定を選んだときは変えない）
+        let asTask = d.map { $0.id.isMeal || $0.id == .bath || $0.id == .medicine } ?? false
+        func turn(_ k: EditorSeed.Kind) {
+            withAnimation(.snappy) { kind = k; if !notifiesChanged { notifies = defaultNotifies; initialNotifies = notifies } }
+        }
+        if asTask, kind == .event, !kindPicked, fitsTask {
+            turn(.task); kindSwitched = true
+        } else if !asTask, kindSwitched {
+            // 題名が別のものに変わったら、作り始めた予定に戻す（自分で選んだ・タスクだけの項目を入れたときは戻さない）
+            kindSwitched = false
+            if kind == .task, !kindPicked, !usesTaskOnly { isCheck = false; turn(.event) }
+        }
         withAnimation(.snappy) {
             autoSpec = d?.id
             spec = d?.id
@@ -1122,6 +1139,13 @@ struct EditorView: View {
             }
         }
     }
+
+    /// 予定に入れた内容が、タスクにしても全部残るか（繰り返し・終日・ほかの人のカレンダーなどは、タスクでは失われる）
+    private var fitsTask: Bool {
+        !allDay && rule == nil && !hideAfterEnd && seed.candidate == nil && calendarId == (model.calendars.first?.id ?? "cal-general")
+    }
+    /// タスクだけの項目を入れたか
+    private var usesTaskOnly: Bool { hasDeadline || hasEstimate || !hasTime || !category.isEmpty || flagged || taskCalendarId != nil }
 
     /// 種類を選ぶと、予定かタスクか・確認かどうかの既定を合わせる（新規のときだけ）
     private func apply(_ d: SpecDef) {

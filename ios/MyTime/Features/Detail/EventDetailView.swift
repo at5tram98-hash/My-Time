@@ -408,12 +408,11 @@ struct EventDetailView: View {
                                       caption: model.employer(displayed.employerId)?.name) { layer = .pay })
             }
             if let occ, !displayed.allDay {
-                let isClass = Departure.isClass(occ.event)
-                let continues = isClass && Departure.continuesClass(occ)
-                let leave = Departure.leave(for: occ)
-                if continues || leave != nil || isClass {
-                    out.append(DetailTile(title: "出発", symbol: "figure.walk", tint: .orange, value: continues ? "出発なし" : leave.map { model.hm($0.at) } ?? "未設定",
-                                          caption: continues ? "前の授業から続く" : leave.map { "移動\(durationLabel($0.minutes))" }) { layer = .screen(.departure) })
+                let decision = Departure.decision(for: occ), leave = decision.leave
+                if let caption = DepartureSection.caption(decision) {
+                    out.append(DetailTile(title: "出発", symbol: "figure.walk", tint: .orange,
+                                          value: leave.map { model.hm($0.at) } ?? (decision.reason == .unknownTime ? "未設定" : "出発なし"),
+                                          caption: caption, valueTint: leave.map { $0.late > 0 && !$0.estimated } == true ? .red : nil) { layer = .screen(.departure) })
                 }
             }
             if let place = AppleMaps.place(of: displayed) {

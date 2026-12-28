@@ -324,7 +324,7 @@ struct TasksScreen: View {
     /// 次にやること（1行）：今日の進み・次のタスク・開始／完了のボタン。押すとそのタスクを開く
     private var nextRow: some View {
         let d0 = model.time.startOfDay(model.now)
-        let today = tasksForDay(model.tasks, day: d0, time: model.time)
+        let today = tasksForDay(model.listTasks, day: d0, time: model.time)
         let done = today.filter(\.isDone).count
         let running = model.tasks.first { $0.status == .running }
         // 次にやること：今日の画面と同じく、今日これから（今日の中で時刻の早い順）。前の日の遅れは「期限切れ」で見る
@@ -759,7 +759,7 @@ struct TasksScreen: View {
     private var counts: [Filter: Int] {
         let d0 = model.time.startOfDay(model.now), d1 = model.time.addDays(d0, 1)
         var out: [Filter: Int] = [:]
-        for t in model.tasks { for f in Filter.allCases where matches(t, f, d0: d0, d1: d1) { out[f, default: 0] += 1 } }
+        for t in model.listTasks { for f in Filter.allCases where matches(t, f, d0: d0, d1: d1) { out[f, default: 0] += 1 } }
         return out
     }
 
@@ -791,7 +791,7 @@ struct TasksScreen: View {
         // 検索中は絞り込みに関係なく、すべてのタスクから探す（済んだものも見つかる）
         let index = words.isEmpty ? [:] : searchText()
         let d0 = model.time.startOfDay(model.now), d1 = model.time.addDays(d0, 1)
-        return model.tasks
+        return model.listTasks
             .filter { t in
                 guard !words.isEmpty else { return matches(t, filter, d0: d0, d1: d1) }
                 let hay = index[t.id] ?? ""

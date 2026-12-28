@@ -74,12 +74,12 @@ public enum MorningAuto {
             $0.start >= day && $0.start < end && $0.end > $0.start
         }.map {
             // 出発の決まり（授業の手の時刻・既定の移動時間）があればそれを使う。朝は出発の時刻に間に合うように置く
-            let leave = Departure.leave(for: $0)
+            let decision = Departure.decision(for: $0), leave = decision.leave
             let out = goesOut($0.event.placeName)
             // 場所だけ分かっていて移動時間が決まらないときは推測しない（nil）
-            let unknown = leave == nil && out && $0.event.travelMinutes == nil && Departure.settings.defaultTravelMinutes == nil
+            let unknown = out && decision.reason == .unknownTime
             return MorningAnchor(id: "event:\($0.id)", kind: .event, title: $0.title, start: $0.start,
-                                 travelMinutes: unknown ? nil : leave?.minutes ?? 0,
+                                 travelMinutes: unknown ? nil : leave?.lead(to: $0.start) ?? 0,
                                  startsMorning: leave != nil || out || Departure.isClass($0.event) || !($0.event.employerId ?? "").isEmpty)
         }
         anchors += tasks.compactMap { task in
@@ -88,10 +88,11 @@ public enum MorningAuto {
                   task.extra?["allDay"]?.boolValue != true, task.extra?["excludeMorning"]?.boolValue != true,
                   let start = task.plannedStart, start >= day, start < end else { return nil }
             let place = task.extra?["place"]?["name"]?.stringValue ?? task.location
-            // 場所のあるタスクも、移動時間が空なら既定の移動時間で考える
+            // 場所のあるタスクも、予定と同じ出発の決まりで考える
             let out = goesOut(place)
+            let decision = Departure.decision(for: task)
             return MorningAnchor(id: "task:\(task.id)", kind: .task, title: task.title, start: start,
-                                 travelMinutes: out ? (task.travelMinutes ?? Departure.settings.defaultTravelMinutes).map { max(0, $0) } : 0,
+                                 travelMinutes: out && decision.reason == .unknownTime ? nil : decision.leave?.lead(to: start) ?? 0,
                                  startsMorning: out)
         }
         return anchors.sorted { ($0.start, $0.id) < ($1.start, $1.id) }

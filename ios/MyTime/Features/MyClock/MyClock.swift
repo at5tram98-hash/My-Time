@@ -6,7 +6,7 @@ import MyTimeCore
 //
 // 朝・夜・持ち物確認・アラームやロックを付けたタスクと予定の「始める時刻」の前に、秒の数え下げを出す。
 // - 5分前から：画面の一番上のダイナミックアイランド（小さな表示）に数え下げ
-// - 3分前から：アプリを開いていれば、画面の下に小さく。1分前から大きく、10秒前から強い色と大きな数字
+// - 3分前から：アプリを開いていれば、画面の下に小さな帯。10秒前から数字を赤に
 // - 音は段階の決まり（CountdownPlan）のとおり。画面と表示は CountdownOverlay.swift
 
 struct MyClockTarget: Identifiable, Equatable {
@@ -35,7 +35,7 @@ extension AppModel {
         let today = time.startOfDay(now)
         // 朝：今日の朝のタスク（自動の配置か、手で置いた朝）を始める時刻
         if !morningStarted(on: today), let s = scheduledMorningPlan(on: today)?.start {
-            out.append(MyClockTarget(kind: .morning, id: "morning@\(s)", title: "朝の準備", subtitle: "\(hm(s))に始める", at: s,
+            out.append(MyClockTarget(kind: .morning, id: "morning@\(s)", title: "朝", subtitle: "\(hm(s))に始める", at: s,
                                      symbol: "sunrise.fill", tint: .orange, action: "朝を始める"))
         }
         // 夜：今日の夜の準備
@@ -44,18 +44,19 @@ extension AppModel {
             out.append(MyClockTarget(kind: .night, id: "night@\(s)", title: "夜の準備", subtitle: "\(hm(s))に始める", at: s,
                                      symbol: "moon.stars.fill", tint: .indigo, action: "夜を始める"))
         }
-        // 持ち物確認：出発の N 分前（確認がまだの物があるとき）
-        if Prefs.bool(Prefs.bringAlarm, true), let plan = scheduledMorningPlan(on: today), plan.departs {
+        // 持ち物確認：出発の N 分前（確認がまだの物があるとき）。
+        // 朝を始める時刻がまだ先なら、確認は「朝」に入っているので2つ並べない（始めた後・過ぎた後に残っていれば出す）
+        if Prefs.bool(Prefs.bringAlarm, true), !out.contains(where: { $0.kind == .morning && $0.at > now }), let plan = scheduledMorningPlan(on: today), plan.departs {
             let ctx = belongingsContext(for: plan.leaveAt)
             let left = belongingsItems(for: ctx).filter { !$0.done }
             if !left.isEmpty {
                 let at = plan.leaveAt - EpochMs(Prefs.int(Prefs.bringAlarmLead, 10)) * MINUTE
-                out.append(MyClockTarget(kind: .belongings, id: "bring@\(at)", title: "持ち物の確認", subtitle: "まだ\(left.count)個・\(hm(plan.leaveAt))に出発", at: at,
+                out.append(MyClockTarget(kind: .belongings, id: "bring@\(at)", title: "朝の持ち物", subtitle: "まだ\(left.count)個・\(hm(plan.leaveAt))に出発", at: at,
                                          symbol: "bag.fill", tint: .brown, action: "確認する"))
             }
         }
         // アラーム・ロックを付けたタスク
-        for t in tasks where !t.isDone && !t.isCancelled {
+        for t in alertTasks where !t.isDone && !t.isCancelled {
             guard let at = NotificationScheduler.alarmTime(t) ?? NotificationScheduler.lockTime(t), at > now - MINUTE, at < now + HOUR else { continue }
             out.append(MyClockTarget(kind: .task, id: "task:\(t.id)@\(at)", title: t.title, subtitle: "\(hm(at))に開始", at: at,
                                      symbol: "alarm.fill", tint: .pink, action: t.kind == .check ? "開く" : "始める", ref: t.id))

@@ -17,10 +17,14 @@ struct SchoolCommuteView: View {
     @State private var completer = PlaceCompleter()
     @State private var searching = false
     @State private var query = ""
-    @State private var mode: AppleMaps.Mode = .transit
+    /// 前に選んだ行き方で始める（開いただけで、電車の時間に書き換わらないように）
+    @State private var mode: AppleMaps.Mode = UserDefaults.standard.string(forKey: "pref.classTravelFor")
+        .flatMap { $0.split(separator: "|").last }.flatMap { AppleMaps.Mode(rawValue: String($0)) } ?? .transit
     @State private var route: Int?
     @State private var status: Status = .idle
     @FocusState private var focus: Field?
+    /// 最後に反映した決まり
+    @State private var appliedSettings: DepartureSettings?
 
     private enum Field { case school, home }
     private enum Status: Equatable { case idle, calculating, failed, noHome }
@@ -171,6 +175,9 @@ struct SchoolCommuteView: View {
             }
         }
         .onChange(of: defaultTravel) { _, _ in Prefs.apply(); appModel.reload() }
+        // なぞって決めた通学の時間を、閉じるときに出発・朝・通知へ反映する
+        .onDisappear { if Departure.settings != appliedSettings { appliedSettings = Departure.settings; appModel.reload(onlyChanges: true) } }
+        .onAppear { if appliedSettings == nil { appliedSettings = Departure.settings } }
         .listSectionSpacing(.compact)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("移動と通学")
@@ -192,6 +199,13 @@ struct SchoolCommuteView: View {
             .animation(.snappy, value: searching)
     }
 
+    private var nextSchoolMorning: Date {
+        let time = appModel.time
+        var day = time.addDays(time.startOfDay(appModel.now), 1)
+        while [0, 6].contains(time.weekday(day)) { day = time.addDays(day, 1) }
+        return time.date(day + 9 * HOUR)
+    }
+
     /// 自宅から学校まで調べて、授業の移動時間にする（住所か行き方を変えたら調べ直す）
     private func calculate() async {
         guard AppleMaps.home != nil else { status = .noHome; return }
@@ -199,7 +213,8 @@ struct SchoolCommuteView: View {
         try? await Task.sleep(for: .milliseconds(500))
         guard !Task.isCancelled else { return }
         status = .calculating
-        let m = await AppleMaps.minutes(to: s, mode: mode, arrival: nil)
+        // 夜中に開いても朝の通学の時間になるように、次の平日の9時に着くとして調べる
+        let m = await AppleMaps.minutes(to: s, mode: mode, arrival: nextSchoolMorning)
         guard !Task.isCancelled else { return }
         route = m
         if let m {
@@ -207,7 +222,7 @@ struct SchoolCommuteView: View {
             if classTravel == 0 || travelFor != key {
                 withAnimation(.snappy) { classTravel = AppleMaps.withBuffer(m) }
                 travelFor = key
-                Prefs.applyDeparture()
+                Prefs.applyDeparture(); appModel.reload(onlyChanges: true)
             }
             status = .idle
         } else {

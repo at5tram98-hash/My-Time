@@ -172,7 +172,7 @@ struct DeviceControlView: View {
                     : "アプリの制限には、有料の Apple Developer Program の署名で入れ直す必要があります。いまは、アラーム・集中モードの画面・記録だけが動きます。"))
             }
             Section("使う場面") {
-                Toggle(isOn: $morning) { LayerRow(title: "朝の準備", symbol: "sunrise.fill", tint: .orange) }
+                Toggle(isOn: $morning) { LayerRow(title: "朝", symbol: "sunrise.fill", tint: .orange) }
                     .onChange(of: morning) { _, on in if on { focus.activateFromNow(model: model) }; changed() }
                 Toggle(isOn: Binding(get: { model.night.lockPhone }, set: { v in if v { focus.activateFromNow(model: model) }; var r = model.night; r.lockPhone = v; model.saveNight(r); changed() })) {
                     LayerRow(title: "夜の準備", symbol: "moon.stars.fill", tint: .indigo)

@@ -72,7 +72,7 @@ struct SmartHDR: View {
             Section {
                 Button(showFlow ? "今日の流れを閉じる" : "今日の流れを開く", systemImage: "chart.bar.xaxis") { showFlow.toggle() }
                 Button("持ち物センター", systemImage: "bag.fill") { router.openTasks(.belongings) }
-                Button("朝の準備", systemImage: "sunrise.fill") { router.openTasks(model.morning.active != nil ? .morningRun : .morning) }
+                Button("朝", systemImage: "sunrise.fill") { router.openTasks(model.morning.active != nil ? .morningRun : .morning) }
             }
         }
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86), value: folded)
@@ -157,15 +157,28 @@ struct SmartHDR: View {
         var cp: Checkpoint?
     }
 
-    /// 出す候補（同じ日・同じ表示対象で判定。済み・取り消し・削除は入れない）
+    /// 候補の覚え（畳む・5秒ごとの入れ替えでは中身が変わらないので、同じ時刻・同じデータの間は使い回す）
+    private final class SlotMemo { var revision = -1; var now: EpochMs = -1; var slots: [Slot] = [] }
+    @State private var slotMemo = SlotMemo()
     private func candidates() -> [Slot] {
+        // 使い回す回も、変わったら描き直せるように、もとのデータは見張っておく
+        _ = (model.tasks, model.events, model.settings, model.belongingsCatalog, model.departureRevision)
+        if slotMemo.revision != model.dataRevision || slotMemo.now != now {
+            slotMemo.slots = makeCandidates()
+            slotMemo.revision = model.dataRevision; slotMemo.now = now
+        }
+        return slotMemo.slots
+    }
+
+    /// 出す候補（同じ日・同じ表示対象で判定。済み・取り消し・削除は入れない）
+    private func makeCandidates() -> [Slot] {
         let d0 = model.time.startOfDay(now)
         let events = model.myEvents(from: d0, to: model.time.addDays(d0, 2))
-        let next = nextAction(events: events, tasks: model.tasks.filter { !$0.isCancelled }, now: now, time: model.time)
+        let next = nextAction(events: events, tasks: model.listTasks.filter { !$0.isCancelled }, now: now, time: model.time)
         // 朝の準備の最中：それだけを止めて出す
         if let run = model.morning.active {
             let f = model.morning.forecast(run: run, now: now)
-            return [Slot(id: "morning:\(run.id)", kind: .morning, pinned: true, title: run.current?.name ?? "朝の準備",
+            return [Slot(id: "morning:\(run.id)", kind: .morning, pinned: true, title: run.current?.name ?? "朝",
                          detail: "朝 \(min(run.index + 1, run.steps.count))/\(run.steps.count)" + (f.estimatedFinishAt.map { "・\(model.hm($0))ごろ終了見込み" } ?? ""))]
         }
         let nowKey = next.kind == .free ? "free" : (next.taskId ?? next.eventId ?? next.title)
@@ -174,7 +187,9 @@ struct SmartHDR: View {
         if next.kind == .continue { return out }
         let ctx = model.belongingsContext(for: now)
         let left = model.belongingsItems(for: ctx).filter { !$0.done }
-        if !left.isEmpty {
+        // 朝を始める時刻までは、持ち物は「朝」の中で確認する（2つ並べない）。過ぎても始めていなければ、出発までに気づけるよう出す
+        let beforeMorning = !model.morningStarted(on: d0) && (model.scheduledMorningPlan(on: d0).map { $0.start > now } ?? false)
+        if !left.isEmpty, !beforeMorning {
             out.append(Slot(id: "bring:\(ctx.id)", kind: .bring, title: ctx.title,
                             detail: left.prefix(3).map(\.name).joined(separator: "・") + (left.count > 3 ? " ほか\(left.count - 3)" : ""),
                             count: left.count, leave: leaveText(d0)))
@@ -182,7 +197,7 @@ struct SmartHDR: View {
         if let cp = model.checkpoints(on: d0).filter({ $0.at > now }).min(by: { $0.at < $1.at }) {
             out.append(Slot(id: "cp:\(cp.id)", kind: .checkpoint, title: cp.title.isEmpty ? "チェックポイント" : cp.title, at: cp.at, cp: cp))
         }
-        let tasks = tasksForDay(model.tasks, day: d0, time: model.time).filter { !$0.isCancelled }
+        let tasks = tasksForDay(model.listTasks, day: d0, time: model.time).filter { !$0.isCancelled }
         if !tasks.isEmpty {
             // 次にやること（同じタスク）と重ねて出さないよう、残りが2件以上か、全部済んだときだけ
             let done = tasks.filter(\.isDone).count
@@ -213,7 +228,7 @@ struct SmartHDR: View {
                 NowCard(next: next, now: now, occurrences: model.myEvents(from: model.time.startOfDay(now), to: model.time.addDays(model.time.startOfDay(now), 2)), compact: true)
             }
         case .morning:
-            row(symbol: "sunrise.fill", tint: .orange, caption: "朝の準備中", title: slot.title, detail: slot.detail, action: "続ける") {
+            row(symbol: "sunrise.fill", tint: .orange, caption: "朝", title: slot.title, detail: slot.detail, action: "続ける") {
                 router.openTasks(.morningRun)
             }
         case .bring:
@@ -304,7 +319,7 @@ struct DayRibbon: View {
         let to = max(from + 3 * HOUR, model.time.addDays(d0, 1))
         let span = Double(to - from)
         let events = model.myEvents(from: from, to: to).filter { !$0.event.allDay && !$0.isStruck && $0.end > from }
-        let tasks = model.tasks.filter { !$0.isDone && ($0.plannedStart.map { $0 < to } ?? false) && ($0.plannedEnd.map { $0 > from } ?? false) }
+        let tasks = model.listTasks.filter { !$0.isDone && ($0.plannedStart.map { $0 < to } ?? false) && ($0.plannedEnd.map { $0 > from } ?? false) }
         let cps = model.checkpoints(on: d0).filter { $0.at >= from && $0.at <= to }
         let left = events.filter { $0.start > now }.count
         VStack(alignment: .leading, spacing: 6) {

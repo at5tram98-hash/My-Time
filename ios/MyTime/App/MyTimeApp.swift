@@ -31,7 +31,7 @@ struct MyTimeApp: App {
         let model = AppModel.live(container: container)
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        if inMemory && (args.contains("-v4Fixture") || args.contains("-betaFixture") || args.contains("-liveEventFixture") || args.contains("-busyFixture")) {
+        if inMemory && (args.contains("-v4Fixture") || args.contains("-betaFixture") || args.contains("-liveEventFixture") || args.contains("-busyFixture") || args.contains("-tripFixture")) {
             do {
                 // -liveEventFixture だけのときは、ふつうの予定1件だけ（授業などは入れない）
                 if args.contains("-v4Fixture") || args.contains("-betaFixture") { try V4PreviewData.install(in: model) }
@@ -42,6 +42,7 @@ struct MyTimeApp: App {
                     try V4PreviewData.installLiveEvent(in: model)
                 }
                 if args.contains("-busyFixture") { try V4PreviewData.installBusy(in: model) }
+                if args.contains("-tripFixture") { try V4PreviewData.installTrip(in: model) }
                 if args.contains("-focusSoon") { try V4PreviewData.installFocus(in: model, soon: true) }
                 if args.contains("-focusFixture") { try V4PreviewData.installFocus(in: model) }
                 // 見た目の確認用：明るい・暗いを指定する

@@ -17,9 +17,26 @@ enum TaskAlarms {
     /// 従うときは本物のアラームを使わず、消音で鳴らない通知の音で知らせる
     static var followsSilent: Bool { Prefs.bool(Prefs.alarmsFollowSilent, true) }
     /// 起床だけは消音でも鳴らす（本物のアラームを使う）
-    static var wakeBreaksSilent: Bool { !followsSilent || Prefs.bool(Prefs.wakeBreaksSilent, false) }
+    static var wakeBreaksSilent: Bool { !followsSilent || Prefs.bool(Prefs.wakeBreaksSilent, true) }
     /// 本物のアラームの許可を求める必要があるか
-    static var needsPermission: Bool { wakeBreaksSilent && !authorized }
+    static var needsPermission: Bool { wakeBreaksSilent && available && !authorized }
+    /// 本物のアラームがある iOS か
+    static var available: Bool { if #available(iOS 26.0, *) { return true }; return false }
+
+    /// 起床は消音モードでも鳴らすのが既定。起床の予定があるのにまだ許可を聞いていなければ、一度だけ聞く
+    static func askForWakeOnce(model: AppModel) {
+        #if canImport(AlarmKit)
+        let key = "pref.askedWakeAlarm"
+        guard #available(iOS 26.0, *), wakeBreaksSilent, AlarmManager.shared.authorizationState == .notDetermined,
+              !UserDefaults.standard.bool(forKey: key), UIApplication.shared.applicationState == .active,
+              !model.autoWakeAlarms.isEmpty || model.morning.alarms.contains(where: \.enabled) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        Task { @MainActor in
+            // 許可されたら、起床を通知から本物のアラームに予約し直す
+            if (try? await AlarmManager.shared.requestAuthorization()) == .authorized { model.scheduleNotifications() }
+        }
+        #endif
+    }
 
     /// AlarmKit で鳴らせる状態か（このときは通知でのアラームとアプリ内の画面を出さない）
     static var systemAlarmsActive: Bool { !followsSilent && authorized }
@@ -94,7 +111,7 @@ enum AlarmService {
         // 朝の準備を始めた・自動の起床をオフにしたら、鳴っている・スヌーズ中の起床も止める
         let autoWake = UserDefaults.standard.object(forKey: AppModel.autoWakeKey) as? Bool ?? true
         let keepWake = autoWake && !model.morningStarted(on: model.now)
-        await sync(tasks: model.tasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms + model.wakeChecks, focus: FocusMode.shared.targets(model: model, from: model.now, to: model.now + 7 * DAY), keepRingingWake: keepWake, now: model.now, time: model.time)
+        await sync(tasks: model.listTasks, checkpoints: cps, morning: model.morning, wakes: model.autoWakeAlarms + model.wakeChecks, focus: FocusMode.shared.targets(model: model, from: model.now, to: model.now + 7 * DAY), keepRingingWake: keepWake, now: model.now, time: model.time)
     }
 
     /// 予約した自動の起床（アラームの ID → 鳴らす時刻）。時刻を過ぎると計算の一覧から外れるので、スヌーズ中に見分けるために控える

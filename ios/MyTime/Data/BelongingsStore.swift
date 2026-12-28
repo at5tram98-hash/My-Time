@@ -95,11 +95,19 @@ extension AppModel {
                 sources.append((Repository.classBelongingsSource(occurrence.title), "\(occurrence.title)の持ち物"))
             }
         }
+        // 朝にまとめた持ち物の確認は、朝が遅れても・この朝で確認し終えても、この朝の持ち物に入れたままにする
+        let merged = context.sourceKeys == nil ? Set(mergedBelongings(on: context.at).map(\.id)) : []
+        let checkedHere = merged.isEmpty ? [] : book.checks[context.id]?.checkedIDs ?? []
+        // ほかの所で済ませた確認は、もう一度たずねない
+        func finishedHere(_ id: String) -> Bool {
+            guard merged.contains(id), let own = book.links["task:\(id)"], !own.isEmpty else { return false }
+            return own.allSatisfy(checkedHere.contains)
+        }
         for task in tasks where !task.isArchived && !task.isCancelled &&
-            (!task.isDone || context.sourceKeys?.contains("task:\(task.id)") == true) {
+            (!task.isDone || finishedHere(task.id) || context.sourceKeys?.contains("task:\(task.id)") == true) {
             let key = "task:\(task.id)"
             if let wanted = context.sourceKeys { guard wanted.contains(key) else { continue } }
-            else {
+            else if !merged.contains(task.id) {
                 guard (task.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId,
                       task.plannedEnd.map({ $0 > context.at }) ?? true else { continue }
                 let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? task.deadline
@@ -160,6 +168,7 @@ extension AppModel {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.setBelongingsChecked(ids, on: on, context: context, expectedUpdatedAt: expectedUpdatedAt)
                 if finishes { try repo.completeBelongings(context: context, requiredIDs: required) }
+                try mirrorToMergedBelongings(ids, on: on, finishes: finishes, required: required, context: context)
             }
         }
     }
@@ -178,6 +187,7 @@ extension AppModel {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.setBelongingsChecked(ids, on: true, context: context)
                 try repo.completeBelongings(context: context, requiredIDs: ids)
+                try mirrorToMergedBelongings(ids, on: true, finishes: true, required: ids, context: context)
             }
         }
     }
@@ -190,6 +200,7 @@ extension AppModel {
             try repo.store.transaction {
                 try repo.activateBelongingsContext(context, dayKey: dayKey(context.at))
                 try repo.completeBelongings(context: context, requiredIDs: ids)
+                try mirrorToMergedBelongings(ids, on: true, finishes: true, required: ids, context: context)
             }
         }
     }

@@ -88,6 +88,24 @@ enum V4PreviewData {
         model.reload()
     }
 
+    /// 移動中：22分前に家を出て、18分後に始まる予定へバスで向かっている。そのあとに2つ
+    @MainActor
+    static func installTrip(in model: AppModel) throws {
+        let now = model.now, start = (now / MINUTE) * MINUTE + 18 * MINUTE
+        func add(_ id: String, _ title: String, _ a: EpochMs, _ b: EpochMs, _ x: [String: JSONValue]) throws {
+            var e = MTEvent.make(title: title, calendarId: MTCalendar.selfId, start: a, end: b, now: now, id: id)
+            e.extra = .object(x); try model.repo.saveEvent(e, isNew: true)
+        }
+        let legs = [TravelLeg(id: "l1", mode: .walk, from: "自宅", to: "北大路駅前", departMin: -40, arriveMin: -32),
+                    TravelLeg(id: "l2", mode: .bus, from: "北大路駅前", to: "図書館前", line: "204", departMin: -30, arriveMin: -6),
+                    TravelLeg(id: "l3", mode: .walk, from: "図書館前", to: "中央図書館", departMin: -6, arriveMin: 0)]
+        let base = TravelPlan.write(legs, into: .object(["place": .object(["name": .string("中央図書館")]), "color": .string("#0A84FF")])).objectValue ?? [:]
+        try add("trip-1", "読書会", start, start + 45 * MINUTE, base)
+        try add("trip-2", "写真展を見る", start + 90 * MINUTE, start + 150 * MINUTE, ["color": .string("#FF375F")])
+        try add("trip-3", "友だちと電話", start + 170 * MINUTE, start + 200 * MINUTE, ["color": .string("#34C759")])
+        model.reload()
+    }
+
     /// 集中モード（Device Control）：3分前に始まる予定だったタスク
     @MainActor
     static func installFocus(in model: AppModel, soon: Bool = false) throws {

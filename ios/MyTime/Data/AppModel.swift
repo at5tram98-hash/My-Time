@@ -93,6 +93,8 @@ final class AppModel {
             self.syncWakeAlarms()
             // タスクの完了・移動・削除を、集中モードの制限と監視にも合わせる
             FocusMode.shared.reconcile(model: self)
+            // 前の予定から向かう回で、道の時間がまだ分からないものをマップで調べる
+            await self.learnTravelRoutes()
         }
     }
     @ObservationIgnored private var followUp: Task<Void, Never>?
@@ -109,7 +111,8 @@ final class AppModel {
         Departure.setDayProvider(time: time) { [weak self] day in
             guard let self, Thread.isMainThread else { return nil }
             // 隠した種類の授業も「続き」の判定には要る。日をまたぐ授業のため前の日から
-            return MainActor.assumeIsolated { self.expanded(from: day - DAY, to: day + DAY, archived: false).filter { !$0.isStruck } }
+            // 中止した回も渡す（毎週の出発時刻が、中止した授業に合わせたものかを見分ける）
+            return MainActor.assumeIsolated { self.expanded(from: day - DAY, to: day + DAY, archived: false) }
         }
         let allTasks = repo.tasks(), allEvents = repo.events()
         set(\.tasks, allTasks.filter { !$0.isArchived })
@@ -120,6 +123,7 @@ final class AppModel {
         set(\.calendars, repo.calendars())
         set(\.subtasks, repo.subtasks())
         set(\.employers, repo.employers())
+        Prefs.useEmployers(employers)
         set(\.studioTypes, repo.studioTypes())
         // 設定と持ち物は、カレンダーの札には関わらない（番号を進めない）
         let book = (try? repo.belongingsSnapshot(time: time)) ?? BelongingsBook()
@@ -208,6 +212,8 @@ final class AppModel {
         return value
     }
     private struct WakeKey: Equatable { var revision: Int; var day: EpochMs; var beta: Bool; var rule: WakeScheduleRule; var margins: String }
+    /// 朝と持ち物をまとめた表示の覚え（MorningMergeStore）
+    @ObservationIgnored var mergeMemo: MorningMergeCache?
     @ObservationIgnored private var wakeMemo: (key: WakeKey, value: [WakeAlarm])?
 
     private func makeWakeCandidates() -> [WakeAlarm] {

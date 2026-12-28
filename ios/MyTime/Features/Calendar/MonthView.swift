@@ -284,7 +284,7 @@ struct MonthView: View {
         }
         // タスク（純正のリマインダーと同じく、丸の札で）：時刻のあるもの・日付だけのもの・確認
         // 毎日の朝・夜・持ち物チェック（自動で置く生活のタスク）は既定で月には出さない（日・週で見る）
-        for t in model.tasks {
+        for t in model.listTasks {
             if !showRoutine, t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .belongings { continue }
             if let span = taskTimeSpans(t, now: model.now).last {
                 var day = model.time.startOfDay(max(first, span.start))
@@ -558,7 +558,7 @@ struct MonthView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAction { router.open(.task(t.id)) }
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("タスク、\(t.title)\(t.isDone ? "、済み" : "")")
+        .accessibilityLabel("タスク、\(model.shownTitle(t))\(t.isDone ? "、済み" : "")")
     }
 }
 

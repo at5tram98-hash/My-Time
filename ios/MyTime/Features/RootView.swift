@@ -449,7 +449,7 @@ struct RootView: View {
                 // 本物のアラーム（AlarmKit）が鳴るときは、アプリ内の画面は出さない
                 guard ringing == nil, !TaskAlarms.systemAlarmsActive else { continue }
                 let now = model.now
-                if let t = model.tasks.first(where: { t in
+                if let t = model.alertTasks.first(where: { t in
                     guard let at = NotificationScheduler.alarmTime(t) else { return false }
                     return at <= now && now - at < 60 * 1000 && !fired.contains("\(t.id)@\(at)")
                 }) {
@@ -576,6 +576,8 @@ struct RootView: View {
         guard scenePhase == .active, router.stack.isEmpty, !router.showControlCenter, ringing == nil,
               let pending = model.pendingMorningCompletion,
               let run = model.consumeMorningBelongings(runID: pending.id), let end = run.finishedAt else { return }
+        // 朝を終える前に全部確認してあれば、もう一度たずねない
+        if model.morningBagReady(on: end) { return }
         router.open(.morningBelongings(runID: run.id, finishedAt: end))
     }
 }
