@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - 音の一式
 //
-// 旋律で「何の知らせか」、音色で「雰囲気」が分かるようにする。音そのものは tools/make-sound-library.swift で作り、
+// 場面ごとに旋律と楽器の組み合わせを変え、音色（楽団）で全体の雰囲気を選ぶ。音そのものは tools/make-sound-library.swift で作り、
 // ファイル名は mt_<音色>_<場面>.caf。
 
 /// 音色
@@ -11,22 +11,22 @@ public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .glass: return "ガラスの鈴"
-        case .wood: return "マリンバ"
-        case .harp: return "ハープ"
-        case .keys: return "エレクトリックピアノ"
-        case .synth: return "シンセサイザー"
-        case .drop: return "水のしずく"
+        case .glass: return "クリスタル"
+        case .wood: return "森の楽団"
+        case .harp: return "オーケストラ"
+        case .keys: return "カフェ"
+        case .synth: return "エレクトロ"
+        case .drop: return "和と水"
         }
     }
     public var note: String {
         switch self {
-        case .glass: return "澄んだ、よく通る音"
-        case .wood: return "木の、丸く短い音"
-        case .harp: return "弦をはじく、やさしい音"
-        case .keys: return "やわらかく温かい音"
-        case .synth: return "はっきりした、明るい音"
-        case .drop: return "静かで、気持ちのよい音"
+        case .glass: return "チェレスタ・ビブラフォン・鐘・弦"
+        case .wood: return "マリンバ・カリンバ・クラリネット・ギター"
+        case .harp: return "ハープ・フルート・ホルン・ティンパニ"
+        case .keys: return "ピアノ・ギター・ベース・ブラシ"
+        case .synth: return "シンセ・スチールパン・クラップ"
+        case .drop: return "琴・尺八・水滴・風鈴・和太鼓"
         }
     }
     public var symbol: String {
@@ -34,7 +34,7 @@ public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
         case .glass: return "bell.fill"
         case .wood: return "leaf.fill"
         case .harp: return "music.note"
-        case .keys: return "pianokeys"
+        case .keys: return "cup.and.saucer.fill"
         case .synth: return "waveform"
         case .drop: return "drop.fill"
         }
