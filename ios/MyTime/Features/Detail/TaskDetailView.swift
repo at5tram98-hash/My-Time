@@ -181,7 +181,12 @@ struct TaskDetailView: View {
                                 .background(Capsule().fill(color.opacity(0.14)))
                         }
                     }
-                    if task.status == .running || task.status == .paused {
+                    if task.runStyle.clock == .quiet, task.status == .running {
+                        // 休憩・食事などは数えない
+                        if let e = expectedEnd(task) {
+                            Text("\(model.hm(e))まで").font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(tint)
+                        }
+                    } else if task.status == .running || task.status == .paused {
                         // 経過時間を大きく（秒まで）
                         // 毎秒変わるのはここだけ（一覧全体を毎秒作り直さない）
                         TimelineView(.periodic(from: .now, by: task.status == .running ? 1 : 30)) { c in
@@ -365,8 +370,10 @@ struct TaskDetailView: View {
         VStack(spacing: 10) {
             if avail.contains(.finish) && task.status == .running {
                 HStack(spacing: 10) {
-                    BigActionButton(title: "停止", symbol: "pause.fill", tint: .gray, prominent: false) { run(task, .pause) }
-                    BigActionButton(title: "完了", symbol: "checkmark", tint: .green, prominent: true) { run(task, .finish) }
+                    if task.runStyle.clock != .quiet {
+                        BigActionButton(title: "停止", symbol: "pause.fill", tint: .gray, prominent: false) { run(task, .pause) }
+                    }
+                    BigActionButton(title: task.runStyle.finish, symbol: "checkmark", tint: .green, prominent: true) { run(task, .finish) }
                 }
             } else if avail.contains(.resume) {
                 HStack(spacing: 10) {
@@ -374,7 +381,7 @@ struct TaskDetailView: View {
                     if avail.contains(.finish) { BigActionButton(title: "完了", symbol: "checkmark", tint: .green, prominent: false) { run(task, .finish) } }
                 }
             } else if avail.contains(.start) {
-                BigActionButton(title: task.specType == .morning ? "朝の準備を始める" : task.specType == .cleaning ? "清掃を始める" : "開始", symbol: "play.fill", tint: .accentColor, prominent: true) { model.startTask(task, router: router) }
+                BigActionButton(title: task.specType == .morning ? "朝の準備を始める" : task.specType == .cleaning ? "清掃を始める" : task.runStyle.begin, symbol: "play.fill", tint: .accentColor, prominent: true) { model.startTask(task, router: router) }
             } else if avail.contains(.undoFinish) {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
@@ -430,7 +437,7 @@ struct TaskDetailView: View {
         if t.kind == .check { return t.checked ? "確認済み" : "未確認" }
         switch t.status {
         case .done: return "完了"
-        case .running: return "実行中"
+        case .running: return t.runStyle.doing
         case .paused: return "一時停止"
         default: return delay.delayed ? "遅れ" : "未着手"
         }
@@ -741,7 +748,7 @@ struct TaskRow: View {
 
     private var chips: [Chip] {
         var out: [Chip] = []
-        if task.status == .running { out.append(Chip(text: formatDuration(workedMs(task, at: model.now)), symbol: "timer", tint: .green)) }
+        if task.status == .running, task.runStyle.clock != .quiet { out.append(Chip(text: formatDuration(workedMs(task, at: model.now)), symbol: "timer", tint: .green)) }
         if let d = task.deadline, !task.isDone {
             let m = Int((d - model.now) / MINUTE)
             let text = m < 0 ? "締切から\(lateText(-m))過ぎ" : m < 60 ? "締切まであと\(m)分" : m < 24 * 60 ? "締切まであと\(m / 60)時間" : "締切まであと\(m / 60 / 24)日"

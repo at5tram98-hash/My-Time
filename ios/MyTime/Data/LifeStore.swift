@@ -393,11 +393,12 @@ struct SpecSettings: Codable, Equatable {
     var templates: [SpecTemplate] = []
     /// カレンダーへの出し方（normal：ふつう / quiet：薄く / hidden：出さない）
     var calendarDisplay = "normal"
-    /// この種類のタスクを、開始の時刻になったら自動で開始する（新しく作るときの既定）
-    var autoStart = false
+    /// 時刻になったら自動で始める・終わりの時刻に自動で完了にする（nil は種類の決まりのまま）
+    var autoStart: Bool?
+    var autoEnd: Bool?
 
     init() {}
-    enum CodingKeys: String, CodingKey { case enabled, symbol, color, defaultMinutes, notifyBefore, repeatRule, hiddenFields, templates, calendarDisplay, autoStart }
+    enum CodingKeys: String, CodingKey { case enabled, symbol, color, defaultMinutes, notifyBefore, repeatRule, hiddenFields, templates, calendarDisplay, autoStart, autoEnd, autoChosen }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
@@ -409,7 +410,18 @@ struct SpecSettings: Codable, Equatable {
         hiddenFields = (try? c.decode(Set<String>.self, forKey: .hiddenFields)) ?? []
         templates = (try? c.decode([SpecTemplate].self, forKey: .templates)) ?? []
         calendarDisplay = (try? c.decode(String.self, forKey: .calendarDisplay)) ?? "normal"
-        autoStart = (try? c.decode(Bool.self, forKey: .autoStart)) ?? false
+        // 10.5 までは、触っていない種類にも false が入っていたので、オンだけを引き継ぐ
+        let chosen = (try? c.decode(Bool.self, forKey: .autoChosen)) == true
+        let start = try? c.decodeIfPresent(Bool.self, forKey: .autoStart)
+        autoStart = chosen || start == true ? start : nil
+        autoEnd = try? c.decodeIfPresent(Bool.self, forKey: .autoEnd)
+    }
+    func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled); try c.encodeIfPresent(symbol, forKey: .symbol); try c.encodeIfPresent(color, forKey: .color)
+        try c.encodeIfPresent(defaultMinutes, forKey: .defaultMinutes); try c.encodeIfPresent(notifyBefore, forKey: .notifyBefore); try c.encodeIfPresent(repeatRule, forKey: .repeatRule)
+        try c.encode(hiddenFields, forKey: .hiddenFields); try c.encode(templates, forKey: .templates); try c.encode(calendarDisplay, forKey: .calendarDisplay)
+        try c.encodeIfPresent(autoStart, forKey: .autoStart); try c.encodeIfPresent(autoEnd, forKey: .autoEnd); try c.encode(true, forKey: .autoChosen)
     }
 }
 

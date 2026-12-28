@@ -8,25 +8,19 @@ final class CalendarLockNudge {
 }
 
 /// カレンダーの鍵。閉めると、札の移動・伸び縮み・長押しでの作成が起きなくなる（見る・詳細を開く・編集はそのまま）。
-/// 閉めている間は「解除」と出る。動かそうとしたら、小さく1回だけ揺れる
+/// 押すだけで閉まり、もう一度押すと開く（文字も確認も出さない）。閉めている間に動かそうとしたら、小さく1回だけ揺れる
 struct CalendarLockButton: View {
     @Binding var locked: Bool
     var nudge: CalendarLockNudge
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { locked.toggle() } label: {
-            HStack(spacing: 5) {
-                Image(systemName: locked ? "lock" : "lock.open").font(.title3)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 24)
-                if locked {
-                    Text("解除").font(.subheadline.weight(.semibold)).fixedSize()
-                        .transition(.opacity)
-                }
-            }
+        Button { withAnimation(Motion.pop) { locked.toggle() } } label: {
+            Image(systemName: locked ? "lock.fill" : "lock.open").font(.title3)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 24)
             .foregroundStyle(locked ? Color.accentColor : Color.primary)
-            .padding(.horizontal, locked ? 14 : 11)
+            .padding(.horizontal, 11)
             .frame(height: 46)
             .glass(Capsule(), interactive: true)
             // 角の丸みの外を押しても効くように（ガラスだけ光って、開け閉めされないことがあった）

@@ -22,13 +22,15 @@ public enum TaskStartDefaults {
     private static let own: Set<SpecTypeId> = [.morning, .cleaning, .belongings, .routine]
     /// 暮らしや体を動かすこと：スマホを使うことも多く、ロックは強すぎるのでアラームだけ
     private static let alarmOnly: Set<SpecTypeId> = [
-        .breakfast, .lunch, .dinner, .bath, .medicine, .shopping, .cooking, .chores, .nap, .leisure, .workout, .payment,
+        .breakfast, .lunch, .dinner, .bath, .medicine, .shopping, .cooking, .chores, .workout, .payment,
     ]
+    /// 休むこと：自動で始まるので、アラームもロックも付けない
+    private static let quiet: Set<SpecTypeId> = [.nap, .leisure]
 
     /// その種類に付ける既定
     public static func values(kind: TaskKind, spec: SpecTypeId?) -> TaskStartSettings {
         let s = settings
-        if let spec, own.contains(spec) { return TaskStartSettings() }
+        if let spec, own.contains(spec) || quiet.contains(spec) { return TaskStartSettings() }
         // 確認だけのタスクは今までどおり通知で知らせる。薬だけは飲み忘れないようアラームを付ける
         if kind == .check { return TaskStartSettings(alarm: s.alarm && spec == .medicine) }
         if let spec, alarmOnly.contains(spec) { return TaskStartSettings(alarm: s.alarm) }

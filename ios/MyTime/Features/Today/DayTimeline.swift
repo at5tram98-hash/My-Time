@@ -114,6 +114,8 @@ struct DayTimeline: View {
         var travel: Int? = nil
         var actual = false
         var plannedOutline = false
+        /// 残りを添えるか（休憩・食事などは数えない）
+        var counted = true
         var movable: Bool { !tomorrow && !actual && (kind == .event || kind == .task) }
         static func == (a: Block, b: Block) -> Bool { a.id == b.id && a.start == b.start && a.end == b.end && a.placed == b.placed && a.faded == b.faded && a.running == b.running && a.title == b.title && a.meta == b.meta && a.late == b.late && a.pending == b.pending && a.struck == b.struck && a.person?.id == b.person?.id && a.travel == b.travel && a.actual == b.actual && a.plannedOutline == b.plannedOutline }
     }
@@ -412,8 +414,8 @@ struct DayTimeline: View {
         let end = day + 23 * HOUR
         guard cursor < end else { return [] }
         let mine = events.filter { !$0.event.allDay && !$0.isStruck && !model.isOtherPerson($0.event.calendarId) && $0.start < d1 && $0.end > day }
-        let busy = (mine.map { ($0.departureTime ?? $0.start, $0.end) }
-            + tasks.compactMap { t in t.isDone ? nil : t.plannedStart.flatMap { s in t.plannedEnd.map { (s, $0) } } })
+        let busy = (mine.map { ($0.departureTime ?? $0.start, max($0.end, shownSpan($0, now: now).end)) }
+            + tasks.compactMap { t in t.isDone ? nil : shownSpan(t, now: now).map { ($0.start, $0.end) } })
             .filter { $0.0 < end && $0.1 > cursor }
             .sorted { $0.0 < $1.0 }
         var out: [(EpochMs, EpochMs)] = []
@@ -605,8 +607,11 @@ struct DayTimeline: View {
             let color = Color(hex: model.eventColor(e.event))
             let symbol = e.event.specType.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar"
             let id = "event:\(e.id)"
-            add(0, Draft(item: TimedItem(id: id, start: e.start, end: e.end)) { p in
-                Block(id: id, kind: .event, refId: e.id, title: e.title, start: e.start, end: e.end, plannedEnd: e.end, color: color, symbol: symbol, lane: 0, placed: p, faded: e.end <= now, running: false, meta: eventMeta(e.event), pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck ? nil : e.departureLead)
+            // 実際の時間を記録した回は、その時間で
+            let span = beta ? ShownSpan(start: e.start, end: e.end, actual: false) : shownSpan(e, now: now)
+            let late = !beta && e.event.isManualRun && !span.actual && !e.isStruck && e.start <= now && now < e.end
+            add(0, Draft(item: TimedItem(id: id, start: span.start, end: span.end)) { p in
+                Block(id: id, kind: .event, refId: e.id, title: e.title, start: span.start, end: span.end, plannedEnd: span.end, color: color, symbol: symbol, lane: 0, placed: p, faded: span.end <= now, running: false, meta: planMeta(span, e.start, e.end) + eventMeta(e.event), late: late, pending: isShiftPending(e.event), struck: e.isStruck, person: model.isOtherPerson(e.event.calendarId) ? model.calendar(e.event.calendarId) : nil, travel: e.isStruck || span.actual ? nil : e.departureLead, actual: span.actual)
             })
         }
         let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -634,15 +639,23 @@ struct DayTimeline: View {
             let bagMeta = bag.map { [Meta(symbol: $0.left == 0 ? "checkmark.circle.fill" : "bag.fill", text: $0.left == 0 ? "持ち物OK" : "持ち物 \($0.total - $0.left)/\($0.total)")] } ?? []
             if t.kind == .do && !beta {
                 // 前の札（予定の時間に1枚。遅れていれば今まで伸ばす）
-                if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
+                if let span = shownSpan(t, now: now), span.actual {
+                    // 始めたら、実際の時間で（10.6）
+                    guard span.start < d1, span.end > d0 else { continue }
+                    let id = "task:\(t.id)", over = t.status == .running && (expectedEnd(t) ?? .max) < now
+                    add(taskLane, Draft(item: TimedItem(id: id, start: span.start, end: span.end)) { p in
+                        Block(id: id, kind: .task, refId: t.id, title: model.shownTitle(t), start: span.start, end: span.end, plannedEnd: span.end, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running,
+                              meta: (over ? [Meta(symbol: "clock.badge.exclamationmark", text: "予定より延長")] : []) + planMeta(span, t.plannedStart, t.plannedEnd) + bagMeta + taskMeta(t), actual: true, counted: t.runStyle.clock != .quiet)
+                    })
+                } else if let s = t.plannedStart, let e = t.plannedEnd, s < d1, e > d0 {
                     // 伸ばすのは、実行中か、予定が今日のものだけ（きのうの未着手の札が、いまの時刻まで伸びて画面を埋めないように）
-                    let delayed = delayInfo(t, now: now).delayed
+                    let delayed = delayInfo(t, now: now).delayed && t.status != .running
                     // 朝は持ち物の確認まで（見た目だけ。動かす・伸ばすときは保存してある終わりを使う）
                     let full = model.shownEnd(t) ?? e
-                    let end = delayed && (t.status == .running || model.time.isSameDay(s, now)) ? max(full, now) : full
+                    let end = delayed && !t.isAutoStart && model.time.isSameDay(s, now) ? max(full, now) : full
                     let id = "task:\(t.id)"
                     add(taskLane, Draft(item: TimedItem(id: id, start: s, end: end)) { p in
-                        Block(id: id, kind: .task, refId: t.id, title: model.shownTitle(t), start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayed)
+                        Block(id: id, kind: .task, refId: t.id, title: model.shownTitle(t), start: s, end: end, plannedEnd: e, color: taskColor(t), symbol: IconMap.symbol(t.icon), lane: taskLane, placed: p, faded: t.status == .done, running: t.status == .running, meta: bagMeta + taskMeta(t), late: delayed, counted: t.runStyle.clock != .quiet)
                     })
                 }
             } else if t.kind == .do {
@@ -716,6 +729,12 @@ struct DayTimeline: View {
             return list.compactMap { d in placed[d.item.id].map(d.make) }
         }
         return place(mains) + place(details) + place(tomorrowDrafts)
+    }
+
+    /// 予定の時刻と違うときだけ、もとの時刻を添える
+    private func planMeta(_ span: ShownSpan, _ start: EpochMs?, _ end: EpochMs?) -> [Meta] {
+        guard span.actual, let start, let end, abs(span.start - start) >= 5 * MINUTE || abs(span.end - end) >= 5 * MINUTE else { return [] }
+        return [Meta(symbol: "calendar", text: "予定 \(model.hm(start))〜\(model.hm(end))")]
     }
 
     private func taskColor(_ t: MTTask) -> Color {
@@ -901,6 +920,23 @@ struct DayTimeline: View {
                                 try model.repo.taskAction(task.id, .finish)
                             }
                         } label: { quickRow("完了にする", symbol: "checkmark.circle.fill", tint: .green, chevron: false) }
+                    }
+                }
+                // 予定の実際の時間：押した時刻をカレンダーに出す
+                if b.kind == .event, !b.struck, !b.tomorrow, !beta, let o = events.first(where: { $0.id == b.refId }), model.time.isSameDay(o.start, now) || b.actual {
+                    let record = o.event.actual(originalStart: o.originalStart)
+                    Section {
+                        if record?.end == nil, now < o.start + 12 * HOUR {
+                            if record?.start == nil {
+                                Button { menuFor = nil; model.eventBegan(o) } label: { quickRow("いま始まった", symbol: "play.fill", tint: .green, chevron: false) }
+                            }
+                            if now > (record?.start ?? o.start) + MINUTE {
+                                Button { menuFor = nil; model.eventEnded(o) } label: { quickRow("いま終わった", symbol: "stop.fill", tint: .orange, chevron: false) }
+                            }
+                        }
+                        if record != nil {
+                            Button { menuFor = nil; model.eventAsPlanned(o) } label: { quickRow("予定の時刻に戻す", symbol: "arrow.uturn.backward", tint: .gray, chevron: false) }
+                        }
                     }
                 }
                 if b.movable && b.kind != .session {
@@ -1211,7 +1247,7 @@ struct TimelineBlock: View {
                     Text(model.hm(block.start)).font(.system(size: narrow ? 9 : 11, weight: .medium)).monospacedDigit()
                         .foregroundStyle(block.late ? Color.red : sub).lineLimit(1).minimumScaleFactor(0.7)
                 } else if !compact {
-                    Text((block.actual ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : "") + runningLeft)
+                    Text((block.actual && beta ? "実績 " : block.plannedOutline ? "予定 " : "") + "\(model.hm(drag.active ? g.start : block.start))〜\(model.hm(drag.active ? g.end : block.end))" + (block.late ? "・未開始" : "") + runningLeft)
                         .font(.caption2).monospacedDigit().lineLimit(beta && h < 50 ? 1 : nil).minimumScaleFactor(beta ? 0.82 : 1).foregroundStyle(block.late ? Color.red : sub)
                 }
                 // 場所・持ち物・メモ（入る分だけ）
@@ -1304,7 +1340,7 @@ struct TimelineBlock: View {
 
     /// 実行中のタスクは、終わりまでの残りを添える
     private var runningLeft: String {
-        guard block.running, !drag.active, block.end > model.now else { return "" }
+        guard block.running, block.counted, !drag.active, block.end > model.now else { return "" }
         return "・あと\(lateText(Int((block.end - model.now) / MINUTE) + 1))"
     }
 

@@ -398,7 +398,7 @@ struct NowCard: View {
                 .accessibilityHint("詳細を開きます")
 
                 if let task, task.status == .running {
-                    circle("pause.fill", "停止", .secondary) { act(task.id, .pause, "停止しました") }
+                    if task.runStyle.clock != .quiet { circle("pause.fill", "停止", .secondary) { act(task.id, .pause, "停止しました") } }
                     circle("checkmark", "完了", .green) { act(task.id, .finish, "完了しました", undo: .undoFinish) }
                 } else if let task, next.kind == .start {
                     circle("play.fill", task.status == .paused ? "再開" : "開始", .accentColor) { model.startTask(task, router: router) }
@@ -527,7 +527,7 @@ struct NowCard: View {
 
     private var label: String {
         switch next.kind {
-        case .continue: return "実行中"
+        case .continue: return next.taskId.flatMap { id in model.tasks.first { $0.id == id } }?.runStyle.doing ?? "実行中"
         case .start: return "次にやること"
         case .leave: return "出発"
         case .event:
@@ -564,6 +564,7 @@ struct NowCard: View {
 
     /// 2行目：教室・場所・時刻など、そのとき役に立つ1つ
     private func subline(_ task: MTTask?) -> (text: String, symbol: String)? {
+        if let task, task.status == .running, task.runStyle.clock == .quiet { return expectedEnd(task).map { ("\(model.hm($0))まで", "clock") } }
         if let task, task.status == .running {
             let p = actualProgress(task, subtasks: model.subtasks(of: task.id)).value
             return (formatDuration(workedMs(task, at: now)) + (p.map { "・実績\(Int(($0 * 100).rounded()))%" } ?? ""), "timer")
@@ -596,7 +597,9 @@ struct NowCard: View {
             let left = Int((o.end - now) / MINUTE)
             return (min(1, max(0, v)), "\(model.hm(o.start))〜\(model.hm(o.end))", "あと\(lateText(max(1, left + 1)))", "予定の進み具合")
         }
-        if let task, task.status == .running, let s = task.plannedStart, let e = task.plannedEnd, e > s {
+        if let task, task.status == .running, let span = shownSpan(task, now: now), let e = expectedEnd(task), e > span.start {
+            let s = span.start
+            if task.runStyle.clock == .quiet { return (min(1, max(0, Double(now - s) / Double(e - s))), model.hm(s), model.hm(e), "予定の時間の進み具合") }
             let v = Double(now - s) / Double(e - s)
             return (min(1, max(0, v)), model.hm(s), now < e ? "あと\(lateText(Int((e - now) / MINUTE) + 1))" : "予定を\(lateText(max(1, Int((now - e) / MINUTE))))超過", "予定の時間の進み具合")
         }

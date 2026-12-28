@@ -30,7 +30,7 @@ func isTimeMark(_ s: MyTimeActivityAttributes.ContentState) -> Bool {
 
 func phase(_ s: MyTimeActivityAttributes.ContentState, stale: Bool) -> Phase {
     let raw = s.phase ?? (s.elapsedFrom != nil ? "run" : "before")
-    if raw == "run" { return .run }
+    if raw == "run" { return s.quiet == true && stale && (s.plannedEnd ?? .distantFuture) <= .now ? .ended : .run }
     if isTimeMark(s) {
         let passed = s.countdownTo.map { $0 <= .now } ?? false
         return stale || passed || raw == "active" ? .due : .before
@@ -112,7 +112,7 @@ func phaseLabel(_ k: String, _ p: Phase, _ s: MyTimeActivityAttributes.ContentSt
     case .active: return k == "shift" ? "勤務中" : k == "classNext" ? "授業中" : k == "transit" ? "移動中" : k == "event" ? "終わるまで" : "進行中"
     case .due: return k == "shift" ? "出勤" : k == "transit" ? "出発" : k == "checkpoint" ? "予定の" : "開始"
     case .ended: return ""  // 右の「終了」だけにする（同じ言葉を2つ並べない）
-    case .run: return remainingEnd(s) != nil ? "残り" : s.pausedElapsed != nil ? "ここまで" : "経過"
+    case .run: return s.quiet == true ? "終わり" : remainingEnd(s) != nil ? "残り" : s.pausedElapsed != nil ? "ここまで" : "経過"
     }
 }
 
@@ -259,7 +259,7 @@ struct TimeValue: View {
             else if let e = state.endsAt { MinuteCountdown(from: .now, to: e, compact: compact) }
             else { Text("進行中") }
         case .run:
-            if let paused = state.pausedElapsed {
+            if state.quiet == true, let end = state.plannedEnd { Text(clockText(end)) } else if let paused = state.pausedElapsed {
                 Text(Duration.seconds(paused).formatted(.time(pattern: paused >= 3600 ? .hourMinute : .minuteSecond)))
             } else if let end = remainingEnd(state) {
                 MinuteCountdown(from: .now, to: end, compact: compact)

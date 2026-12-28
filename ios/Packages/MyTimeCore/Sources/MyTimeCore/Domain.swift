@@ -447,7 +447,7 @@ public extension MTEvent {
     /// 複製した予定に写す extra。中止の印・取り込み元・片づけの記録・回ごとの記録は写さず、詳細スケジュールは未完了に戻す
     func extraForCopy(total: Int, newId: () -> String) -> JSONValue? {
         guard var o = extra?.objectValue else { return nil }
-        for key in ["struck", "struckFrom", "timeTree", "bringChecked", "archivedAt", "cleanupRestoredAt", SubSchedule.doneKey] { o[key] = nil }
+        for key in ["struck", "struckFrom", "timeTree", "bringChecked", "archivedAt", "cleanupRestoredAt", MTEvent.actualsKey, SubSchedule.doneKey] { o[key] = nil }
         let items = SubSchedule.copy(SubSchedule.items(extra), total: total, newId: newId)
         return SubSchedule.write(items, into: .object(o))
     }

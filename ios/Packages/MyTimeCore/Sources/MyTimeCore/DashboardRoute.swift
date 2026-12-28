@@ -43,13 +43,18 @@ extension DashboardBrief {
                                 state: leave <= now ? .passed : .ahead, ref: .event(o.id)))
             }
             guard o.start < d1 else { continue }
-            out.append(Stop(id: "event:\(o.id)", kind: o.event.specType == .meal ? .meal : .event, title: o.title, at: o.start, end: o.end, place: next.place,
-                            spec: o.event.specType, state: o.end <= now ? .passed : o.start <= now ? .current : .ahead, ref: .event(o.id)))
+            // 実際の時間を記録してあれば、その時間で
+            let span = shownSpan(o, now: now)
+            let waiting = o.event.isManualRun && !span.actual && span.start <= now && span.end > now
+            out.append(Stop(id: "event:\(o.id)", kind: o.event.specType == .meal ? .meal : .event, title: o.title, at: span.start, end: span.end, place: next.place,
+                            spec: o.event.specType, state: span.end <= now ? .passed : waiting ? .late : span.start <= now ? .current : .ahead, ref: .event(o.id)))
         }
         for t in tasks {
             let running = t.status == .running
-            guard let at = t.kind == .check ? t.checkAt : t.plannedStart ?? (running ? t.actualStart : nil) else { continue }
-            let end = t.kind == .check ? nil : t.plannedEnd.flatMap { $0 > at ? $0 : nil }
+            // 始めたものは、実際の時間で
+            let span = shownSpan(t, now: now)
+            guard let at = t.kind == .check ? t.checkAt : span?.start ?? t.plannedStart ?? (running ? t.actualStart : nil) else { continue }
+            let end = t.kind == .check ? nil : (span?.end ?? t.plannedEnd).flatMap { $0 > at ? $0 : nil }
             // 前の日からの続きは、いま実行中のものだけ
             guard at < d1, at >= d0 || (running && now >= d0 && now < d1) else { continue }
             let routine = t.specType == .morning || t.isAutoMorning || t.isAutoNight

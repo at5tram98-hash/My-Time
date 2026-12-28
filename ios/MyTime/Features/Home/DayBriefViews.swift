@@ -20,12 +20,14 @@ struct DayBriefContent: View {
         let now = model.now
         let board = model.dayBoard(day, now: now, active: active)
         let shown = HomeLayout(raw: raw).visible(HomeCard.defaults, available: available(board))
+        // 「いますること」と「今日の流れ」が続いているときは、立体と1枚にする
+        let joined = shown.firstIndex(of: HomeCard.focus.rawValue).map { i in shown.firstIndex(of: HomeCard.route.rawValue).map { abs($0 - i) == 1 } ?? false } ?? false
         VStack(spacing: 14) {
             ForEach(rows(shown), id: \.first) { row in
                 if row.count == 2 {
                     HStack(alignment: .top, spacing: 14) { ForEach(row, id: \.self) { card($0, board, now, wide: false) } }
                         .fixedSize(horizontal: false, vertical: true)
-                } else if let id = row.first { card(id, board, now, wide: true) }
+                } else if let id = row.first, !(joined && id == HomeCard.focus.rawValue) { card(id, board, now, wide: true, joined: joined) }
             }
             if shown.isEmpty { AllHiddenCard() }
         }
@@ -59,10 +61,10 @@ struct DayBriefContent: View {
     }
 
     @ViewBuilder
-    private func card(_ id: String, _ board: DayBoard, _ now: EpochMs, wide: Bool) -> some View {
+    private func card(_ id: String, _ board: DayBoard, _ now: EpochMs, wide: Bool, joined: Bool = false) -> some View {
         switch HomeCard(rawValue: id) {
-        case .focus: FocusCard(board: board, now: now)
-        case .route: RouteCard(board: board, now: now)
+        case .focus: if !joined { FocusCard(board: board, now: now) }
+        case .route: RouteCard(board: board, now: now, joined: joined)
         case .leave: if let trip = board.moving { TripCard(board: board, trip: trip, now: now) } else if let t = board.leave, let next = board.brief.next { LeaveCard(board: board, timeline: t, next: next, now: now) }
         case .remind: ReminderCard(board: board)
         case .leftover: LeftoverCard(ids: board.brief.recap?.leftIds ?? [], day: board.brief.day)
@@ -92,9 +94,11 @@ private struct AllHiddenCard: View {
 
 // MARK: - いますること
 
-private struct FocusCard: View {
+struct FocusCard: View {
     var board: DayBoard
     var now: EpochMs
+    /// ほかのカードの中に置くとき（下地と長押しは、置いた側のもの）
+    var bare = false
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @Environment(HomeNavigator.self) private var nav
@@ -143,12 +147,17 @@ private struct FocusCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 24)
         .sensoryFeedback(.success, trigger: feedback)
-        .homeCard(.focus) {
+        .modifier(Shell(bare: bare) {
             if routine == nil, let t = board.transit { TripMenu(trip: t, model: model, router: router) }
             else if routine == nil, let ref = board.brief.focus.ref { RefMenu(ref: ref, model: model, router: router) }
-        }
+        })
+    }
+
+    private struct Shell<Items: View>: ViewModifier {
+        var bare: Bool
+        @ViewBuilder var items: Items
+        func body(content: Content) -> some View { if bare { content } else { content.card(radius: 24).homeCard(.focus) { items } } }
     }
 
     /// 移動中・着いて待っている間
@@ -194,21 +203,26 @@ private struct FocusCard: View {
 
     private func summary(_ f: DashboardBrief.Focus) -> some View {
         let look = lookOf(f)
-        return row(label: look.label, symbol: look.symbol, tint: look.tint, title: f.title, detail: f.detail) {
+        return row(label: look.label, symbol: look.symbol, tint: look.tint, title: f.title, detail: quiet(f) ? f.at.map { "\(model.hm($0))まで" } ?? f.detail : f.detail) {
             if let ring = ringOf(f) {
                 RingGauge(value: ring.share, tint: look.tint, size: 84, line: 9) { RingTime(minutes: ring.minutes, size: 84) }
-            } else { disc(look.symbol, look.tint) }
+            } else if !bare { disc(look.symbol, look.tint) }
         }
     }
 
     private func lookOf(_ f: DashboardBrief.Focus) -> (label: String, symbol: String, tint: Color) {
         let today = board.brief.phase == .today
         switch f.kind {
-        case .running: return ("実行中", "timer", .green)
+        case .running:
+            // していることの名前で（「休憩中」「課題中」）
+            if case .task(let id)? = f.ref, let t = model.tasks.first(where: { $0.id == id }) { return (t.runStyle.doing, t.specType.map { model.specSymbol($0) } ?? "timer", t.specType.map { model.specTint($0) } ?? .green) }
+            return ("実行中", "timer", .green)
         case .resume: return ("途中のタスク", "pause.fill", .orange)
         case .start: return ("いますること", "play.fill", .blue)
         case .leave: return ("出発", "figure.walk", .orange)
-        case .ongoing: return ("いまの予定", "calendar", .indigo)
+        case .ongoing:
+            if case .event(let id)? = f.ref, let o = board.events.first(where: { $0.id == id }), let spec = o.event.specType { return (o.event.runStyle.doing, model.specSymbol(spec), model.occurrenceColor(o)) }
+            return ("いまの予定", "calendar", .indigo)
         case .suggest: return (today ? "いまできること" : "この日にできること", "lightbulb.fill", .blue)
         case .upcoming: return today ? ("次にすること", "clock.fill", .blue) : ("この日のはじまり", "sunrise.fill", .orange)
         case .rest: return (today ? "いま" : "この日", "cup.and.saucer.fill", .teal)
@@ -216,10 +230,20 @@ private struct FocusCard: View {
         }
     }
 
+    /// 休憩・食事などは、残りを数えない
+    private func quiet(_ f: DashboardBrief.Focus) -> Bool {
+        switch (f.kind, f.ref) {
+        case (.running, .task(let id)?): return model.tasks.first { $0.id == id }?.runStyle.clock == .quiet
+        case (.ongoing, .event(let id)?): return board.events.first { $0.id == id }.map { $0.event.specType != nil && $0.event.runStyle.clock == .quiet } ?? false
+        default: return false
+        }
+    }
+
     /// 輪：最中のものは残りの割合、これからのものは最後の1時間で減っていく
     private func ringOf(_ f: DashboardBrief.Focus) -> (minutes: Int, share: Double)? {
         guard board.brief.phase == .today, let at = f.at, at > now else { return nil }
         let left = Int((at - now + MINUTE - 1) / MINUTE)
+        if quiet(f) { return nil }
         switch f.kind {
         case .leave, .upcoming, .start: return (left, Double(left) / 60)
         case .ongoing, .running:
@@ -241,7 +265,7 @@ private struct FocusCard: View {
         let task: MTTask? = { if case .task(let id)? = f.ref { return model.tasks.first { $0.id == id } }; return nil }()
         switch f.kind {
         case .running:
-            if let task { action("完了", "checkmark", .green) { withAnimation(Motion.value) { model.finishTask(task.id) }; feedback += 1 } }
+            if let task { action(task.runStyle.finish, "checkmark", .green, soft: quiet(f)) { withAnimation(Motion.value) { model.finishTask(task.id) }; feedback += 1 } }
         case .start, .resume:
             if let task {
                 if task.kind == .check { action("確認した", "checkmark", .blue) { withAnimation(Motion.value) { model.completeTask(task.id) }; feedback += 1 } }
@@ -258,12 +282,12 @@ private struct FocusCard: View {
         }
     }
 
-    private func action(_ title: String, _ symbol: String, _ tint: Color, run: @escaping () -> Void) -> some View {
+    private func action(_ title: String, _ symbol: String, _ tint: Color, soft: Bool = false, run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Label(title, systemImage: symbol).font(.body.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(tint == .orange ? Color.white : tint.inkOnFill)
+                .foregroundStyle(soft ? tint.deepened : tint == .orange ? Color.white : tint.inkOnFill)
                 .frame(maxWidth: .infinity, minHeight: 46)
-                .background(tint == .orange ? Color.orangeFill : tint, in: Capsule())
+                .background(soft ? tint.opacity(0.14) : tint == .orange ? Color.orangeFill : tint, in: Capsule())
         }
         .buttonStyle(PressableStyle())
     }

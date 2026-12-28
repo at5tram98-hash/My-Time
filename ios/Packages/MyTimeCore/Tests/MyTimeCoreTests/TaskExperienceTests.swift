@@ -113,14 +113,14 @@ final class TaskExperienceTests: XCTestCase {
         var c = MTTask.make(title: "過ぎた", now: base, id: "c")
         c.plannedStart = base - 2 * HOUR; c.plannedEnd = base - HOUR; c.extra = .object(["autoStart": .bool(true)])
         for t in [a, b, c] { try repo.saveTask(t, isNew: true) }
-        XCTAssertEqual(try repo.autoStartTasks(now: now), [])
+        XCTAssertEqual(try repo.autoRunTasks(now: now).started, [])
         now = base + 15 * MINUTE
-        XCTAssertEqual(try repo.autoStartTasks(now: now), ["a"])
+        XCTAssertEqual(try repo.autoRunTasks(now: now).started, ["a"])
         XCTAssertEqual(repo.task("a")?.status, .running)
         XCTAssertEqual(repo.task("a")?.actualStart, base + 10 * MINUTE)
         XCTAssertEqual(repo.task("b")?.status, .notStarted)
         XCTAssertEqual(repo.task("c")?.status, .notStarted)
-        XCTAssertEqual(try repo.autoStartTasks(now: now), [])
+        XCTAssertEqual(try repo.autoRunTasks(now: now).started, [])
         let kinds = taskStartReminders([a], now: base, leadMinutes: 5).map(\.kind)
         XCTAssertEqual(kinds, [.upcoming, .atStart])
     }

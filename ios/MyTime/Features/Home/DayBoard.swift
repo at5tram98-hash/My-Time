@@ -79,7 +79,8 @@ extension AppModel {
         let isToday = time.isSameDay(day, now)
         let own = myEvents(from: time.addDays(day, -1), to: time.addDays(day, 2))
         let brief = DashboardBrief.make(.init(
-            day: day, now: now, events: own, tasks: listTasks, subtasks: subtasks,
+            // 実際の時間を記録した予定は、その時間で「いま」と「次」を決める
+            day: day, now: now, events: own.map { $0.shown(now: now) }, tasks: listTasks, subtasks: subtasks,
             belongings: day >= time.startOfDay(now) ? leftBelongings(on: day, events: own, now: now) : [],
             cleaning: isToday ? CleaningPlan.dueItems(in: cleaning, at: now, time: time) : [],
             wakes: wakeTimes(on: day) + wakeTimes(on: next),
@@ -142,8 +143,10 @@ extension AppModel {
             case (_, .event(let id)):
                 out[s.id] = StopLook(symbol: s.spec.map { specSymbol($0) } ?? "calendar", tint: byId[id].map { occurrenceColor($0) } ?? .blue)
             case (_, .task(let id)):
-                let symbol = s.spec.map { specSymbol($0) } ?? IconMap.symbol(tasks.first { $0.id == id }?.icon)
-                out[s.id] = StopLook(symbol: symbol == "circle" ? "checklist" : symbol, tint: s.spec.map { specTint($0) } ?? .teal)
+                let task = tasks.first { $0.id == id }, symbol = s.spec.map { specSymbol($0) } ?? IconMap.symbol(task?.icon)
+                // 自分で付けた色があれば、それを使う（カレンダー・実行中の画面と同じ）
+                let own = task?.extra?["color"]?.stringValue.map { Color(hex: $0) }
+                out[s.id] = StopLook(symbol: symbol == "circle" ? "checklist" : symbol, tint: own ?? s.spec.map { specTint($0) } ?? .teal)
             }
         }
         return out

@@ -730,7 +730,7 @@ struct AgendaList: View {
     var body: some View {
         let total = days + more
         let to = model.time.addDays(from, total)
-        let occ = model.visibleEvents(from: from, to: to, includeStruck: true)
+        let occ = model.visibleEvents(from: from, to: to, includeStruck: true).map { $0.shown(now: now) }
         let dayList = (0..<total).map { model.time.addDays(from, $0) }
         let allEmpty = hideEmpty && dayList.allSatisfy { items(on: $0, occ: occ).isEmpty }
         ScrollViewReader { proxy in
@@ -816,10 +816,8 @@ struct AgendaList: View {
         if !others.isEmpty { out.append(.others(others)) }
         for t in model.listTasks {
             if t.kind == .do {
-                let spans = taskTimeSpans(t, now: now)
-                let relevant = spans.last(where: { $0.start < d1 && max($0.end, $0.start + MINUTE) > d })
-                if let relevant { out.append(.task(t, max(d, relevant.start))) }
-                else if let onDay = t.onDay, onDay >= d, onDay < d1 { out.append(.task(t, onDay)) }
+                if let relevant = shownSpan(t, now: now), relevant.start < d1, relevant.end > d { out.append(.task(t, max(d, relevant.start))) }
+                else if t.plannedStart == nil, t.actualStart == nil, let onDay = t.onDay, onDay >= d, onDay < d1 { out.append(.task(t, onDay)) }
             }
             else if t.kind == .check, let c = t.checkAt, c >= d, c < d1 { out.append(.task(t, c)) }
             if let due = t.deadline, due >= d, due < d1, !t.isDone { out.append(.due(t, due)) }
@@ -966,9 +964,16 @@ struct AgendaList: View {
                         if t.kind == .check {
                             Text("\(model.hm(at)) 確認").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         } else {
-                            ForEach(taskTimeSpans(t, now: now)) { span in
-                                Text("\(span.source == .actual ? "実績" : "予定") \(model.hm(span.start))〜\(model.hm(span.source == .planned && t.specType == .morning ? (model.shownEnd(t) ?? span.end) : span.end))")
-                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            // 始めたら実際の時間。予定と違うときだけ、もとの時刻を添える
+                            if let span = shownSpan(t, now: now) {
+                                let end = !span.actual && t.specType == .morning ? model.shownEnd(t) ?? span.end : span.end
+                                HStack(spacing: 6) {
+                                    Text("\(model.hm(span.start))〜\(model.hm(end))")
+                                    if span.actual, let s = t.plannedStart, let e = t.plannedEnd, abs(s - span.start) >= 5 * MINUTE || abs(e - span.end) >= 5 * MINUTE {
+                                        Text("予定 \(model.hm(s))〜\(model.hm(e))").foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                     }

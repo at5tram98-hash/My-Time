@@ -279,7 +279,7 @@ struct WeekTimeline: View {
         // 並ぶ日をまとめて1回だけ展開し、1日分はそこから切り出す
         if cache.days.isEmpty || d < base || d >= model.time.addDays(base, columns) { _ = model.visibleEvents(from: base, to: model.time.addDays(base, columns)) }
         let events = model.visibleEvents(from: d, to: model.time.addDays(d, 1), includeStruck: true)
-        let list = items(d, events: events)
+        let list = items(d, events: beta ? events : events.map { $0.shown(now: now) })
         let timed = list.map { TimedItem(id: $0.id, start: $0.start, end: $0.end) }
         let laid = layoutDay(timed, day: d, minMinutes: beta ? 1 : 15, time: model.time)
         let placed = Dictionary(laid.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -301,7 +301,8 @@ struct WeekTimeline: View {
             if beta && t.specType == .morning && t.isArchived { continue }
             if t.kind == .do && !beta {
                 // 前の札（予定の時間に1枚）
-                if let s = t.plannedStart, s < d1, let p = t.plannedEnd, p > d - DAY, let e = model.shownEnd(t), e > d {
+                let span = shownSpan(t, now: now)
+                if let s = span?.start, s < d1, let p = span?.end, p > d - DAY, let e = span?.actual == true ? p : model.shownEnd(t), e > d {
                     out.append(Item(id: "t:\(t.id)", title: model.shownTitle(t), start: max(s, d), end: min(e, d1), color: t.extra?["color"]?.stringValue.map { Color(hex: $0) } ?? .accentColor, isEvent: false, done: t.isDone, pending: false, open: .task(t.id), symbol: IconMap.symbol(t.icon), sub: PlaceValue(t.extra?["place"])?.name))
                 }
             } else if t.kind == .do {

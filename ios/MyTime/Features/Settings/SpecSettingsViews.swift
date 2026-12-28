@@ -108,13 +108,8 @@ struct SpecSettingsView: View {
                     Text("毎日").tag(Optional("daily")); Text("毎週").tag(Optional("weekly")); Text("毎月").tag(Optional("monthly"))
                 }
                 if !def.isEvent && type != .morning && type != .cleaning {
-                    Toggle(isOn: $s.autoStart) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("時刻になったら自動で開始")
-                            Text("開始の時刻に実行中にします（タスクごとに変えられます）").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .tint(.green)
+                    Toggle("自動で開始", isOn: Binding(get: { s.startsItself(type) }, set: { s.autoStart = $0 })).tint(.green)
+                    Toggle("自動で完了", isOn: Binding(get: { s.endsItself(type) }, set: { s.autoEnd = $0 })).tint(.green)
                 }
                 Picker("カレンダーへの表示", selection: $s.calendarDisplay) {
                     Text("ふつう").tag("normal"); Text("薄く").tag("quiet"); Text("出さない").tag("hidden")

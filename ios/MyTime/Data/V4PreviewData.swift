@@ -106,6 +106,52 @@ enum V4PreviewData {
         model.reload()
     }
 
+    /// いまを中心にした1日（10.6）：遅れて始めたタスク → 食事 → 授業 → いま（種類を選ぶ）→ 移動 → 予定 → タスク
+    @MainActor
+    static func installLiveDay(in model: AppModel, scene: String) throws {
+        let now = model.now, base = now / MINUTE * MINUTE, repo = model.repo
+        func extra(_ type: String?, _ color: String, _ more: [String: JSONValue] = [:]) -> JSONValue {
+            var x = more; x["color"] = .string(color)
+            if let type { x["spec"] = .object(["type": .string(type), "details": .object([:])]) }
+            return .object(x)
+        }
+        func task(_ id: String, _ title: String, _ type: String?, _ color: String, _ a: Int, _ b: Int) -> MTTask {
+            var t = MTTask.make(title: title, now: now - DAY, id: "day-" + id)
+            t.plannedStart = base + EpochMs(a) * MINUTE; t.plannedEnd = base + EpochMs(b) * MINUTE; t.extra = extra(type, color)
+            if let type = type.flatMap(SpecTypeId.init) { t.icon = model.specSymbol(type) }
+            return t
+        }
+        func event(_ id: String, _ title: String, _ type: String?, _ color: String, _ a: Int, _ b: Int, _ more: [String: JSONValue] = [:]) throws {
+            var e = MTEvent.make(title: title, calendarId: MTCalendar.selfId, start: base + EpochMs(a) * MINUTE, end: base + EpochMs(b) * MINUTE, now: now, id: "day-" + id)
+            e.extra = extra(type, color, more); try repo.saveEvent(e, isNew: true)
+        }
+        var late = task("late", "統計のレポート", "report", "#5E5CE6", -270, -210)
+        late = try applyTaskAction(late, .start, at: base - 245 * MINUTE).task
+        late = try applyTaskAction(late, .finish, at: base - 178 * MINUTE).task
+        try repo.saveTask(late, isNew: true)
+        try repo.saveTask(task("lunch", "昼食", "lunch", "#FF9F0A", -170, -130), isNew: true)
+        try event("class", "グローバル経済", "class", "#0A84FF", -110, -20)
+        // いま。移動は、出発した直後の予定として置く
+        let type = SpecTypeId(rawValue: scene)
+        let legs = [TravelLeg(id: "l1", mode: .walk, from: "自宅", to: "北大路駅", departMin: -40, arriveMin: -32),
+                    TravelLeg(id: "l2", mode: .train, from: "北大路駅", to: "四条駅", line: "烏丸線", departMin: -30, arriveMin: -8),
+                    TravelLeg(id: "l3", mode: .walk, from: "四条駅", to: "四条のカフェ", departMin: -6, arriveMin: 0)]
+        let trip = TravelPlan.write(legs, into: .object(["place": .object(["name": .string("四条のカフェ")])])).objectValue ?? [:]
+        let ahead = scene == "moving" ? 24 : 95
+        if let type, SPEC_BY_ID[type]?.isEvent == true { try event("now", SPEC_BY_ID[type]?.name ?? "予定", scene, "#BF5AF2", -10, 32) }
+        else if let type {
+            var t = task("now", type == .nap ? "休憩" : SPEC_BY_ID[type]?.name ?? "タスク", scene, "#30D158", -10, 32)
+            if !t.isAutoStart { t = try applyTaskAction(t, .start, at: base - 10 * MINUTE).task }
+            try repo.saveTask(t, isNew: true)
+        }
+        try event("meet", "ゼミの打ち合わせ", "meeting", "#FF375F", ahead, ahead + 60, trip)
+        var pill = MTTask.make(title: "薬", kind: .check, now: now, id: "day-pill")
+        pill.checkAt = base + EpochMs(ahead + 10) * MINUTE; pill.extra = extra("medicine", "#FF453A")
+        try repo.saveTask(pill, isNew: true)
+        try repo.saveTask(task("draft", "発表の下書き", "presentation", "#5E5CE6", ahead + 75, ahead + 135), isNew: true)
+        model.reload()
+    }
+
     /// 集中モード（Device Control）：3分前に始まる予定だったタスク
     @MainActor
     static func installFocus(in model: AppModel, soon: Bool = false) throws {

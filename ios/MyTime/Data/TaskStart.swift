@@ -31,7 +31,8 @@ extension AppModel {
                 try self.repo.taskAction(t.id, resume ? .resume : .start)
             }
             // 始めたら、そのまま実行中の画面へ（夜の準備は、工程の画面があるので開かない）
-            if ok, !t.isAutoNight { router?.openRunning(taskId: t.id) }
+            // 休憩・食事など数えないものは、始めても画面を出さない
+            if ok, !t.isAutoNight, t.runStyle.clock != .quiet { router?.openRunning(taskId: t.id) }
         }
     }
 
@@ -47,21 +48,5 @@ extension AppModel {
             if lock { await FocusMode.shared.requestAccess() } else { _ = await TaskAlarms.requestAuthorization() }
             scheduleNotifications()
         }
-    }
-
-    /// 自動で開始するタスクのうち、開始の時刻になったものを始める（開始の記録は開始の時刻）。始めた最初のタスクの ID を返す
-    @MainActor
-    @discardableResult
-    func autoStartDueTasks() -> String? {
-        let due = tasks.contains { t in
-            t.isAutoStart && t.status == .notStarted && (t.plannedStart.map { $0 <= now } ?? false) && (t.plannedEnd ?? .max) > now
-        }
-        guard due else { return nil }
-        var ids: [String] = []
-        let ok = perform { ids = try repo.autoStartTasks(now: now) }
-        if ok, let first = ids.first, let t = tasks.first(where: { $0.id == first }) {
-            toast = Toast(text: ids.count > 1 ? "「\(t.title)」ほか\(ids.count - 1)件を自動で開始しました" : "「\(t.title)」を自動で開始しました", undo: nil)
-        }
-        return ok ? ids.first : nil
     }
 }

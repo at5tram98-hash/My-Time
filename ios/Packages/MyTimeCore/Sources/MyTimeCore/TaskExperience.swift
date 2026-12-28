@@ -55,11 +55,6 @@ public struct TaskStartReminder: Equatable, Sendable, Identifiable {
 
 /// The chosen advance notices, one start notice and one missing-start notice per planned occurrence.
 /// Stable IDs and absolute dates prevent foreground refreshes from creating a repeating nag.
-extension MTTask {
-    /// 時刻になったら自動で開始するタスク（extra.autoStart）
-    public var isAutoStart: Bool { extra?["autoStart"]?.boolValue == true }
-}
-
 /// 予定・タスクごとに選んだ通知（extra.notifies。何分前か、0は「ちょうど」）。早い順・重複なし。
 /// 選んでいなければ nil（既定に従う）、空なら「通知なし」
 public func chosenNoticeLeads(_ extra: JSONValue?) -> [Int]? {

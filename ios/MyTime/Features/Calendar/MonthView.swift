@@ -275,7 +275,7 @@ struct MonthView: View {
         let key = "\(model.departureRevision)|\(showRoutine)|\(Prefs.hideOthers)|\(Prefs.minimizeOthers)|\(model.now / MINUTE)"
         if cache.key != key { cache.key = key; cache.months = [:] }
         if let hit = cache.months[offset] { return hit }
-        let events = model.visibleEvents(from: first, to: last, includeStruck: true)
+        let events = model.visibleEvents(from: first, to: last, includeStruck: true).map { $0.shown(now: model.now) }
         var byDay: [EpochMs: [CellItem]] = [:]
         for o in events {
             var d = model.time.startOfDay(max(o.start, first))
@@ -286,7 +286,7 @@ struct MonthView: View {
         // 毎日の朝・夜・持ち物チェック（自動で置く生活のタスク）は既定で月には出さない（日・週で見る）
         for t in model.listTasks {
             if !showRoutine, t.isAutoMorning || t.isAutoNight || t.specType == .morning || t.specType == .belongings { continue }
-            if let span = taskTimeSpans(t, now: model.now).last {
+            if let span = shownSpan(t, now: model.now) {
                 var day = model.time.startOfDay(max(first, span.start))
                 let end = min(last, max(span.end, span.start + MINUTE))
                 while day < end {

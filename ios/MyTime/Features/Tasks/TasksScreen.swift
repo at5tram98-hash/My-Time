@@ -350,7 +350,7 @@ struct TasksScreen: View {
             .accessibilityLabel("今日のタスク \(today.count)件中 \(done)件完了")
             VStack(alignment: .leading, spacing: 2) {
                 if let t = next {
-                    Text(t.status == .running ? "実行中" : "次にやること").font(.caption.weight(.semibold)).foregroundStyle(t.status == .running ? .green : .secondary)
+                    Text(t.status == .running ? t.runStyle.doing : "次にやること").font(.caption.weight(.semibold)).foregroundStyle(t.status == .running ? .green : .secondary)
                     Text(t.displayTitle(beta: beta)).font(.body.weight(.semibold)).lineLimit(1)
                     if let s = t.plannedStart {
                         HStack(spacing: 6) {
@@ -406,10 +406,11 @@ struct TasksScreen: View {
     /// 次のタスクの「あと○分で開始」「終わりまで○分」
     private func nextRemain(_ t: MTTask) -> String? {
         let now = model.now
-        if t.status == .running, let e = t.plannedEnd, e > now { return "残り\(lateText(Int((e - now) / MINUTE) + 1))" }
+        if t.status == .running, t.runStyle.clock == .quiet { return nil }
+        if t.status == .running, let e = expectedEnd(t), e > now { return "残り\(lateText(Int((e - now) / MINUTE) + 1))" }
         if let s = t.plannedStart, s > now, s - now < 6 * 60 * MINUTE { return "あと\(lateText(Int((s - now) / MINUTE) + 1))" }
         // 実行中で予定の終わりを過ぎた・始める時刻を過ぎてまだ始めていない（同じ日のうち）
-        if t.status == .running, let e = t.plannedEnd, e <= now { return "\(lateText(max(1, Int((now - e) / MINUTE))))超過" }
+        if t.status == .running, let e = expectedEnd(t), e <= now { return "\(lateText(max(1, Int((now - e) / MINUTE))))超過" }
         if t.status == .notStarted, let s = t.plannedStart, s <= now, now - s < DAY, model.time.isSameDay(s, now) { return "\(lateText(max(1, Int((now - s) / MINUTE))))おくれ" }
         return nil
     }

@@ -203,7 +203,7 @@ final class Router {
         guard let t = model.tasks.first(where: { $0.id == taskId }), t.status == .running else { return }
         guard t.specType == .morning else {
             // 清掃・夜の準備は、工程の画面がある
-            if t.specType != .cleaning && !t.isAutoNight { openRunning(taskId: t.id) }
+            if t.specType != .cleaning && !t.isAutoNight && t.runStyle.clock != .quiet { openRunning(taskId: t.id) }
             return
         }
         if model.morning.active == nil && !model.startMorning(taskID: t.id) { return }

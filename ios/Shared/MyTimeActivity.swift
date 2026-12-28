@@ -71,6 +71,8 @@ struct MyTimeActivityAttributes: ActivityAttributes {
         var plannedEnd: Date? = nil
         /// 一時停止・再開のボタンを出すか
         var canPause: Bool? = nil
+        /// 数えない種類（休憩・食事など）。終わる時刻だけを出す（10.6）
+        var quiet: Bool? = nil
     }
 
     /// 移動の1区間

@@ -208,6 +208,11 @@ struct EventDetailView: View {
                             .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
+                // 実際の時間（ずれたときだけ押す。カレンダーは、押した時刻で出る）
+                if !ev.allDay && !struck && !model.isOtherPerson(ev.calendarId) {
+                    let o = EventOccurrence(id: occurrenceId, event: ev, start: start, end: end)
+                    ActualTimes(occurrence: o, tint: tint, now: now)
+                }
                 // 同じ時間の自分の予定・タスク（入力の画面と同じ決まり。中止した予定・ほかの人の予定では出さない）
                 if !ev.allDay && !struck && !model.isOtherPerson(ev.calendarId), end > now,
                    let c = ScheduleConflicts.summary(model.conflicts(start: start, end: end, excludingEvent: ev.id), time: model.time) {

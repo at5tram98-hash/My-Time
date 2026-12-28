@@ -89,6 +89,8 @@ struct EditorView: View {
     @State private var lockPicked = false
     /// 時刻になったら自動で開始する（種類の設定が既定。タスクごとに選べる）
     @State private var autoStart = false
+    /// 終わりの時刻に自動で完了にする。予定では、この2つをまとめて「時刻どおり」にする
+    @State private var autoEnd = false
     /// シフトの勤務先と調整中（新しいシフトは最初から調整中）
     @State private var employerId: String?
     @State private var shiftPending = true
@@ -337,7 +339,7 @@ struct EditorView: View {
         switch p {
         case .main: return false
         case .place: return place != nil || travel != nil
-        case .alert: return notifies.sorted() != defaultNotifies || (kind == .task && (alarm || autoStart)) || lockPhone
+        case .alert: return notifies.sorted() != defaultNotifies || (kind == .task && (alarm || autoStart != style.autoStart || autoEnd != style.autoEnd)) || (kind == .event && !autoStart && !allDay) || lockPhone
         case .belongings: return !bring.isEmpty
         case .detail: return hasSpecial || (isShiftKind && employerId != nil) || (kind == .task && hasDeadline)
         case .more: return color != nil || !meetingUrl.isEmpty || !links.isEmpty || (kind == .event ? hideAfterEnd : !category.isEmpty || flagged || taskCalendarId != nil)
@@ -392,8 +394,16 @@ struct EditorView: View {
         return bring.count == 1 ? first.name : "\(first.name) ほか\(bring.count - 1)点"
     }
 
+    /// 種類の決まり（始まり方・終わり方）
+    private var style: RunStyle { RunStyle.of(spec, isEvent: kind == .event) }
+    private var autoSummary: String? {
+        if kind == .event { return autoStart || allDay ? nil : "自分で開始" }
+        guard hasTime, !isCheck else { return nil }
+        return autoStart && autoEnd && !lockPhone ? "自動" : autoStart ? "自動で開始" : autoEnd && !lockPhone ? "自動で完了" : nil
+    }
+
     private var alertSummary: String {
-        [notifies.isEmpty ? "通知なし" : notifySummary, kind == .task && alarm ? "アラーム" : nil, lockPhone ? "ロック" : nil, kind == .task && autoStart ? "自動で開始" : nil]
+        [notifies.isEmpty ? "通知なし" : notifySummary, kind == .task && alarm ? "アラーム" : nil, lockPhone ? "ロック" : nil, autoSummary]
             .compactMap { $0 }.joined(separator: "・")
     }
 
@@ -575,21 +585,38 @@ struct EditorView: View {
                 if lockPhone { DeviceControlLink() }
             }
             if kind == .task && hasTime && !isCheck {
-                Toggle(isOn: $autoStart.animation(.snappy)) {
-                    HStack(spacing: 12) {
-                        RowIcon(symbol: "play.circle.fill", tint: .green)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("自動で開始")
-                            if autoStart { Text("\(hm(start))に実行中にします").font(.caption).foregroundStyle(.green) }
-                        }
-                    }
-                }
-                .tint(.green)
-                .accessibilityIdentifier("editor.autoStart")
+                autoRow("自動で開始", "play.circle.fill", on: $autoStart, note: autoStart ? "\(hm(start))に始まります" : nil).accessibilityIdentifier("editor.autoStart")
+                // ロックは「作業完了」でだけ終える
+                autoRow("自動で完了", "checkmark.circle.fill", on: lockPhone ? .constant(false) : $autoEnd, note: lockPhone ? "ロック中は「作業完了」で終えます" : autoEnd ? "\(hm(end))に終わります" : nil)
+                    .disabled(lockPhone).accessibilityIdentifier("editor.autoEnd")
+            } else if kind == .event && !allDay {
+                autoRow("時刻どおりに始めて終える", "clock.badge.checkmark.fill", on: Binding(get: { autoStart }, set: { autoStart = $0; autoEnd = $0 }),
+                        note: autoStart ? nil : "自分で押した時刻をカレンダーに出します").accessibilityIdentifier("editor.autoRun")
             }
         } footer: {
             if kind == .task && !hasTime && !isCheck { Text("時刻を決めると、アラーム・ロック・自動で開始も選べます。") }
         }
+    }
+
+    private func autoRow(_ title: String, _ symbol: String, on: Binding<Bool>, note: String?) -> some View {
+        Toggle(isOn: on.animation(.snappy)) {
+            HStack(spacing: 12) {
+                RowIcon(symbol: symbol, tint: .green)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                    if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        .tint(.green)
+    }
+
+    /// 種類を選んだときの、始まり方・終わり方
+    private func applyStyle(_ type: SpecTypeId?) {
+        guard kind == .task else { autoStart = true; autoEnd = true; return }
+        let st = type.map { model.specSetting($0) }
+        autoStart = type.flatMap { st?.startsItself($0) } ?? RunStyle.of(nil).autoStart
+        autoEnd = type.flatMap { st?.endsItself($0) } ?? RunStyle.of(nil).autoEnd
     }
 
     /// バイトのシフトか（種類が勤務シフト、またはアルバイトのカレンダー）
@@ -1049,6 +1076,7 @@ struct EditorView: View {
             spec = nil; autoSpec = nil
             autoDetect(title)
         }
+        applyStyle(spec)
     }
 
     private func shiftDay(_ n: Int) {
@@ -1115,6 +1143,7 @@ struct EditorView: View {
         let asTask = d.map { $0.id.isMeal || $0.id == .bath || $0.id == .medicine } ?? false
         func turn(_ k: EditorSeed.Kind) {
             withAnimation(.snappy) { kind = k; if !notifiesChanged { notifies = defaultNotifies; initialNotifies = notifies } }
+            applyStyle(spec)
         }
         if asTask, kind == .event, !kindPicked, fitsTask {
             turn(.task); kindSwitched = true
@@ -1128,7 +1157,7 @@ struct EditorView: View {
             spec = d?.id
             if kind == .task { icon = d.map { model.specSymbol($0.id) } ?? "book" }
         }
-        if kind == .task { autoStart = d.map { model.specSetting($0.id).autoStart } ?? false }
+        applyStyle(d?.id)
         if let d, d.isEvent == (kind == .event) {
             if kind == .task { isCheck = d.isCheck }
             // なぞって決めた長さは変えない
@@ -1160,7 +1189,7 @@ struct EditorView: View {
         } else if autoDeadline { hasDeadline = false; autoDeadline = false }
         // 種類ごとの設定の既定（所要時間・通知・繰り返し）
         let st = model.specSetting(d.id)
-        if kind == .task { autoStart = st.autoStart }
+        applyStyle(d.id)
         if let m = st.defaultMinutes { end = start.addingTimeInterval(TimeInterval(m * 60)) }
         if let n = st.notifyBefore { notifies = [n] }
         switch st.repeatRule {
@@ -1300,7 +1329,13 @@ struct EditorView: View {
         color = extra?["color"]?.stringValue
         alarm = extra?["alarm"]?.boolValue ?? false
         lockPhone = extra?["lockPhone"]?.boolValue ?? false
-        autoStart = extra?["autoStart"]?.boolValue ?? false
+        // 1件ごとに決めてあればそれ、無ければ種類の決まり
+        if kind == .event { autoStart = extra?["manualRun"]?.boolValue != true; autoEnd = autoStart }
+        else {
+            let type = extra?["spec"]?["type"]?.stringValue.flatMap(SpecTypeId.init)
+            autoStart = extra?["autoStart"]?.boolValue ?? RunStyle.of(type).autoStart
+            autoEnd = extra?["autoEnd"]?.boolValue ?? RunStyle.of(type).autoEnd
+        }
         details = extra?["spec"]?["details"]?.objectValue ?? [:]
         // 持ち物は1か所に：以前の種類の項目（授業・通院の「持ち物」、旅行の「持ち物」）もここへまとめる
         bring = model.belongingsSelection(source: kind == .event ? "event:\(event.id)" : "task:\(task.id)")
@@ -1315,7 +1350,7 @@ struct EditorView: View {
         [title, notes, spec?.rawValue ?? "", details.keys.sorted().map { "\($0)=\(String(describing: details[$0]))" }.joined(separator: ","), "\(start.timeIntervalSince1970)", "\(end.timeIntervalSince1970)", "\(hasTime)", "\(hasDate)", "\(allDay)", "\(isCheck)",
          "\(hasDeadline)", "\(deadline.timeIntervalSince1970)", "\(estimate)", "\(hasEstimate)", calendarId, "\(String(describing: rule))", place?.name ?? "", "\(travel ?? -1)",
          "\(notifies)", meetingUrl, "\(links.map { $0.title + $0.url })", color ?? "", category, hideAfterEnd ? "1" : "0", subjectName, room, flagged ? "1" : "0", icon,
-         alarm ? "1" : "0", autoStart ? "1" : "0", lockPhone ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", studioValues.keys.sorted().map { "\($0)=\(String(describing: studioValues[$0]))" }.joined(separator: ","), taskCalendarId ?? "", place?.address ?? "", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
+         alarm ? "1" : "0", autoStart ? "1" : "0", autoEnd ? "1" : "0", lockPhone ? "1" : "0", employerId ?? "", shiftPending ? "1" : "0", studioId ?? "", studioValues.keys.sorted().map { "\($0)=\(String(describing: studioValues[$0]))" }.joined(separator: ","), taskCalendarId ?? "", place?.address ?? "", bring.map { $0.id + ":" + $0.name }.joined(separator: "|"), "\(includeWorkplaceBring)", "\(kind)"].joined(separator: "|")
     }
     private var hasChanges: Bool { loaded && !initialSignature.isEmpty && signature != initialSignature }
 
@@ -1332,6 +1367,7 @@ struct EditorView: View {
         start = model.time.date(base)
         end = model.time.date(seed.end ?? base + HOUR)
         spec = seed.spec
+        applyStyle(spec)
         specPicked = seed.spec != nil
         if let t = seed.title, !t.isEmpty { title = t }
         if let id = seed.taskId, let t = model.tasks.first(where: { $0.id == id }) {
@@ -1426,7 +1462,11 @@ struct EditorView: View {
         // 外したことは false で残す（既定をもう一度入れないため）。前からあるタスクに、触っていない項目は足さない
         func startValue(_ on: Bool, _ key: String) -> JSONValue? { on ? .bool(true) : isNew || old?[key] != nil ? .bool(false) : nil }
         extra["alarm"] = kind == .task ? startValue(alarm, "alarm") : nil
-        extra["autoStart"] = kind == .task && autoStart && hasTime && !isCheck ? .bool(true) : nil
+        // 種類の決まりと同じなら書かない（あとで種類を変えたとき、その種類の決まりに従う）
+        func autoValue(_ on: Bool, _ usual: Bool, _ key: String) -> JSONValue? { kind == .task && !isCheck && (on != usual || old?[key] != nil) ? .bool(on) : nil }
+        extra["autoStart"] = autoValue(autoStart, style.autoStart, "autoStart")
+        extra["autoEnd"] = autoValue(autoEnd, style.autoEnd, "autoEnd")
+        extra["manualRun"] = kind == .event && !allDay && !autoStart ? .bool(true) : nil
         extra["lockPhone"] = kind == .task ? (isCheck ? nil : startValue(lockPhone, "lockPhone")) : lockPhone && !allDay ? .bool(true) : nil
         extra["bring"] = .array(bring.map { .string($0.name) })
         extra["belongingIDs"] = .array(bring.map { .string($0.id) })

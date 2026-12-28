@@ -104,12 +104,30 @@ enum NotificationScheduler {
             let missing = reminder.kind == .missingStart
             let atStart = reminder.kind == .atStart
             let ahead = Int((reminder.scheduledStart - reminder.at) / MINUTE)
+            // 自動で始まるものは、押すように言わない。休憩・食事など数えないものは、選んでいなければ前もっての通知も出さない
+            if task.isAutoStart {
+                if ahead > 0, task.runStyle.clock == .quiet, chosenNoticeLeads(task.extra) == nil { continue }
+                let until = task.plannedEnd.map { "\(time.hm($0))まで" } ?? ""
+                out.append(Plan(id: reminder.id, title: task.title, body: atStart ? until : range(reminder.scheduledStart, task.plannedEnd ?? reminder.scheduledStart),
+                                at: reminder.at, subtitle: atStart ? "\(task.runStyle.doing)に入りました" : soon(ahead, "開始"),
+                                calendarID: task.calendarId ?? MTCalendar.selfId))
+                continue
+            }
             out.append(Plan(id: reminder.id, title: task.title,
                             body: missing ? "開始がまだ記録されていません。今から開始するか、実際に始めた時刻を入力できます。"
                                 : atStart ? "開始の時刻です。開始すると作業時間を記録します。"
                                 : "\(time.hm(reminder.scheduledStart))に開始予定。開始すると作業時間を記録します。",
                             at: reminder.at, subtitle: missing ? "開始の確認" : atStart ? "開始の時刻です" : soon(ahead, "開始"),
                             calendarID: task.calendarId ?? MTCalendar.selfId))
+        }
+        // 休憩の終わり（自動で完了するもの）。次の予定があれば添える
+        for t in tasks where t.isAutoEnd && !t.isDone && !t.isCancelled && !t.isArchived && (t.specType == .nap || t.specType == .leisure) {
+            guard let end = t.plannedEnd, end > now, t.isAutoStart || t.status == .running else { continue }
+            let task = tasks.filter { $0.kind == .do && !$0.isDone && !$0.isCancelled && $0.id != t.id }.compactMap { n in n.plannedStart.map { (at: $0, title: n.title) } }
+            let event = events.filter { !$0.event.allDay && !$0.isStruck }.map { (at: $0.start, title: $0.title) }
+            let next = (task + event).filter { $0.at >= end && $0.at < end + 3 * HOUR }.min { $0.at < $1.at }
+            out.append(Plan(id: "restend:\(t.id)", title: "\(t.title)は終わりです", body: next.map { "次は\(time.hm($0.at)) \($0.title)" } ?? "おつかれさまでした",
+                            at: end, subtitle: "", calendarID: t.calendarId ?? MTCalendar.selfId))
         }
         for t in tasks where !t.isDone && !t.isCancelled && !t.isArchived {
             let calendarID = t.calendarId ?? MTCalendar.selfId

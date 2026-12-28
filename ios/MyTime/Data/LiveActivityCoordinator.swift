@@ -756,21 +756,23 @@ final class LiveActivityCoordinator {
             // 予定の終わりが先にあるときは、残りを数える（実行中の画面と同じ決まり）
             let begun = t.actualStart ?? now - worked
             var ends: EpochMs?
-            if !paused, let e = t.plannedEnd, e > now, begun < e, (t.plannedStart ?? 0) <= now { ends = e }
+            let style = t.runStyle, quiet = style.clock == .quiet && t.plannedEnd != nil
+            let plannedEnd = expectedEnd(t)
+            if !paused, let e = plannedEnd, e > now, begun < e, (t.plannedStart ?? 0) <= now { ends = e }
             // 予定の終わりを過ぎても続けているときは「延長」と分かるように
-            let over = (t.plannedEnd.map { $0 < now } ?? false)
+            let over = (plannedEnd.map { $0 < now } ?? false)
             let locked = focusing?.id.hasPrefix("task:\(t.id)@") == true
-            let status: String = paused ? "一時停止中" : over ? "予定より延長" : locked ? "集中モード" : (study ? "集中" : "実行中")
+            let status: String = paused ? "一時停止中" : over ? "予定より延長" : locked ? "集中モード" : style.doing
             let tint: String = locked ? "#FF375F" : study ? "#5E5CE6" : "#34C759"
-            let symbol: String = locked ? "lock.fill" : study ? "book.fill" : "checklist"
+            let symbol: String = locked ? "lock.fill" : t.specType.map { model.specSymbol($0) } ?? (study ? "book.fill" : "checklist")
             let title: String = privacy ? (study ? "勉強" : "タスク") : t.title
             out.append(Item(
                 candidate: LiveCandidate(id: "task:\(t.id)", kind: kind, showFrom: now - MINUTE, showUntil: until, start: t.plannedStart ?? now, priority: locked ? 90 : nil),
-                content: .init(title: title, headline: nil, detail: t.plannedEnd.map { "\(time.hm($0))までの予定" },
+                content: .init(title: title, headline: nil, detail: quiet ? nil : plannedEnd.map { "\(time.hm($0))までの予定" },
                                elapsedFrom: date(now - worked), pausedElapsed: paused ? Double(worked) / 1000 : nil, status: status,
                                tint: tint, symbol: symbol, url: locked ? "mytime://focus" : "mytime://running/\(t.id)", canComplete: false,
-                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over, kindName: locked ? "集中モード" : nil,
-                               layout: "running", startedAt: date(max(begun, t.plannedStart ?? begun)), plannedEnd: ends.map(date), canPause: !locked),
+                               token: privacy ? nil : t.id, compactLeading: privacy ? nil : Self.short(t.title, 4), phase: "run", overrun: over, kindName: locked ? "集中モード" : style.doing,
+                               layout: "running", startedAt: date(max(begun, t.plannedStart ?? begun)), plannedEnd: ends.map(date), canPause: !locked && !quiet, quiet: quiet && ends != nil),
                 staleAt: ends ?? until))
         }
 

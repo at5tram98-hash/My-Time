@@ -23,9 +23,9 @@ public enum ConversionRule {
     static let key = "convertedFrom"
     /// 予定にだけ意味がある項目（タスクにするときは控えへ回す）
     static let eventOnly = ["struck", "struckFrom", "timeTree", "bringChecked", "allDay", "subSchedule", SubSchedule.doneKey, "shiftPending",
-                            "archivedAt", "cleanupRestoredAt", "includeWorkplaceBelongings", key]
+                            "archivedAt", "cleanupRestoredAt", "includeWorkplaceBelongings", "manualRun", MTEvent.actualsKey, key]
     /// タスクにだけ意味がある項目（予定にするときは控えへ回す）
-    static let taskOnly = ["onDay", "autoStart", "alarm", "dependsOn", "cancelled", "archivedAt", "cleanupRestoredAt", "fixed", key]
+    static let taskOnly = ["onDay", "autoStart", "autoEnd", "alarm", "dependsOn", "cancelled", "archivedAt", "cleanupRestoredAt", "fixed", key]
     /// 変換した相手へ付け替えた印（元に戻す変換で使う）
     static let linkKey = "convertedLink"
 

@@ -73,6 +73,9 @@ struct RunItem {
     /// この後の予定・タスク
     var following: (title: String, at: EpochMs)?
 
+    /// 種類の決まり（時計・言葉）
+    var style: RunStyle
+
     var isPaused: Bool { task?.status == .paused }
 
     /// 終わりの時刻に向けて数えるか（終わりを過ぎてから始めた・予定より前に始めたタスクは、経過だけを出す）
@@ -135,16 +138,17 @@ extension AppModel {
             steps += subtasks(of: t.id).map { RunItem.Step(id: $0.id, title: $0.title, done: $0.done, source: .subtask) }
             return RunItem(target: target, title: t.title, symbol: t.specType.map { specSymbol($0) } ?? IconMap.symbol(t.icon),
                            tint: tint,
-                           start: t.plannedStart, end: t.plannedEnd, place: t.extra?["place"]?["name"]?.stringValue, notes: t.notes,
-                           bring: belongingsSelection(source: "task:\(t.id)").map(\.name), steps: steps, task: t, following: later)
+                           // 遅れて始めた分だけ、終わりも後ろへ（カレンダーと同じ）
+                           start: t.plannedStart, end: expectedEnd(t), place: t.extra?["place"]?["name"]?.stringValue, notes: t.notes,
+                           bring: belongingsSelection(source: "task:\(t.id)").map(\.name), steps: steps, task: t, following: later, style: t.runStyle)
         case .event(let id):
-            guard let o = visibleEvents(from: now - DAY, to: now + DAY).first(where: { $0.id == id }), !o.event.allDay else { return nil }
+            guard let o = visibleEvents(from: now - DAY, to: now + DAY).first(where: { $0.id == id })?.shown(now: now), !o.event.allDay else { return nil }
             let place = o.event.specType == .class ? o.event.classInfo?["room"]?.stringValue : o.event.placeName
             return RunItem(target: target, title: o.title, symbol: o.event.specType.map { specSymbol($0) } ?? "calendar",
                            tint: occurrenceColor(o), start: o.start, end: o.end, place: place.flatMap { $0.isEmpty ? nil : $0 }, notes: o.event.notes,
                            bring: eventBelongings(o.event, key: BelongingsList.key(o)).map(\.name),
                            steps: Self.runSteps(SubSchedule.items(of: o.event, originalStart: o.originalStart), base: o.start),
-                           occurrence: o, following: later)
+                           occurrence: o, following: later, style: o.event.runStyle)
         }
     }
 
@@ -204,7 +208,9 @@ extension AppModel {
     private func moveRunEnd(_ item: RunItem, to end: EpochMs, message: String) -> Bool {
         if let t = item.task {
             guard let s = t.plannedStart, let old = t.plannedEnd else { return false }
-            return perform(message, undo: { try self.repo.resizeTask(t.id, start: s, end: old) }) { try repo.resizeTask(t.id, start: s, end: end) }
+            // 画面の終わりを動かした分だけ、予定の終わりも動かす
+            let new = max(s + 5 * MINUTE, old + end - (item.end ?? old))
+            return perform(message, undo: { try self.repo.resizeTask(t.id, start: s, end: old) }) { try repo.resizeTask(t.id, start: s, end: new) }
         }
         guard let o = item.occurrence, let before = repo.event(o.masterId) else { return false }
         return perform(message, undo: { try self.repo.saveEvent(before, isNew: false) }) {
@@ -243,6 +249,7 @@ struct RunningView: View {
             if let item {
                 ScrollView {
                     VStack(spacing: 16) {
+                        LiveStage(item: item)
                         RunClock(item: item, locked: locked).padding(.top, 8).padding(.bottom, 12)
                         if locked { lockState }
                         RunSteps(item: item, showAll: $showSteps)
@@ -283,7 +290,7 @@ struct RunningView: View {
             GlassCircleButton(symbol: "chevron.down", label: "画面を小さくする", action: onMinimize)
                 .accessibilityIdentifier(locked ? "focusMinimize" : "runningMinimize")
             Spacer()
-            Label(locked ? "集中モード" : item.isPaused ? "一時停止中" : item.task == nil ? "予定" : "実行中", systemImage: locked ? "lock.fill" : item.symbol)
+            Label(locked ? "集中モード" : item.isPaused ? "一時停止中" : item.style.doing, systemImage: locked ? "lock.fill" : item.symbol)
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             Spacer()
             if let onDetail {
@@ -340,13 +347,13 @@ struct RunningView: View {
                     if t.status == .paused {
                         RunButton(title: "再開", symbol: "play.fill", tint: .accentColor) { act(t, .resume, undo: .undoResume, "再開しました") }
                             .accessibilityIdentifier("runningResume")
-                    } else {
+                    } else if item.style.clock != .quiet {
                         RunButton(title: "一時停止", symbol: "pause.fill", tint: .primary) { act(t, .pause, undo: nil, "一時停止しました") }
                             .accessibilityIdentifier("runningPause")
                     }
                 }
             }
-            RunButton(title: locked ? "作業完了" : item.task == nil ? "終える" : "完了", symbol: "checkmark", tint: .green, filled: true) {
+            RunButton(title: locked ? "作業完了" : item.task == nil ? "終える" : item.style.finish, symbol: "checkmark", tint: .green, filled: true) {
                 if locked || item.task == nil { confirm = true } else if let t = item.task, act(t, .finish, undo: .undoFinish, "完了しました") { done += 1; onClose() }
             }
             .accessibilityIdentifier(locked ? "focusComplete" : "runningComplete")
@@ -358,6 +365,28 @@ struct RunningView: View {
     @discardableResult
     private func act(_ t: MTTask, _ a: TaskAction, undo: TaskAction?, _ message: String) -> Bool {
         model.perform(message, undo: undo.map { u in { try model.repo.taskAction(t.id, u) } }) { try model.repo.taskAction(t.id, a) }
+    }
+}
+
+/// していることが動く立体。止めている間は、その姿のまま止まる
+private struct LiveStage: View {
+    var item: RunItem
+    @Environment(\.scenePhase) private var phase
+    @State private var shown = false
+    @State private var arrivals = 0
+    @State private var yaw = 0.0
+
+    var body: some View {
+        let kind = Diorama.Kind.scene(RunStyle.scene(item.task?.specType ?? item.occurrence?.event.specType, title: item.title, isEvent: item.occurrence != nil))
+        let tint = UIColor(item.tint).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        WorldView(map: WorldMap(stations: [.init(id: item.target.id, kind: kind, tint: tint, s: 0.35, scale: 1.45, live: true)]),
+                  playing: shown && phase == .active && !item.isPaused, close: true, yaw: yaw, arrivals: arrivals)
+            .frame(height: 232)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .contentShape(Rectangle())
+            .modifier(WorldDrag(yaw: $yaw))
+            .onAppear { shown = true; Task { try? await Task.sleep(for: .milliseconds(250)); arrivals += 1 } }
+            .onDisappear { shown = false }
     }
 }
 
@@ -391,7 +420,7 @@ private struct RunClock: View {
         let r = value(now)
         return VStack(spacing: 2) {
             Text(r.label).font(.subheadline.weight(.medium)).foregroundStyle(r.over ? Color.orange : Color.secondary)
-            Text(FocusTime.clock(r.ms))
+            Text(r.fixed ?? FocusTime.clock(r.ms))
                 .font(.system(size: 76, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(r.over ? Color.orange : item.isPaused ? Color.secondary : Color.primary)
                 .lineLimit(1).minimumScaleFactor(0.5)
@@ -400,10 +429,17 @@ private struct RunClock: View {
         .contentShape(Rectangle())
     }
 
-    private func value(_ now: EpochMs) -> (label: String, ms: EpochMs, over: Bool) {
+    private func value(_ now: EpochMs) -> (label: String, ms: EpochMs, over: Bool, fixed: String?) {
+        // 休憩・食事などは数えない。いつまでかだけ
+        if item.style.clock == .quiet, !showElapsed, let e = item.end { return ("終わり", 0, false, model.hm(e)) }
+        let v = counted(now)
+        return (v.label, v.ms, v.over, nil)
+    }
+
+    private func counted(_ now: EpochMs) -> (label: String, ms: EpochMs, over: Bool) {
         if item.task == nil, let s = item.start, now < s { return ("開始まで", s - now + 999, false) }
         if item.isPaused { return ("一時停止中・ここまで", item.elapsed(at: now), false) }
-        if !showElapsed, item.countsDown(at: now), let e = item.end {
+        if showElapsed == (item.style.clock == .elapsed), item.countsDown(at: now), let e = item.end {
             return now < e ? ("残り", e - now + 999, false) : ("予定を過ぎて", now - e, true)
         }
         return ("経過", item.elapsed(at: now), false)
@@ -541,7 +577,8 @@ struct RunningBar: View {
     }
 
     private func text(_ item: RunItem, _ now: EpochMs) -> String {
-        guard item.countsDown(at: now), let e = item.end else { return FocusTime.clock(item.elapsed(at: now)) }
+        if item.style.clock == .quiet, let e = item.end { return model.hm(e) + "まで" }
+        guard item.style.clock == .remaining, item.countsDown(at: now), let e = item.end else { return FocusTime.clock(item.elapsed(at: now)) }
         return now < e ? "残り" + FocusTime.clock(e - now + 999) : FocusTime.clock(now - e) + "超過"
     }
 }
