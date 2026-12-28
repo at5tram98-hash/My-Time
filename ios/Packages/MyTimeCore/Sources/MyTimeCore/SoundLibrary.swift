@@ -7,7 +7,7 @@ import Foundation
 
 /// 音色
 public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
-    case glass, wood, harp, keys, synth, drop
+    case glass, wood, harp, keys, synth, drop, choir, brass
     public var id: String { rawValue }
     public var label: String {
         switch self {
@@ -17,6 +17,8 @@ public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
         case .keys: return "カフェ"
         case .synth: return "エレクトロ"
         case .drop: return "和と水"
+        case .choir: return "聖歌隊"
+        case .brass: return "ビッグバンド"
         }
     }
     public var note: String {
@@ -27,6 +29,8 @@ public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
         case .keys: return "ピアノ・ギター・ベース・ブラシ"
         case .synth: return "シンセ・スチールパン・クラップ"
         case .drop: return "琴・尺八・水滴・風鈴・和太鼓"
+        case .choir: return "合唱・オルガン・ハンドベル・弦"
+        case .brass: return "ブラス・サックス・ウッドベース・ハイハット"
         }
     }
     public var symbol: String {
@@ -37,6 +41,8 @@ public enum SoundTone: String, CaseIterable, Sendable, Identifiable {
         case .keys: return "cup.and.saucer.fill"
         case .synth: return "waveform"
         case .drop: return "drop.fill"
+        case .choir: return "person.3.fill"
+        case .brass: return "music.quarternote.3"
         }
     }
 }
@@ -47,6 +53,7 @@ public enum SoundScene: String, CaseIterable, Sendable, Identifiable {
     case task, missing, check, due, quiz
     case wake, wakecheck, hurry, bring, night
     case meal, medicine, cleaning
+    case rest, restend, study, workout, bath, outing
     public var id: String { rawValue }
 
     public enum Group: String, CaseIterable, Sendable { case plan = "予定と出発", task = "タスク", morning = "朝と夜", life = "生活" }
@@ -55,7 +62,8 @@ public enum SoundScene: String, CaseIterable, Sendable, Identifiable {
         case .event, .start, .class, .shift, .leavesoon, .leave: return .plan
         case .task, .missing, .check, .due, .quiz: return .task
         case .wake, .wakecheck, .hurry, .bring, .night: return .morning
-        case .meal, .medicine, .cleaning: return .life
+        case .meal, .medicine, .cleaning, .rest, .restend, .bath, .workout, .outing: return .life
+        case .study: return .task
         }
     }
 
@@ -80,6 +88,12 @@ public enum SoundScene: String, CaseIterable, Sendable, Identifiable {
         case .meal: return "食事"
         case .medicine: return "薬"
         case .cleaning: return "清掃"
+        case .rest: return "休憩の始まり"
+        case .restend: return "休憩の終わり"
+        case .study: return "勉強・課題"
+        case .workout: return "運動"
+        case .bath: return "お風呂"
+        case .outing: return "おでかけ・旅行"
         }
     }
 
@@ -92,6 +106,7 @@ public enum SoundScene: String, CaseIterable, Sendable, Identifiable {
         case "leave0", "bring-leave": return .leave
         case "quiz": return .quiz
         case "due": return .due
+        case "restend": return .restend
         case "cp", "cp0", "cpalarm": return .check
         case "bring", "bring-eve": return .bring
         case "mnudge", "alarm1", "alarm2": return .hurry
@@ -117,6 +132,11 @@ public enum SoundScene: String, CaseIterable, Sendable, Identifiable {
         case .meal?, .breakfast?, .lunch?, .dinner?, .cooking?: return .meal
         case .medicine?: return .medicine
         case .cleaning?, .chores?: return .cleaning
+        case .nap?, .leisure?: return .rest
+        case .assignment?, .report?, .exam?, .language?, .certification?, .reading?, .focus?, .groupWork?, .seminar?: return .study
+        case .workout?, .club?: return .workout
+        case .bath?, .beauty?: return .bath
+        case .outing?, .trip?, .transit?, .happening?: return .outing
         default: return nil
         }
     }

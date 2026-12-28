@@ -22,11 +22,11 @@ enum Voice: CaseIterable {
     // 打つ・はじく
     case celesta, vibes, tubular, marimba, kalimba, harp, guitar, koto, piano, ePiano, musicBox, pluck, drop, steel
     // 伸びる
-    case strings, flute, clarinet, horn, bamboo, pad
+    case strings, flute, clarinet, horn, bamboo, pad, choir, organ, trumpet, sax
     // 低音
     case bass, sub, timpani
     // 打楽器（高さは少しだけ効く）
-    case shaker, block, triangle, clap, windBell, taiko, brush
+    case shaker, block, triangle, clap, windBell, taiko, brush, handBell, hihat
 
     /// 1音を buf に足す
     func play(_ n: Note, gain: Double = 1, into buf: inout [Double], random: inout Random) {
@@ -143,6 +143,42 @@ enum Voice: CaseIterable {
                 let x = s(0.997, t) + s(1.003, t) + 0.4 * s(2.001, t) + 0.25 * s(0.5, t) + 0.14 * s(3.002, t)
                 return 0.3 * x * min(1, t / 0.18) * (t < n.len ? 1 : pow(max(0, 1 - (t - n.len) / 0.7), 2))
             }
+        case .choir:   // 4人の声を少しずつずらし、「あ」の口の形で倍音の強さを決める
+            let tones: [(k: Double, a: Double)] = (1...16).compactMap { k in
+                let h = f * Double(k); guard h < 6_000 else { return nil }
+                func peak(_ c: Double, _ w: Double, _ g: Double) -> Double { g * exp(-pow((h - c) / w, 2)) }
+                return (Double(k), (0.16 + peak(720, 330, 1) + peak(1_150, 300, 0.6) + peak(2_700, 500, 0.22)) / pow(Double(k), 0.7))
+            }
+            let singers: [(d: Double, v: Double, p: Double)] = [(0.9965, 5.1, 0), (0.9992, 5.6, 1.7), (1.0018, 4.8, 3.1), (1.0042, 5.9, 4.4)]
+            add(n.len + 0.6) { t, _ in
+                var x = 0.0
+                for v in singers {
+                    let phase = 2 * .pi * f * v.d * t - 0.004 * f / v.v * cos(2 * .pi * v.v * t + v.p) + v.p
+                    for q in tones { x += q.a * sin(phase * q.k) }
+                }
+                return 0.16 * x * min(1, t / 0.11) * (t < n.len ? 1 : pow(max(0, 1 - (t - n.len) / 0.6), 2))
+            }
+        case .organ:
+            let pipes: [(Double, Double)] = [(0.5, 0.35), (1, 0.8), (2, 0.5), (3, 0.24), (4, 0.26), (6, 0.1), (8, 0.1)]
+            add(n.len + 0.18) { t, _ in
+                let x = pipes.reduce(0.0) { $0 + $1.1 * s($1.0, t) }
+                return 0.45 * x * min(1, t / 0.025) * (1 + 0.04 * sin(2 * .pi * 6 * t)) * (t < n.len ? 1 : max(0, 1 - (t - n.len) / 0.18))
+            }
+        case .trumpet, .sax:   // 吹き始めは丸く、すぐ明るくなる
+            let bright = self == .trumpet; var r = random, low = 0.0, phase = 0.0
+            let parts: [Double] = bright ? [0.5, 0.6, 0.62, 0.5, 0.36, 0.26, 0.18, 0.12, 0.08] : [0.75, 0.5, 0.42, 0.18, 0.26, 0.12, 0.1, 0.05]
+            let attack = bright ? 0.03 : 0.045, release = 0.13
+            add(n.len + release) { t, _ in
+                let open = min(1, t / 0.09) * (0.75 + 0.25 * exp(-3 * t)), depth = 0.006 * min(1, max(0, (t - 0.2) / 0.25)), scoop = -0.018 * exp(-45 * t)
+                phase += 2 * .pi * f * (1 + scoop + depth * sin(2 * .pi * 5.4 * t)) / rate
+                var x = 0.0
+                for (i, a) in parts.enumerated() where f * Double(i + 1) < 14_000 { x += a * pow(open, Double(i) * 0.55) * sin(phase * Double(i + 1)) }
+                low += 0.25 * (r.next() - low)
+                return 0.6 * (x + (bright ? 0.03 : 0.12) * low) * min(1, t / attack) * (t < n.len ? 1 : pow(max(0, 1 - (t - n.len) / release), 1.5))
+            }
+            random = r
+        case .handBell: struck([(1, 0.75, 1.6), (2.0, 0.1, 3), (3.0, 0.34, 2.8), (4.1, 0.06, 6), (5.8, 0.05, 9)], 2.4, attack: 0.002)
+        case .hihat: noise(0.09, high: 0.92, decay: 55)
         case .bass: string(soft: 9, hold: 0.9, seconds: 1.0)
         case .sub: add(0.6) { t, _ in min(1, t / 0.004) * exp(-5 * t) * (s(1, t) + 0.25 * s(2, t) + 0.1 * s(3, t)) }
         case .timpani: struck([(1, 0.8, 3.4), (1.5, 0.4, 5), (1.99, 0.24, 6), (2.44, 0.12, 8)], 1.2)
@@ -158,10 +194,10 @@ enum Voice: CaseIterable {
         case .clapHit: noise(0.16, high: 0.3, decay: 30)
         }
     }
-    static let allCases: [Voice] = [.celesta, .vibes, .tubular, .marimba, .kalimba, .harp, .guitar, .koto, .piano, .ePiano, .musicBox, .pluck, .drop, .steel, .strings, .flute, .clarinet, .horn, .bamboo, .pad, .bass, .sub, .timpani, .shaker, .block, .triangle, .clap, .windBell, .taiko, .brush]
+    static let allCases: [Voice] = [.celesta, .vibes, .tubular, .marimba, .kalimba, .harp, .guitar, .koto, .piano, .ePiano, .musicBox, .pluck, .drop, .steel, .strings, .flute, .clarinet, .horn, .bamboo, .pad, .choir, .organ, .trumpet, .sax, .bass, .sub, .timpani, .shaker, .block, .triangle, .clap, .windBell, .taiko, .brush, .handBell, .hihat]
     case clapHit
 
-    var isDrum: Bool { [.shaker, .block, .triangle, .clap, .windBell, .taiko, .brush].contains(self) }
+    var isDrum: Bool { [.shaker, .block, .triangle, .clap, .windBell, .taiko, .brush, .hihat].contains(self) }
 
     /// 楽器どうしの大きさをそろえる倍率（1音を鳴らして測る）
     static let balance: [Voice: Double] = {
@@ -180,7 +216,7 @@ enum Voice: CaseIterable {
 // MARK: 楽団（設定の「音色」）
 
 enum Tone: String, CaseIterable {
-    case glass, wood, harp, keys, synth, drop
+    case glass, wood, harp, keys, synth, drop, choir, brass
 
     /// 主役になる4つの楽器。場面によって替わる
     var leads: [Voice] {
@@ -191,24 +227,26 @@ enum Tone: String, CaseIterable {
         case .keys: [.ePiano, .guitar, .vibes, .piano]
         case .synth: [.pluck, .steel, .ePiano, .pad]
         case .drop: [.koto, .drop, .bamboo, .kalimba]
+        case .choir: [.handBell, .choir, .organ, .piano]
+        case .brass: [.trumpet, .sax, .vibes, .horn]
         }
     }
-    var pad: Voice { switch self { case .glass, .harp: .strings; case .wood: .flute; case .keys, .synth: .pad; case .drop: .bamboo } }
-    var bass: Voice { switch self { case .glass, .keys, .wood: .bass; case .harp: .timpani; case .synth: .sub; case .drop: .taiko } }
-    var spark: Voice { switch self { case .glass: .triangle; case .wood: .musicBox; case .harp: .celesta; case .keys: .celesta; case .synth: .musicBox; case .drop: .windBell } }
+    var pad: Voice { switch self { case .glass, .harp: .strings; case .wood: .flute; case .keys, .synth: .pad; case .drop: .bamboo; case .choir: .choir; case .brass: .horn } }
+    var bass: Voice { switch self { case .glass, .keys, .wood, .choir, .brass: .bass; case .harp: .timpani; case .synth: .sub; case .drop: .taiko } }
+    var spark: Voice { switch self { case .glass: .triangle; case .wood: .musicBox; case .harp: .celesta; case .keys: .celesta; case .synth: .musicBox; case .drop: .windBell; case .choir: .celesta; case .brass: .vibes } }
     /// 軽い打楽器と、拍を打つ打楽器
-    var light: Voice { switch self { case .glass: .triangle; case .wood, .drop: .shaker; case .harp: .triangle; case .keys: .brush; case .synth: .shaker } }
-    var beat: Voice { switch self { case .glass, .wood, .drop: .block; case .harp: .timpani; case .keys: .block; case .synth: .clap } }
+    var light: Voice { switch self { case .glass: .triangle; case .wood, .drop: .shaker; case .harp: .triangle; case .keys: .brush; case .synth: .shaker; case .choir: .triangle; case .brass: .hihat } }
+    var beat: Voice { switch self { case .glass, .wood, .drop: .block; case .harp: .timpani; case .keys: .block; case .synth, .brass: .clap; case .choir: .timpani } }
 
-    var room: Double { switch self { case .glass: 0.26; case .wood: 0.17; case .harp: 0.30; case .keys: 0.17; case .synth: 0.2; case .drop: 0.32 } }
+    var room: Double { switch self { case .glass: 0.26; case .wood: 0.17; case .harp: 0.30; case .keys: 0.17; case .synth: 0.2; case .drop: 0.32; case .choir: 0.38; case .brass: 0.16 } }
     /// 楽団ごとの高さ
-    var shift: Double { switch self { case .glass: 0; case .wood: -5; case .harp: -2; case .keys: -5; case .synth: -3; case .drop: -2 } }
+    var shift: Double { switch self { case .glass: 0; case .wood: -5; case .harp: -2; case .keys: -5; case .synth: -3; case .drop: -2; case .choir: -5; case .brass: -4 } }
 }
 
 // MARK: 場面ごとの曲
 
 enum Part { case lead(Int), pad, bass, spark, light, beat }
-struct Scene { var name: String; var seconds: Double; var gain: Double; var parts: [(Part, [Note])] }
+struct Scene { let name: String; var seconds: Double; var gain: Double; var parts: [(Part, [Note])] }
 func line(_ midi: [Double], step: Double, from: Double = 0, level: Double = 0.8, len: Double = 0.3) -> [Note] { midi.enumerated().map { Note(from + Double($0.offset) * step, $0.element, level, len) } }
 func chord(_ midi: [Double], at: Double = 0, level: Double = 0.4, len: Double = 0.8) -> [Note] { midi.map { Note(at, $0, level, len) } }
 func hits(_ at: [Double], _ level: Double = 0.6, midi: Double = 84) -> [Note] { at.map { Note($0, midi, level) } }
@@ -234,7 +272,91 @@ let wakeParts: [(Part, [Note])] = {
     return [(.lead(0), arp), (.pad, pad), (.bass, bass), (.lead(1), tune + line([84, 88, 91, 96], step: 0.11, from: at, level: 0.95)), (.light, light), (.beat, beat), (.spark, spark + [Note(at + 0.4, 96, 0.7)])]
 }()
 
-let scenes: [Scene] = [
+/// 呼びかけ（場面の短い動機）のあとに続く、主題と結び。
+/// 主題は旋律・ハモり・和音・低音・拍を重ね、最後は和音をほどいて鈴で閉じる
+enum Groove { case still, arp, walk, drive }
+struct Theme {
+    /// 主題の始まり（秒）と、1拍の長さ
+    var at: Double, beat: Double, groove: Groove
+    /// 2拍ごとの和音
+    var chords: [[Double]]
+    /// 旋律（拍・高さ・長さ）
+    var tune: [(Double, Double, Double)]
+    /// 旋律を受け持つ楽器と、伴奏の楽器
+    var lead: Int, comp: Int
+}
+
+func compose(_ scene: Scene, _ t: Theme) -> Scene {
+    var out = scene, tune: [Note] = [], under: [Note] = [], comp: [Note] = [], pad: [Note] = [], bass: [Note] = [], light: [Note] = [], beat: [Note] = [], spark: [Note] = []
+    let end = t.at + Double(t.chords.count) * 2 * t.beat
+    for (b, m, len) in t.tune {
+        let at = t.at + b * t.beat, c = t.chords[min(t.chords.count - 1, Int(b / 2))]
+        tune.append(Note(at, m, 0.8, len * t.beat * 0.92))
+        // 旋律のすぐ下の和音の音で、寄りそう
+        let below = c.flatMap { p in [p - 12, p, p + 12, p + 24] }.filter { $0 <= m - 3 }.max() ?? m - 12
+        under.append(Note(at + 0.012, below, 0.4, len * t.beat * 0.9))
+    }
+    for (i, c) in t.chords.enumerated() {
+        let at = t.at + Double(i) * 2 * t.beat, grow = 0.75 + 0.25 * Double(i) / Double(max(1, t.chords.count - 1))
+        pad += chord(Array(c.prefix(3)), at: at, level: 0.26 * grow, len: 2 * t.beat * 0.95)
+        let half = t.beat / 2
+        switch t.groove {
+        case .still: bass.append(Note(at, c[0] - 12, 0.4 * grow)); comp.append(Note(at + t.beat, c[1], 0.3)); comp.append(Note(at + t.beat + half, c[2], 0.26))
+        case .arp:
+            for (k, o) in [0, 1, 2, 1].enumerated() { comp.append(Note(at + Double(k) * half, c[o], (k == 0 ? 0.46 : 0.34) * grow)) }
+            bass.append(Note(at, c[0] - 12, 0.6 * grow)); light += hits([at + t.beat], 0.32 * grow)
+        case .walk:
+            bass += [Note(at, c[0] - 12, 0.75 * grow), Note(at + t.beat, c[2] - 12, 0.62 * grow)]
+            comp += chord([c[1], c[2]], at: at + half, level: 0.36 * grow, len: half * 0.6) + chord([c[1], c[2]], at: at + half * 3, level: 0.36 * grow, len: half * 0.6)
+            light += hits([at, at + half, at + t.beat, at + half * 3], 0.36 * grow); beat += hits([at + t.beat], 0.5 * grow, midi: 76)
+        case .drive:
+            bass += (0..<4).map { Note(at + Double($0) * half, c[0] - 12 + ($0 == 3 ? 7 : 0), 0.78 * grow) }
+            comp += (0..<4).map { Note(at + Double($0) * half, c[[0, 2, 1, 2][$0]], 0.42 * grow) }
+            light += hits((0..<8).map { at + Double($0) * half / 2 }, 0.3 * grow); beat += hits([at + half, at + half * 3], 0.62 * grow, midi: 74)
+        }
+    }
+    // 結び：最後の和音を下からほどく
+    let last = t.chords[t.chords.count - 1], roll = [last[0], last[1], last[2], last[0] + 12, last[1] + 12]
+    comp += roll.enumerated().map { Note(end + Double($0.offset) * 0.055, $0.element, 0.5) }
+    pad += chord(Array(last.prefix(3)), at: end, level: 0.32, len: 1.1); bass.append(Note(end, last[0] - 12, 0.7))
+    tune.append(Note(end + 0.2, last[0] + 24, 0.7, 0.9)); spark += [Note(end + 0.36, last[2] + 24, 0.34), Note(end + 0.5, last[0] + 36, 0.28)]
+    if t.groove == .still { spark.removeLast() }
+    out.parts += [(.lead(t.lead), tune), (.lead(t.comp), comp), (.lead(t.lead == 1 ? 2 : 1), under), (.pad, pad), (.bass, bass), (.light, light), (.beat, beat), (.spark, spark)]
+    out.seconds = end + 2.1
+    return out
+}
+
+let C: [Double] = [60, 64, 67], Dm: [Double] = [62, 65, 69], Em: [Double] = [64, 67, 71], F: [Double] = [65, 69, 72], G: [Double] = [55, 59, 62], Am: [Double] = [57, 60, 64]
+let Csus: [Double] = [60, 65, 67], Fmaj: [Double] = [53, 60, 64], G7: [Double] = [55, 62, 65], Bb: [Double] = [58, 62, 65], E7: [Double] = [52, 59, 62], D7: [Double] = [62, 66, 69]
+
+/// 場面ごとの主題。旋律も拍子の速さも、すべて別
+let themes: [String: Theme] = [
+    "event": Theme(at: 1.0, beat: 0.42, groove: .arp, chords: [C, Am, F, G], tune: [(0, 79, 1), (1, 76, 0.5), (1.5, 79, 0.5), (2, 84, 1.5), (3.5, 83, 0.5), (4, 81, 1), (5, 84, 1), (6, 83, 1.8)], lead: 1, comp: 0),
+    "start": Theme(at: 1.2, beat: 0.36, groove: .walk, chords: [C, F, G, C], tune: [(0, 79, 0.5), (0.5, 79, 0.5), (1, 84, 1), (2, 86, 0.5), (2.5, 84, 0.5), (3, 81, 1), (4, 83, 0.5), (4.5, 86, 0.5), (5, 91, 1), (6, 88, 2)], lead: 0, comp: 3),
+    "class": Theme(at: 2.1, beat: 0.46, groove: .arp, chords: [F, C, Dm, G], tune: [(0, 77, 1), (1, 81, 1), (2, 79, 1), (3, 76, 1), (4, 74, 0.5), (4.5, 77, 0.5), (5, 81, 1), (6, 79, 2)], lead: 1, comp: 0),
+    "shift": Theme(at: 1.3, beat: 0.34, groove: .walk, chords: [C, Bb, F, C], tune: [(0, 84, 0.5), (1, 82, 0.5), (1.5, 79, 0.5), (2, 82, 1), (3.5, 77, 0.5), (4, 81, 0.5), (4.5, 84, 0.5), (5, 86, 1), (6, 88, 1.6)], lead: 1, comp: 2),
+    "leavesoon": Theme(at: 1.2, beat: 0.40, groove: .walk, chords: [Dm, G7, C, C], tune: [(0, 81, 0.5), (0.5, 77, 0.5), (1, 81, 1), (2, 83, 0.5), (2.5, 79, 0.5), (3, 83, 1), (4, 84, 1), (5, 79, 1), (6, 76, 1.6)], lead: 2, comp: 0),
+    "leave": Theme(at: 2.5, beat: 0.31, groove: .drive, chords: [C, G, Am, F, C, G], tune: [(0, 84, 1), (1, 88, 0.5), (1.5, 86, 0.5), (2, 83, 1.5), (3.5, 79, 0.5), (4, 84, 1), (5, 88, 1), (6, 89, 1), (7, 88, 0.5), (7.5, 86, 0.5), (8, 88, 1.5), (9.5, 84, 0.5), (10, 86, 1.8)], lead: 1, comp: 0),
+    "task": Theme(at: 0.95, beat: 0.37, groove: .arp, chords: [F, G, C], tune: [(0, 81, 0.5), (0.5, 84, 0.5), (1, 88, 1), (2, 86, 0.5), (2.5, 83, 0.5), (3, 79, 1), (4, 84, 1.8)], lead: 0, comp: 3),
+    "missing": Theme(at: 1.3, beat: 0.36, groove: .walk, chords: [Am, E7, Am, F], tune: [(0, 81, 0.5), (0.5, 80, 0.5), (1, 81, 1), (2, 83, 0.5), (2.5, 80, 0.5), (3, 76, 1), (4, 84, 0.5), (4.5, 83, 0.5), (5, 81, 1), (6, 84, 1.6)], lead: 2, comp: 0),
+    "check": Theme(at: 0.75, beat: 0.34, groove: .arp, chords: [C, F], tune: [(0, 88, 0.5), (0.5, 84, 0.5), (1, 86, 1), (2, 84, 0.5), (2.5, 81, 0.5), (3, 84, 1)], lead: 0, comp: 1),
+    "due": Theme(at: 1.75, beat: 0.33, groove: .drive, chords: [Am, F, Dm, E7], tune: [(0, 81, 0.5), (0.5, 84, 0.5), (1, 88, 1), (2, 89, 0.5), (2.5, 88, 0.5), (3, 84, 1), (4, 86, 0.5), (4.5, 84, 0.5), (5, 81, 1), (6, 83, 0.5), (6.5, 80, 0.5), (7, 83, 1)], lead: 3, comp: 0),
+    "quiz": Theme(at: 1.5, beat: 0.35, groove: .walk, chords: [C, D7, G7, C], tune: [(0, 76, 0.5), (0.5, 79, 0.5), (1, 84, 0.5), (1.5, 79, 0.5), (2, 78, 0.5), (2.5, 81, 0.5), (3, 86, 1), (4, 83, 0.5), (4.5, 86, 0.5), (5, 89, 1), (6, 88, 1.6)], lead: 0, comp: 2),
+    "hurry": Theme(at: 2.55, beat: 0.28, groove: .drive, chords: [Am, G, F, G, Am], tune: [(0, 88, 0.5), (0.5, 88, 0.5), (1, 84, 1), (2, 86, 0.5), (2.5, 86, 0.5), (3, 83, 1), (4, 84, 0.5), (4.5, 86, 0.5), (5, 88, 1), (6, 91, 0.5), (6.5, 88, 0.5), (7, 86, 1), (8, 88, 1.8)], lead: 1, comp: 0),
+    "bring": Theme(at: 1.05, beat: 0.36, groove: .walk, chords: [F, C, G, C], tune: [(0, 84, 0.5), (0.5, 81, 0.5), (1, 77, 1), (2, 79, 0.5), (2.5, 84, 0.5), (3, 88, 1), (4, 86, 0.5), (4.5, 83, 0.5), (5, 86, 1), (6, 84, 1.6)], lead: 1, comp: 3),
+    "night": Theme(at: 3.1, beat: 0.66, groove: .still, chords: [Fmaj, C, Dm, C], tune: [(0, 76, 1.5), (1.5, 77, 0.5), (2, 79, 2), (4, 77, 1), (5, 74, 1), (6, 72, 2)], lead: 1, comp: 0),
+    "meal": Theme(at: 1.7, beat: 0.38, groove: .walk, chords: [C, Am, Dm, G7], tune: [(0, 84, 0.5), (0.5, 79, 0.5), (1, 76, 0.5), (1.5, 79, 0.5), (2, 81, 1), (3, 84, 1), (4, 82, 0.5), (4.5, 81, 0.5), (5, 77, 1), (6, 79, 1.6)], lead: 3, comp: 2),
+    "medicine": Theme(at: 1.25, beat: 0.46, groove: .still, chords: [G, C], tune: [(0, 83, 1), (1, 86, 1), (2, 88, 1.8)], lead: 1, comp: 0),
+    "cleaning": Theme(at: 1.2, beat: 0.32, groove: .walk, chords: [G, C, D7, G], tune: [(0, 86, 0.5), (0.5, 83, 0.5), (1, 86, 0.5), (1.5, 91, 0.5), (2, 88, 1), (3, 84, 0.5), (3.5, 88, 0.5), (4, 90, 0.5), (4.5, 86, 0.5), (5, 81, 1), (6, 83, 1.6)], lead: 1, comp: 0),
+    "rest": Theme(at: 1.5, beat: 0.58, groove: .still, chords: [Fmaj, C, Fmaj, C], tune: [(0, 81, 1.5), (1.5, 79, 0.5), (2, 76, 2), (4, 77, 1), (5, 81, 1), (6, 79, 2)], lead: 1, comp: 0),
+    "restend": Theme(at: 1.4, beat: 0.42, groove: .arp, chords: [Am, F, G, C], tune: [(0, 76, 1), (1, 81, 1), (2, 81, 0.5), (2.5, 84, 0.5), (3, 86, 1), (4, 83, 0.5), (4.5, 86, 0.5), (5, 88, 1), (6, 91, 1.8)], lead: 0, comp: 3),
+    "study": Theme(at: 1.5, beat: 0.40, groove: .arp, chords: [Em, F, G, Am], tune: [(0, 79, 0.5), (0.5, 83, 0.5), (1, 88, 1), (2, 84, 0.5), (2.5, 81, 0.5), (3, 77, 1), (4, 79, 0.5), (4.5, 83, 0.5), (5, 86, 1), (6, 84, 1.8)], lead: 3, comp: 0),
+    "workout": Theme(at: 1.25, beat: 0.26, groove: .drive, chords: [Am, F, C, G, Am, F, G], tune: [(0, 81, 0.5), (1, 81, 0.5), (1.5, 84, 0.5), (2, 88, 1), (3, 86, 0.5), (3.5, 84, 0.5), (4, 79, 0.5), (5, 79, 0.5), (5.5, 84, 0.5), (6, 86, 1.5), (8, 88, 0.5), (9, 88, 0.5), (9.5, 91, 0.5), (10, 93, 1), (11, 91, 0.5), (11.5, 88, 0.5), (12, 86, 1), (13, 91, 1)], lead: 1, comp: 0),
+    "bath": Theme(at: 1.7, beat: 0.56, groove: .still, chords: [C, Em, F, C], tune: [(0, 84, 1), (1, 83, 0.5), (1.5, 79, 0.5), (2, 76, 1), (3, 79, 1), (4, 81, 1.5), (5.5, 77, 0.5), (6, 76, 2)], lead: 1, comp: 0),
+    "outing": Theme(at: 1.55, beat: 0.35, groove: .walk, chords: [C, F, G, Am, F, G], tune: [(0, 79, 0.5), (0.5, 84, 0.5), (1, 88, 1), (2, 86, 0.5), (2.5, 84, 0.5), (3, 81, 1), (4, 83, 0.5), (4.5, 86, 0.5), (5, 91, 1), (6, 88, 1.5), (7.5, 84, 0.5), (8, 86, 1), (9, 89, 1), (10, 91, 1.8)], lead: 1, comp: 0),
+]
+
+let motifs: [Scene] = [
     // 予定と出発
     Scene(name: "event", seconds: 2.2, gain: 0.74, parts: [(.lead(0), line([76, 79], step: 0.15)), (.lead(1), [Note(0.3, 84, 0.85, 0.6)]), (.pad, chord([60, 67], at: 0.28, level: 0.3))]),
     Scene(name: "start", seconds: 2.8, gain: 0.82, parts: [(.lead(3), line([72, 76, 79], step: 0.11) + [Note(0.36, 84, 0.85, 0.8)]), (.pad, chord([60, 64, 67], at: 0.34, level: 0.42, len: 1.0)), (.bass, [Note(0.36, 48, 0.8)]), (.spark, [Note(0.5, 91, 0.45)])]),
@@ -264,6 +386,18 @@ let scenes: [Scene] = [
     Scene(name: "meal", seconds: 3.0, gain: 0.76, parts: [(.lead(3), [Note(0, 72, 0.8, 0.18), Note(0.2, 76, 0.8, 0.18), Note(0.4, 79, 0.8, 0.26)]), (.lead(0), [Note(0.72, 76, 0.65), Note(0.92, 84)]), (.bass, [Note(0, 48, 0.7), Note(0.4, 55, 0.6), Note(0.92, 48, 0.7)]), (.light, hits([0.2, 0.6, 0.72], 0.5)), (.spark, [Note(1.06, 91, 0.35)])]),
     Scene(name: "medicine", seconds: 2.3, gain: 0.72, parts: [(.lead(1), [Note(0, 86, 0.75, 0.17), Note(0.2, 88, 0.75, 0.3)]), (.lead(0), [Note(0.44, 86, 0.7), Note(0.44, 79, 0.5)]), (.pad, chord([67, 74], at: 0.2, level: 0.26, len: 0.7))]),
     Scene(name: "cleaning", seconds: 2.4, gain: 0.76, parts: [(.lead(0), line([79, 81, 84, 86, 88, 91], step: 0.075)), (.light, hits([0, 0.15, 0.3, 0.45, 0.6, 0.75], 0.65)), (.spark, [Note(0.55, 96, 0.6), Note(0.75, 100, 0.4)]), (.lead(1), [Note(0.55, 88, 0.6, 0.4)])]),
+    // 休憩：息をつくような2音ずつ
+    Scene(name: "rest", seconds: 2, gain: 0.64, parts: [(.lead(0), [Note(0, 79, 0.6), Note(0.34, 84, 0.6), Note(0.8, 77, 0.5), Note(1.14, 81, 0.5)]), (.pad, chord([53, 60, 64], at: 0, level: 0.3, len: 1.4))]),
+    // 休憩の終わり：少しずつ目が覚めるように上がる
+    Scene(name: "restend", seconds: 2, gain: 0.74, parts: [(.lead(0), [Note(0, 72, 0.5), Note(0.28, 76, 0.6), Note(0.5, 79, 0.7), Note(0.68, 84, 0.8)]), (.lead(2), [Note(0.68, 76, 0.5, 0.5)]), (.light, hits([0.9, 1.1], 0.4))]),
+    // 勉強：時計の刻みと、ひらめき
+    Scene(name: "study", seconds: 2, gain: 0.74, parts: [(.beat, hits([0, 0.25, 0.5, 0.75], 0.5, midi: 88)), (.lead(3), line([76, 83, 81, 88], step: 0.25, level: 0.7, len: 0.2)), (.spark, [Note(1.0, 95, 0.45)])]),
+    // 運動：手拍子と足ぶみ
+    Scene(name: "workout", seconds: 2, gain: 0.9, parts: [(.bass, line([45, 45, 48, 52], step: 0.26, level: 0.95)), (.beat, hits([0.26, 0.39, 0.78, 1.04], 0.85, midi: 74)), (.lead(3), [Note(0.52, 81, 0.9, 0.12), Note(0.65, 81, 0.9, 0.12), Note(0.78, 88, 1, 0.3)]), (.light, hits((0..<9).map { Double($0) * 0.13 }, 0.45))]),
+    // お風呂：しずくが落ちて広がる
+    Scene(name: "bath", seconds: 2, gain: 0.68, parts: [(.lead(0), [Note(0, 91, 0.6), Note(0.2, 88, 0.55), Note(0.36, 84, 0.5), Note(0.74, 79, 0.55), Note(0.98, 76, 0.5)]), (.spark, [Note(0.1, 96, 0.25), Note(0.86, 91, 0.22)]), (.pad, chord([60, 67], at: 0.2, level: 0.28, len: 1.2))]),
+    // おでかけ：汽笛のような和音と、歩き出し
+    Scene(name: "outing", seconds: 2, gain: 0.82, parts: [(.lead(3), chord([72, 76, 79], at: 0, level: 0.6, len: 0.16) + chord([72, 77, 81], at: 0.24, level: 0.7, len: 0.5)), (.bass, line([48, 55, 53, 55], step: 0.24, from: 0.5, level: 0.7)), (.light, hits([0.5, 0.62, 0.74, 0.98, 1.1, 1.22], 0.45)), (.lead(0), line([79, 81, 83], step: 0.12, from: 1.15, level: 0.7))]),
     // 操作
     Scene(name: "fxbegin", seconds: 1.0, gain: 0.5, parts: [(.lead(0), [Note(0, 76)]), (.lead(1), [Note(0.09, 83, 0.8, 0.2)]), (.bass, [Note(0, 52, 0.5)])]),
     Scene(name: "fxdone", seconds: 1.4, gain: 0.56, parts: [(.lead(0), line([79, 84], step: 0.075)), (.lead(3), [Note(0.15, 88, 0.8, 0.3)]), (.spark, [Note(0.2, 96, 0.35)])]),
@@ -277,6 +411,8 @@ let scenes: [Scene] = [
     Scene(name: "fxunlock", seconds: 1.6, gain: 0.6, parts: [(.beat, hits([0], 0.8, midi: 74)), (.lead(1), [Note(0.08, 67, 0.8, 0.1), Note(0.18, 72, 0.8, 0.14)]), (.lead(0), [Note(0.3, 79, 0.9)]), (.pad, chord([60, 67], at: 0.28, level: 0.35, len: 0.5))]),
     Scene(name: "fxerror", seconds: 0.9, gain: 0.46, parts: [(.lead(2), [Note(0, 68, 0.8, 0.1), Note(0.13, 67, 0.8, 0.2)]), (.bass, [Note(0.13, 43, 0.7)])]),
 ]
+
+let scenes: [Scene] = motifs.map { s in themes[s.name].map { compose(s, $0) } ?? s }
 
 // MARK: 仕上げ
 
@@ -311,6 +447,7 @@ func render(_ scene: Scene, _ tone: Tone) -> [Double] {
             m.midi += shift
             // 笛と弦は高すぎるときつく、ホルンと管はさらに低いところがきれいに鳴る
             switch voice {
+            case .choir, .trumpet, .sax: while m.midi > 83 { m.midi -= 12 }
             case .horn, .clarinet: while m.midi > 81 { m.midi -= 12 }
             case .strings, .bamboo, .pad, .guitar: while m.midi > 86 { m.midi -= 12 }
             case .bass, .sub, .timpani, .taiko: while m.midi > 57 { m.midi -= 12 }
