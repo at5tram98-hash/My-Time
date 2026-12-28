@@ -166,4 +166,153 @@ final class DashboardBriefTests: XCTestCase {
         XCTAssertNil(b.prep)
         XCTAssertNil(b.next)
     }
+
+    // MARK: 10.5 今日の流れ（停留所）
+
+    private let place: [String: JSONValue] = ["place": .object(["name": .string("駅前")]), "travelMinutes": .number(40)]
+
+    func testStopsAreInOrderWithDepartureAndState() {
+        var done = task("洗濯", at(8), at(8, 30)); done.status = .done
+        let b = brief(now: at(10), events: [event("授業", at(9), at(10, 30)), event("待ち合わせ", at(13), at(14), extra: place)],
+                      tasks: [done, task("昼", at(12), at(12, 30), spec: "lunch"), task("返却", at(9), at(9, 30))])
+        XCTAssertEqual(b.stops.map(\.title), ["洗濯", "授業", "返却", "昼", "出発", "待ち合わせ"])
+        XCTAssertEqual(b.stops.map(\.state), [.done, .current, .late, .ahead, .ahead, .ahead])
+        XCTAssertEqual(b.stops.map(\.kind), [.task, .event, .task, .meal, .departure, .event])
+        XCTAssertEqual(b.stops[4].at, at(12, 20))
+        XCTAssertEqual(b.stops[4].place, "駅前")
+        let w = DashboardBrief.routeWindow(b.stops, phase: .today, limit: 2)
+        XCTAssertEqual(w.current?.title, "授業")
+        XCTAssertEqual(w.stops.map(\.title), ["昼", "出発"])
+        XCTAssertEqual(w.rest, 1)
+    }
+
+    func testRunningTaskIsTheCurrentStop() {
+        var run = task("作業", at(9, 30), at(11)); run.status = .running
+        let b = brief(now: at(10), events: [event("予定", at(9), at(12))], tasks: [run, task("取り消し", at(15), at(16))])
+        let w = DashboardBrief.routeWindow(b.stops, phase: .today)
+        XCTAssertEqual(w.current?.title, "作業")
+        XCTAssertEqual(w.stops.map(\.title), ["予定", "取り消し"])
+        XCTAssertTrue(brief(now: at(10)).stops.isEmpty)
+        // ほかの日は始まりから
+        XCTAssertNil(DashboardBrief.routeWindow(b.stops, phase: .future).current)
+    }
+
+    /// 日付が変わってすぐの予定へ、今夜のうちに出る
+    func testLeavingTonightForAnEventAfterMidnight() {
+        let events = [event("夜行バス", at(0, 30, offset: 1), at(6, offset: 1), extra: place), event("授業", at(9, offset: 1), at(10, offset: 1))]
+        let b = brief(now: at(21), events: events)
+        XCTAssertEqual(b.stops.map(\.kind), [.departure])
+        XCTAssertEqual(b.stops.first?.at, at(23, 50))
+        XCTAssertEqual(b.next?.title, "夜行バス")
+        XCTAssertEqual(b.next?.leaveAt, at(23, 50))
+        XCTAssertEqual(b.eventCount, 0)
+        // 次の日に出る予定は、今日の流れにも「次」にも出さない
+        let later = brief(now: at(21), events: [events[1]])
+        XCTAssertTrue(later.stops.isEmpty)
+        XCTAssertNil(later.next)
+    }
+
+    /// 0時すぎに「食べた」を記録しても、その日の食事になる
+    func testEatenSlotStaysInTheDay() {
+        XCTAssertEqual(DashboardBrief.eatenSlot(.breakfast, day: day, now: at(0, 10), time: time), TimeSlot(start: at(0), end: at(0, 10)))
+        XCTAssertEqual(DashboardBrief.eatenSlot(.breakfast, day: day, now: at(0), time: time), TimeSlot(start: at(0), end: at(0, 1)))
+    }
+
+    func testReminderGroupsCountEveryItem() {
+        let b = brief(now: at(10), tasks: [task("昨日1", at(9, offset: -1), at(10, offset: -1)), task("昨日2", at(9, offset: -1), at(10, offset: -1)), task("未定")],
+                      belongings: ["財布", "鍵", "傘", "PC"])
+        let g = DashboardBrief.groups(b.reminders)
+        XCTAssertEqual(g.map(\.kind), [.belongings, .late, .unassigned])
+        XCTAssertEqual(g.map(\.count), [4, 2, 1])
+        XCTAssertEqual(Set(g[1].items[0].refs), [.task("昨日1"), .task("昨日2")])
+    }
+
+    // MARK: 10.5 家を出るまで
+
+    func testLeaveTimelineFillsUntilArrival() {
+        let t = DashboardBrief.leaveTimeline(from: at(8), leaveAt: at(11), arriveAt: at(11, 40), prep: TimeSlot(start: at(10, 30), end: at(10, 50)))
+        XCTAssertEqual(t.segments.map(\.part), [.free, .prep, .margin, .travel])
+        XCTAssertEqual(t.segments.map(\.minutes), [150, 20, 10, 40])
+        XCTAssertTrue(t.departs)
+        XCTAssertEqual(t.shares(minimum: 0.1).reduce(0, +), 1, accuracy: 0.0001)
+        XCTAssertTrue(t.shares(minimum: 0.1).allSatisfy { $0 >= 0.1 - 0.0001 })
+    }
+
+    func testLeaveTimelineWhenPreparingLateOrStaying() {
+        // 準備の途中：自由な時間は無く、準備は残りの分だけ
+        let t = DashboardBrief.leaveTimeline(from: at(10, 40), leaveAt: at(11), arriveAt: at(11, 40), prep: TimeSlot(start: at(10, 30), end: at(10, 50)))
+        XCTAssertEqual(t.segments.map(\.minutes), [10, 10, 40])
+        // 出発を過ぎた：移動の残りだけ
+        XCTAssertEqual(DashboardBrief.leaveTimeline(from: at(11, 10), leaveAt: at(11), arriveAt: at(11, 40), prep: nil).segments.map(\.minutes), [30])
+        // 家での予定：準備も移動も出さない
+        let home = DashboardBrief.leaveTimeline(from: at(8), leaveAt: nil, arriveAt: at(9), prep: TimeSlot(start: at(8, 30), end: at(8, 40)))
+        XCTAssertFalse(home.departs)
+        XCTAssertEqual(home.segments.map(\.part), [.free])
+        // もう始まっている
+        XCTAssertTrue(DashboardBrief.leaveTimeline(from: at(12), leaveAt: at(11), arriveAt: at(11, 40), prep: nil).segments.isEmpty)
+        XCTAssertTrue(DashboardBrief.leaveTimeline(from: at(12), leaveAt: at(11), arriveAt: at(11, 40), prep: nil).shares().isEmpty)
+    }
+
+    // MARK: 10.5 食事・夜・給料・並び
+
+    func testQuickMealSlotAndTask() {
+        let free = brief(now: at(7)).meals
+        XCTAssertEqual(DashboardBrief.quickSlot(free[1], day: day, now: at(7), time: time), TimeSlot(start: at(11), end: at(11, 30)))
+        let tight = brief(now: at(12, 2), events: [event("勤務", at(10), at(15))]).meals[1]
+        XCTAssertEqual(DashboardBrief.quickSlot(tight, day: day, now: at(12, 2), time: time), TimeSlot(start: at(12, 5), end: at(12, 35)))
+        XCTAssertNil(DashboardBrief.quickSlot(brief(now: at(20)).meals[0], day: day, now: at(20), time: time))
+        let t = DashboardBrief.mealTask(.lunch, slot: TimeSlot(start: at(12), end: at(12, 30)), menu: " うどん ", now: at(7), id: "m")
+        XCTAssertEqual(t.specType, .lunch)
+        XCTAssertEqual(brief(now: at(7), tasks: [t]).meals[1].state, .planned(at: at(12)))
+        XCTAssertEqual(brief(now: at(7), tasks: [t]).meals[1].title, "うどん")
+        // 食べた記録は、いまより後に終わらない
+        XCTAssertEqual(DashboardBrief.eatenSlot(.dinner, day: day, now: at(18), time: time), TimeSlot(start: at(17, 20), end: at(18)))
+        XCTAssertEqual(DashboardBrief.eatenSlot(.breakfast, day: day, now: at(18), time: time), TimeSlot(start: at(8), end: at(8, 20)))
+    }
+
+    func testNightBand() {
+        let b = brief(now: at(17), events: [event("授業", at(9, offset: 1), at(10, offset: 1), extra: place)], wakes: [at(7, offset: 1)])
+        let band = b.prep.flatMap(DashboardBrief.nightBand)
+        XCTAssertEqual(band?.from, at(23))
+        XCTAssertEqual(band?.to, at(9, 30, offset: 1))
+        XCTAssertEqual(band?.leave, at(8, 20, offset: 1))
+        XCTAssertEqual(band?.position(at(23)), 0)
+        XCTAssertNil(brief(now: at(17)).prep.flatMap(DashboardBrief.nightBand))
+    }
+
+    func testPayWeeksCoverTheMonth() {
+        let now = time.at(day: day, hour: 12)
+        let weeks = DashboardBrief.payWeeks([(start: now - 5 * HOUR, end: now - HOUR, yen: 4_000), (start: now + HOUR, end: now + 3 * HOUR, yen: 2_000),
+                                            (start: now + 60 * DAY, end: now + 60 * DAY + HOUR, yen: 9_999)], monthOf: now, time: time)
+        XCTAssertTrue((4...6).contains(weeks.count))
+        XCTAssertEqual(weeks.map(\.done).reduce(0, +), 4_000)
+        XCTAssertEqual(weeks.map(\.planned).reduce(0, +), 2_000)
+        XCTAssertTrue(weeks.dropFirst().allSatisfy { time.weekday($0.start) == 0 })
+    }
+
+    func testProgressSkipsCancelledAndCountsEvents() {
+        var done = task("A"); done.status = .done
+        var off = task("B"); off.extra = .object(["cancelled": .bool(true)])
+        let p = DashboardBrief.progress(tasks: [done, off, task("C")], events: [event("前", at(8), at(9)), event("後", at(12), at(13))], now: at(10))
+        XCTAssertEqual(p, DashboardBrief.Progress(tasksDone: 1, tasksTotal: 2, eventsDone: 1, eventsTotal: 2))
+        XCTAssertEqual(DashboardBrief.Progress().taskShare, 0)
+    }
+
+    func testHomeLayoutKeepsNewCardsAndMoves() {
+        let all = ["a", "b", "c", "d"]
+        XCTAssertEqual(HomeLayout().arranged(all), all)
+        // 知らないカードと重なりは捨てる。a は手前が無いので先頭へ、c は b のすぐ後へ
+        XCTAssertEqual(HomeLayout(order: ["d", "b", "old", "b"]).arranged(all), ["a", "d", "b", "c"])
+        var l = HomeLayout(raw: "こわれた値")
+        XCTAssertEqual(l, HomeLayout())
+        // 見えていない b をとばして、c を a の上へ
+        l.setHidden("b", true)
+        l.move("c", by: -1, shown: ["a", "c", "d"], defaults: all)
+        XCTAssertEqual(l.visible(all, available: Set(all)), ["c", "a", "d"])
+        l.move("c", by: -1, shown: ["c", "a", "d"], defaults: all)
+        XCTAssertEqual(l.arranged(all).first, "c")
+        XCTAssertEqual(HomeLayout(raw: l.raw), l)
+        l.setHidden("b", false)
+        XCTAssertTrue(l.visible(all, available: Set(all)).contains("b"))
+    }
 }

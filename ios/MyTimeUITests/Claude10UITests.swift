@@ -29,7 +29,7 @@ final class Claude10UITests: XCTestCase {
         any("more.notice").exists ? any("more.notice").tap() : app.staticTexts["通知と音"].firstMatch.tap()
         sleep(1); reveal(any("more.sound")); any("more.sound").tap(); sleep(1); shot("v10-silent")
         let all = app.switches["sound.followsSilent"].firstMatch, wake = app.switches["sound.wakeBreaks"].firstMatch
-        XCTAssertEqual(all.value as? String, "1"); XCTAssertEqual(wake.value as? String, "0")
+        XCTAssertEqual(all.value as? String, "1"); XCTAssertEqual(wake.value as? String, "1")
         all.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap(); sleep(2); shot("v10-silent-off")
         XCTAssertEqual(all.value as? String, "0"); XCTAssertFalse(wake.exists)
     }

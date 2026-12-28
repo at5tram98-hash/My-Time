@@ -339,8 +339,8 @@ final class Claude25UITests: XCTestCase {
         app.launchArguments = ["-inMemory", "-autoPlace", "-v4Fixture", "-resetTestPreferences", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-tab", "calendar"]
         app.launch(); sleep(5)
         shot("bag-calendar")
-        let m = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "持ち物チェック")).firstMatch
-        XCTAssertTrue(m.exists, "カレンダーの朝の札に「→ 持ち物チェック」")
+        let m = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "タスク 朝、", "持ち物")).firstMatch
+        XCTAssertTrue(m.exists, "カレンダーの札は「朝」1つで、持ち物の数も入る")
     }
 
     /// カレンダー：朝の準備をしたら、予定の朝と実際の朝が二重にならない（実際の1枚だけ）
@@ -352,7 +352,7 @@ final class Claude25UITests: XCTestCase {
         if close.waitForExistence(timeout: 3) { close.tap(); sleep(1) }
         for _ in 0..<3 { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))); sleep(1) }
         shot("morning-once")
-        let lines = app.debugDescription.split(separator: "\n").filter { $0.contains("朝の準備") && $0.contains("Button,") }
+        let lines = app.debugDescription.split(separator: "\n").filter { ($0.contains("作業枠 朝 ") || $0.contains("タスク 朝、")) && $0.contains("Button,") }
         print("MORNING BLOCKS:", lines)
         XCTAssertEqual(lines.count, 1, "朝の札は1枚：\(lines)")
     }
