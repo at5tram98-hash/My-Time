@@ -203,6 +203,20 @@ final class AIConnectionTests: XCTestCase {
                                                                              "subSchedule": .array([.string("だめ")])])).contains("詳細スケジュール"))
     }
 
+    /// AI が渡された例のとおりに経路を送ると、整った形で予定に入る。分の無い区間は、書き方を添えて断る
+    func testRouteFromAIIsAppliedAsShownInTheExample() throws {
+        let repo = try makeRepo()
+        let example = ChatGPTTransfer.usage("subSchedule", .event).example
+        let base: [String: JSONValue] = ["title": .string("買い物"), "start": .number(Double(now + HOUR)), "end": .number(Double(now + 3 * HOUR))]
+        try apply(repo, AIContext(), change("add", "event", eventID, base.merging(["subSchedule": example]) { $1 }))
+        let item = try XCTUnwrap(SubSchedule.items(repo.event(eventID)?.extra).last)
+        XCTAssertEqual(item.route?.legs.map(\.badge), ["徒歩", "4", "烏丸線"])
+        XCTAssertEqual(item.route?.legs.last?.stops, 5)
+        XCTAssertEqual(item.endMin, 15 + 37)
+        let broken: JSONValue = .array([.object(["title": .string("移動"), "startMin": .number(0), "endMin": .number(9), "route": .object(["legs": .array([.object(["mode": .string("bus")])])])])])
+        XCTAssertTrue(reason(repo, AIContext(), change("add", "event", newID, base.merging(["subSchedule": broken]) { $1 })).contains("minutes"))
+    }
+
     func testNewTasksGetTheDefaultAlarmAndLockUnlessGiven() throws {
         let repo = try makeRepo()
         TaskStartDefaults.settings = TaskStartSettings(alarm: true, lock: true)
