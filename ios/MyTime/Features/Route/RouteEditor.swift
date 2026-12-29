@@ -37,6 +37,8 @@ struct RouteEditor: View {
     @State private var message: String?
     @State private var stops: [String] = []
     @State private var confirmDelete = false
+    /// 経路の並べ替え中は、外側のスクロールを止める
+    @State private var reordering = false
     @FocusState private var typing: Bool
 
     /// 出発・到着の名前を入れて、つながりを整えた経路
@@ -67,8 +69,10 @@ struct RouteEditor: View {
                     } else {
                         RouteSummary(route: route.tidied(), start: start)
                         if early > 0 || late > 0 { warning }
-                        RouteTimeline(route: shown, start: start) { leg in typing = false; editing = legs.first { $0.id == leg.id } }
-                            .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 12)
+                        RouteTimeline(route: shown, start: start, onTap: { leg in typing = false; editing = legs.first { $0.id == leg.id } },
+                                      onMove: { from, to in reorder(from: from, to: to) },
+                                      onDragging: { reordering = $0 })
+                            .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 12)
                             .card()
                     }
                     adder
@@ -84,6 +88,7 @@ struct RouteEditor: View {
                 .animation(Motion.value, value: legs)
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollDisabled(reordering)
             .background(Color(.systemGroupedBackground))
             .navigationTitle(isNew ? "経路を追加" : "経路")
             .navigationBarTitleDisplayMode(.inline)
@@ -115,7 +120,11 @@ struct RouteEditor: View {
         var r = route
         for i in r.legs.indices {
             if r.legs[i].from.isEmpty, i > 0 { r.legs[i].from = r.legs[i - 1].to }
-            if r.legs[i].to.isEmpty, i + 1 < r.legs.count { r.legs[i].to = r.legs[i + 1].from }
+            // 先頭の行き先が空のときは、次が出発地と同じなら埋めない（車を先頭に足した直後）
+            if r.legs[i].to.isEmpty, i + 1 < r.legs.count {
+                let next = r.legs[i + 1].from
+                if !(i == 0 && (next.isEmpty || next == from.name)) { r.legs[i].to = next }
+            }
         }
         return r
     }
@@ -216,21 +225,23 @@ struct RouteEditor: View {
     // MARK: 乗り物を足す
 
     private var adder: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach([RouteLeg.Mode.walk, .bus, .subway, .train, .car, .bike, .plane, .ship], id: \.self) { m in
-                    Button { add(m) } label: {
-                        Label(m.label, systemImage: m.symbol).font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14).frame(minHeight: 42)
-                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([RouteLeg.Mode.walk, .bus, .subway, .train, .car, .bike, .plane, .ship], id: \.self) { m in
+                        Button { add(m) } label: {
+                            Label(m.label, systemImage: m.symbol).font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14).frame(minHeight: 42)
+                                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityIdentifier("route.add.\(m.rawValue)")
                     }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityIdentifier("route.add.\(m.rawValue)")
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, -16)
         }
-        .padding(.horizontal, -16)
     }
 
     private var extras: some View {
@@ -289,9 +300,10 @@ struct RouteEditor: View {
     }
 
     private func add(_ mode: RouteLeg.Mode) {
-        // それまでの最後の区間は、もう「到着」で終わらない
-        if let i = legs.indices.last, legs[i].to == to.name { legs[i].to = "" }
-        let leg = RouteLeg(id: model.repo.newId(), mode: mode, from: legs.last?.to ?? from.name, to: to.name, minutes: mode == .walk ? 5 : 10)
+        // 足した区間は最後へ。順番は灰色の三本線で変える
+        if let last = legs.indices.last, legs[last].to == to.name { legs[last].to = "" }
+        let fromName = legs.last.map { $0.to.isEmpty ? $0.from : $0.to } ?? from.name
+        let leg = RouteLeg(id: model.repo.newId(), mode: mode, from: fromName, to: to.name, minutes: mode == .walk ? 5 : 10)
         withAnimation(Motion.pop) { legs.append(leg) }
         editing = leg
     }
@@ -301,14 +313,39 @@ struct RouteEditor: View {
         guard let i = legs.firstIndex(where: { $0.id == leg.id }) else { return }
         withAnimation(Motion.pop) {
             legs[i] = leg
-            if i > 0 { legs[i - 1].to = leg.from } else if !leg.from.isEmpty, leg.from != from.name { from = RoutePins.place(named: leg.from) }
-            if i + 1 < legs.count { legs[i + 1].from = leg.to } else if !leg.to.isEmpty, leg.to != to.name { to = RoutePins.place(named: leg.to) }
+            // 空の名前では、となりの区間を消さない（先頭に足した直後の「完了」）
+            if i > 0 {
+                if !leg.from.isEmpty { legs[i - 1].to = leg.from }
+            } else if !leg.from.isEmpty, leg.from != from.name { from = RoutePins.place(named: leg.from) }
+            if i + 1 < legs.count {
+                if !leg.to.isEmpty { legs[i + 1].from = leg.to }
+            } else if !leg.to.isEmpty, leg.to != to.name { to = RoutePins.place(named: leg.to) }
         }
     }
 
     private func move(_ id: String, _ step: Int) {
-        guard let i = legs.firstIndex(where: { $0.id == id }), legs.indices.contains(i + step) else { return }
-        withAnimation(Motion.pop) { legs.swapAt(i, i + step) }
+        guard let i = legs.firstIndex(where: { $0.id == id }) else { return }
+        reorder(from: i, to: i + step)
+    }
+
+    /// 区間の順番を変え、乗る所・降りる所をとなりとつなぎ直す
+    private func reorder(from: Int, to: Int) {
+        guard legs.indices.contains(from), legs.indices.contains(to), from != to else { return }
+        withAnimation(Motion.pop) {
+            let item = legs.remove(at: from)
+            legs.insert(item, at: to)
+            stitchLegs()
+        }
+    }
+
+    /// 先頭は出発、最後は到着。あいだは前の区間の着く所へつなぐ
+    private func stitchLegs() {
+        guard !legs.isEmpty else { return }
+        if !from.name.isEmpty { legs[0].from = from.name }
+        for i in 1..<legs.count where !legs[i - 1].to.isEmpty {
+            legs[i].from = legs[i - 1].to
+        }
+        if !to.name.isEmpty { legs[legs.count - 1].to = to.name }
     }
 
     private func save() {

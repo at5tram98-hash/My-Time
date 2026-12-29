@@ -23,7 +23,7 @@ struct TravelPlanSummary: View {
                 let from = start + EpochMs(legs.first?.departMin ?? 0) * MINUTE
                 let route = SubRoute(travel: legs)
                 VStack(alignment: .leading, spacing: 10) {
-                    RouteStrip(route: route, large: true)
+                    RouteStrip(route: route)
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
                         let m = Int(floor(Double(model.time.ms(ctx.date) - from) / Double(MINUTE)))
                         RouteTimeline(route: route, start: from, minute: m >= 0 && m < route.minutes ? m : nil)

@@ -55,7 +55,7 @@ extension AppModel {
     }
 }
 
-/// 予定の実際の時間。遅れて始まった・早く終わったときに押す（詳細の見出しの下）
+/// 予定の実際の時間。詳細では記録があるときだけ見せる（着いた・開始などのボタンは置かない）
 struct ActualTimes: View {
     var occurrence: EventOccurrence
     var tint: Color
@@ -64,28 +64,15 @@ struct ActualTimes: View {
 
     var body: some View {
         let o = occurrence, a = o.event.actual(originalStart: o.originalStart), span = shownSpan(o, now: now)
-        let near = now > o.start - 2 * HOUR && now < o.start + 12 * HOUR
-        if a != nil || (near && (now < o.end || o.event.isManualRun)) {
+        if a != nil {
             VStack(alignment: .leading, spacing: 8) {
-                if a != nil {
-                    Text("実際 \(model.hm(span.start))〜\(a?.end == nil ? "" : model.hm(span.end))").font(.subheadline.weight(.semibold)).foregroundStyle(tint).monospacedDigit()
-                }
-                HStack(spacing: 8) {
-                    if near, a?.start == nil, a?.end == nil { button(o.event.runStyle.begin, "play.fill") { model.eventBegan(o) } }
-                    if near, a?.end == nil, now > span.start + MINUTE { button(o.event.runStyle.finish, "stop.fill") { model.eventEnded(o) } }
-                    if a != nil { button("予定に戻す", "arrow.uturn.backward") { model.eventAsPlanned(o) } }
-                }
+                Text("実際 \(model.hm(span.start))〜\(a?.end == nil ? "" : model.hm(span.end))")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(tint).monospacedDigit()
+                Button("予定に戻す") { withAnimation(Motion.pop) { model.eventAsPlanned(o) } }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderless)
             }
             .padding(.top, 2)
         }
-    }
-
-    private func button(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button { withAnimation(Motion.pop) { action() } } label: {
-            Label(title, systemImage: symbol).labelStyle(CompactLabel()).font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12).frame(minHeight: 36)
-                .background(tint.opacity(0.14), in: Capsule()).contentShape(Capsule())
-        }
-        .buttonStyle(PressableStyle())
     }
 }

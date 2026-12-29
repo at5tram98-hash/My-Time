@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MyTimeCore
 
 extension RouteLeg {
@@ -14,12 +15,12 @@ struct RouteBadge: View {
 
     var body: some View {
         HStack(spacing: large ? 5 : 3) {
-            Image(systemName: leg.mode.symbol).font(large ? .caption.weight(.bold) : .system(size: 9, weight: .bold))
-            Text(leg.badge).font(large ? .subheadline.weight(.bold) : .caption.weight(.bold)).monospacedDigit().lineLimit(1)
+            Image(systemName: leg.mode.symbol).font(large ? .caption2.weight(.bold) : .system(size: 8, weight: .bold))
+            Text(leg.badge).font(large ? .caption.weight(.semibold) : .caption2.weight(.semibold)).monospacedDigit().lineLimit(1)
         }
         .foregroundStyle(leg.paint.inkOnFill)
-        .padding(.horizontal, large ? 8 : 6).padding(.vertical, large ? 4 : 2.5)
-        .background(leg.paint, in: RoundedRectangle(cornerRadius: large ? 7 : 5, style: .continuous))
+        .padding(.horizontal, large ? 6 : 5).padding(.vertical, large ? 2.5 : 2)
+        .background(leg.paint, in: RoundedRectangle(cornerRadius: large ? 6 : 4, style: .continuous))
     }
 }
 
@@ -60,9 +61,19 @@ struct RouteTimeline: View {
     var minute: Int?
     /// 区間を押したとき（編集画面）
     var onTap: ((RouteLeg) -> Void)?
+    /// 区間を並べ替えるとき（編集画面。from の区間を to の位置へ）
+    var onMove: ((Int, Int) -> Void)?
+    /// 並べ替えのドラッグ中（外側のスクロールを止める）
+    var onDragging: ((Bool) -> Void)?
 
     @Environment(AppModel.self) private var model
     @State private var opened: Set<String> = []
+    /// 並べ替え中の区間と、指の上下
+    @State private var draggingId: String?
+    @State private var dragY: CGFloat = 0
+    @State private var dragAnchor: CGFloat = 0
+    @State private var dragLocationY: CGFloat = 0
+    @State private var legFrames: [String: CGRect] = [:]
     private static let timeWidth: CGFloat = 46
     private static let railWidth: CGFloat = 28
 
@@ -74,13 +85,14 @@ struct RouteTimeline: View {
                      arrive: i > 0 ? times[i - 1].arrive : nil, depart: times[i].depart, wait: i > 0 ? l.wait : 0,
                      platform: l.platform, above: i > 0 ? route.legs[i - 1] : nil, below: l,
                      past: passed(times[i].depart), tap: onTap.map { f in { f(l) } })
-                segment(l, depart: times[i].depart, arrive: times[i].arrive)
+                segment(l, index: i, depart: times[i].depart, arrive: times[i].arrive)
             }
             if let last = route.legs.last {
                 node(name: last.to, placeholder: "着く所", arrive: times.last?.arrive, depart: nil, wait: 0, platform: nil, above: last, below: nil,
                      past: false, tap: onTap.map { f in { f(last) } })
             }
         }
+        .onPreferenceChange(RouteLegFrameKey.self) { legFrames = $0 }
         .animation(Motion.value, value: opened)
     }
 
@@ -141,10 +153,11 @@ struct RouteTimeline: View {
 
     // MARK: 乗っている間・歩いている間
 
-    private func segment(_ l: RouteLeg, depart: Int, arrive: Int) -> some View {
+    private func segment(_ l: RouteLeg, index: Int, depart: Int, arrive: Int) -> some View {
         let now = minute.map { $0 >= depart && $0 < arrive } ?? false
         let share = minute.map { min(1, max(0, Double($0 - depart) / Double(max(1, arrive - depart)))) } ?? 0
         let open = opened.contains(l.id)
+        let canReorder = onMove != nil && route.legs.count > 1
         return HStack(alignment: .center, spacing: 10) {
             Color.clear.frame(width: Self.timeWidth, height: 1)
             rail(l).frame(width: Self.railWidth).frame(maxHeight: .infinity)
@@ -163,9 +176,62 @@ struct RouteTimeline: View {
                 if l.mode.isRide { ride(l, now: now, left: arrive - (minute ?? arrive), open: open) } else { walk(l, now: now, left: arrive - (minute ?? arrive)) }
             }
             .padding(.vertical, 6)
+            if canReorder { reorderHandle(l, index: index) }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .opacity(passed(arrive) ? 0.55 : 1)
+        .opacity(draggingId == l.id ? 0.92 : (passed(arrive) ? 0.55 : 1))
+        .background {
+            GeometryReader { g in
+                Color.clear.preference(key: RouteLegFrameKey.self, value: [l.id: g.frame(in: .global)])
+            }
+        }
+        .offset(y: draggingId == l.id ? dragY : 0)
+        .zIndex(draggingId == l.id ? 1 : 0)
+        .background(draggingId != nil && hoverId(at: dragLocationY) == l.id && draggingId != l.id ? Color.accentColor.opacity(0.08) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// 灰色の三本線。つかんで上下に動かすと並べ替える
+    private func reorderHandle(_ l: RouteLeg, index: Int) -> some View {
+        ReorderPanHandle(
+            active: draggingId == l.id,
+            identifier: "route.reorder.\(index)",
+            onBegan: {
+                draggingId = l.id
+                dragAnchor = 0
+                onDragging?(true)
+            },
+            onMoved: { y, dy in
+                draggingId = l.id
+                dragY = dy
+                dragLocationY = y
+            },
+            onEnded: { y, commit in
+                if commit, let onMove,
+                   let from = route.legs.firstIndex(where: { $0.id == l.id }),
+                   let to = hoverIndex(at: y), from != to {
+                    onMove(from, to)
+                }
+                draggingId = nil
+                dragY = 0
+                dragAnchor = 0
+                dragLocationY = 0
+                onDragging?(false)
+            }
+        )
+        .frame(width: 28, height: 44)
+        .accessibilityAction(named: "上へ") { if index > 0 { onMove?(index, index - 1) } }
+        .accessibilityAction(named: "下へ") { if index + 1 < route.legs.count { onMove?(index, index + 1) } }
+    }
+
+    private func hoverIndex(at y: CGFloat) -> Int? {
+        route.legs.indices.min { a, b in
+            abs((legFrames[route.legs[a].id]?.midY ?? 0) - y) < abs((legFrames[route.legs[b].id]?.midY ?? 0) - y)
+        }
+    }
+
+    private func hoverId(at y: CGFloat) -> String? {
+        hoverIndex(at: y).map { route.legs[$0].id }
     }
 
     private func ride(_ l: RouteLeg, now: Bool, left: Int, open: Bool) -> some View {
@@ -173,8 +239,8 @@ struct RouteTimeline: View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
                 RouteBadge(leg: l, large: true)
-                if let o = l.operatorName { Text(o).font(.subheadline.weight(.medium)) }
-                if let h = l.headsign { Text("\(h)行き").font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                if let o = l.operatorName { Text(o).font(.caption.weight(.medium)) }
+                if let h = l.headsign { Text("\(h)行き").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer(minLength: 0)
                 if onTap != nil { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
             }
@@ -197,9 +263,9 @@ struct RouteTimeline: View {
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 11).padding(.vertical, 10)
+        .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(l.paint.opacity(now ? 0.2 : 0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(l.paint.opacity(now ? 0.14 : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
             if let onTap { onTap(l) }
@@ -237,6 +303,134 @@ struct RouteTimeline: View {
 
     private struct DotLine: Shape {
         func path(in r: CGRect) -> Path { Path { p in p.move(to: CGPoint(x: r.midX, y: r.minY + 4)); p.addLine(to: CGPoint(x: r.midX, y: r.maxY)) } }
+    }
+}
+
+private struct RouteLegFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// 灰色の三本線。ScrollView の中でも縦のドラッグを拾う
+private struct ReorderPanHandle: UIViewRepresentable {
+    var active: Bool
+    var identifier: String
+    var onBegan: () -> Void
+    var onMoved: (CGFloat, CGFloat) -> Void
+    var onEnded: (CGFloat, Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onBegan: onBegan, onMoved: onMoved, onEnded: onEnded) }
+
+    func makeUIView(context: Context) -> UIView {
+        let box = HandleView()
+        box.backgroundColor = .clear
+        box.isAccessibilityElement = true
+        box.accessibilityIdentifier = identifier
+        box.accessibilityLabel = "区間を並べ替え"
+        box.accessibilityHint = "上下に動かして順番を変えます"
+        box.accessibilityTraits = .button
+        box.coordinator = context.coordinator
+        let image = UIImageView(image: UIImage(systemName: "line.3.horizontal"))
+        image.tintColor = .tertiaryLabel
+        image.translatesAutoresizingMaskIntoConstraints = false
+        image.tag = 7
+        box.addSubview(image)
+        NSLayoutConstraint.activate([
+            image.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+            image.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = context.coordinator
+        box.addGestureRecognizer(pan)
+        context.coordinator.pan = pan
+        return box
+    }
+
+    func updateUIView(_ box: UIView, context: Context) {
+        context.coordinator.onBegan = onBegan
+        context.coordinator.onMoved = onMoved
+        context.coordinator.onEnded = onEnded
+        box.accessibilityIdentifier = identifier
+        (box.viewWithTag(7) as? UIImageView)?.tintColor = active ? .secondaryLabel : .tertiaryLabel
+        context.coordinator.attach(from: box)
+        // 並べ替え中は、親のスクロールを止める
+        context.coordinator.setScrollEnabled(!active && !context.coordinator.panning, from: box)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onBegan: () -> Void
+        var onMoved: (CGFloat, CGFloat) -> Void
+        var onEnded: (CGFloat, Bool) -> Void
+        var panning = false
+        weak var pan: UIPanGestureRecognizer?
+        init(onBegan: @escaping () -> Void, onMoved: @escaping (CGFloat, CGFloat) -> Void, onEnded: @escaping (CGFloat, Bool) -> Void) {
+            self.onBegan = onBegan; self.onMoved = onMoved; self.onEnded = onEnded
+        }
+        func attach(from box: UIView) {
+            var view: UIView? = box
+            while let current = view {
+                if let scroll = current as? UIScrollView {
+                    scroll.delaysContentTouches = false
+                }
+                view = current.superview
+            }
+        }
+        func setScrollEnabled(_ on: Bool, from box: UIView) {
+            var view: UIView? = box
+            while let current = view {
+                if let scroll = current as? UIScrollView { scroll.isScrollEnabled = on }
+                view = current.superview
+            }
+        }
+        /// 三本線の上の縦ドラッグは、外側のスクロールより先に取る
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            otherGestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer !== gestureRecognizer
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            false
+        }
+        @objc func pan(_ g: UIPanGestureRecognizer) {
+            let y = g.location(in: nil).y
+            let dy = g.translation(in: nil).y
+            switch g.state {
+            case .began:
+                panning = true
+                if let box = g.view { setScrollEnabled(false, from: box) }
+                onBegan()
+            case .changed:
+                onMoved(y, dy)
+            case .ended:
+                panning = false
+                if let box = g.view { setScrollEnabled(true, from: box) }
+                onEnded(y, true)
+            case .cancelled, .failed:
+                panning = false
+                if let box = g.view { setScrollEnabled(true, from: box) }
+                onEnded(y, false)
+            default: break
+            }
+        }
+    }
+
+    /// 三本線に触れた時点で外側のスクロールを止め、並べ替えを優先する
+    final class HandleView: UIView {
+        weak var coordinator: Coordinator?
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            coordinator?.setScrollEnabled(false, from: self)
+            super.touchesBegan(touches, with: event)
+        }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if coordinator?.panning != true { coordinator?.setScrollEnabled(true, from: self) }
+            super.touchesEnded(touches, with: event)
+        }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if coordinator?.panning != true { coordinator?.setScrollEnabled(true, from: self) }
+            super.touchesCancelled(touches, with: event)
+        }
     }
 }
 
@@ -305,7 +499,7 @@ struct RouteSummary: View {
                     .contentTransition(.numericText())
             }
             .lineLimit(1).minimumScaleFactor(0.7)
-            RouteStrip(route: route, large: true)
+            RouteStrip(route: route)
             if !facts.isEmpty { Text(facts).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
         }
         .animation(Motion.value, value: route.minutes)

@@ -45,7 +45,8 @@ struct TaskDetailView: View {
                         let at = task.checkAt ?? task.plannedStart ?? task.onDay ?? model.now
                         BelongingsView(checkContext: .task(id: task.id, day: model.dayKey(at), at: at, title: task.title))
                     default:
-                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                        // 未着手は残り時間の更新を遅くして、詳細がチラつかないようにする
+                        TimelineView(.periodic(from: .now, by: task.status == .running || task.status == .paused ? 30 : 60)) { ctx in
                             form(task, now: model.time.ms(ctx.date))
                         }
                     }
@@ -212,19 +213,21 @@ struct TaskDetailView: View {
             }
             .listRowBackground(Color.clear)
 
-            // 大きな操作（1つずつ独立したボタン）
-            Section {
-                if task.kind == .check {
-                    BigActionButton(title: task.checked ? "未確認に戻す" : "確認した", symbol: task.checked ? "arrow.uturn.backward" : "checkmark", tint: task.checked ? .gray : .checkTask, prominent: !task.checked) {
-                        feedback += 1
-                        model.perform(task.checked ? "未確認に戻しました" : "確認しました", undo: { try model.repo.toggleCheck(task.id) }) { try model.repo.toggleCheck(task.id) }
+            // 大きな操作（1つずつ独立したボタン）。まだ始めていないときの「開始」「着いた」は出さない
+            if task.kind == .check || showsRunActions(task) {
+                Section {
+                    if task.kind == .check {
+                        BigActionButton(title: task.checked ? "未確認に戻す" : "確認した", symbol: task.checked ? "arrow.uturn.backward" : "checkmark", tint: task.checked ? .gray : .checkTask, prominent: !task.checked) {
+                            feedback += 1
+                            model.perform(task.checked ? "未確認に戻しました" : "確認しました", undo: { try model.repo.toggleCheck(task.id) }) { try model.repo.toggleCheck(task.id) }
+                        }
+                    } else {
+                        actionButtons(task)
                     }
-                } else {
-                    actionButtons(task)
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
 
             // 時間を決めたまだのタスク：変更前と変更後を見ながらずらす
             if !task.isDone && task.status == .notStarted, task.plannedStart != nil || task.checkAt != nil {
@@ -380,8 +383,6 @@ struct TaskDetailView: View {
                     BigActionButton(title: "再開", symbol: "play.fill", tint: .accentColor, prominent: true) { run(task, .resume) }
                     if avail.contains(.finish) { BigActionButton(title: "完了", symbol: "checkmark", tint: .green, prominent: false) { run(task, .finish) } }
                 }
-            } else if avail.contains(.start) {
-                BigActionButton(title: task.specType == .morning ? "朝の準備を始める" : task.specType == .cleaning ? "清掃を始める" : task.runStyle.begin, symbol: "play.fill", tint: .accentColor, prominent: true) { model.startTask(task, router: router) }
             } else if avail.contains(.undoFinish) {
                 BigActionButton(title: "完了を取り消す", symbol: "arrow.uturn.backward", tint: .gray, prominent: false) { run(task, .undoFinish) }
             }
@@ -394,6 +395,14 @@ struct TaskDetailView: View {
                 }
             }
         }
+    }
+
+    /// 詳細に出す実行の操作。未着手の開始ボタンは置かない
+    private func showsRunActions(_ task: MTTask) -> Bool {
+        let avail = availableActions(task)
+        if avail.contains(.finish) && task.status == .running { return true }
+        if avail.contains(.resume) || avail.contains(.undoFinish) { return true }
+        return avail.contains(.undoStart) && task.status == .running
     }
 
     private func run(_ task: MTTask, _ a: TaskAction) {

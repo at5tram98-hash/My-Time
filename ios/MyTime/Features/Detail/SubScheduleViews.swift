@@ -24,7 +24,7 @@ struct SubFlowCard: View {
     var body: some View {
         // 並べ替えは予定が変わったときだけ。時計が進んだときは、選び直すだけ
         let items = SubSchedule.items(of: event, originalStart: originalStart)
-        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+        TimelineView(.periodic(from: .now, by: 60)) { ctx in
             card(items, minute: Int(floor(Double(model.time.ms(ctx.date) - start) / Double(MINUTE))))
         }
     }
@@ -87,12 +87,7 @@ struct SubFlowCard: View {
                     }
                     ProgressView(value: min(1, max(0, Double(minute - c.startMin) / Double(max(1, c.minutes))))).tint(tint)
                     if let r = c.route, let g = r.guide(minute: minute - c.startMin) {
-                        HStack(spacing: 7) {
-                            Image(systemName: g.leg.mode.symbol).font(.footnote.weight(.bold)).foregroundStyle(g.leg.paint)
-                            Text(g.text).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Spacer(minLength: 6)
-                            Text(clock(c.startMin + g.at)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                        }
+                        Text(g.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if others > 0 { Text("同じ時間にほか\(others)件").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -133,7 +128,9 @@ struct SubFlowCard: View {
                 Text(it.title).font(now ? .body.weight(.semibold) : .body).lineLimit(2)
                     .strikethrough(it.done).foregroundStyle(dim ? Color.secondary : .primary)
                 if let p = it.place, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if let route = it.route { RouteStrip(route: route).padding(.top, 2).opacity(dim ? 0.6 : 1) }
+                if let route = it.route {
+                    Text(route.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1).opacity(dim ? 0.6 : 1)
+                }
             }
             .padding(.vertical, it.route == nil ? 0 : 6)
             Spacer(minLength: 0)
@@ -694,11 +691,17 @@ struct SubScheduleView: View {
         adding = SubItem(id: model.repo.newId(), lane: .event, title: "", startMin: r.0, endMin: r.1)
     }
 
-    /// 経路を足す：最後の予定のすぐ後（予定の最中なら、いま）から
+    /// 経路を足す：始まりが空いていれば先頭。そうでなければ、いまか最後の予定のすぐ後
     private func addRoute() {
+        let events = items.filter { $0.lane == .event }
+        let first = events.map(\.startMin).min() ?? total
         let nowMin = Int((model.now - start) / MINUTE)
-        let last = items.filter { $0.lane == .event }.map(\.endMin).max() ?? 0
-        let s = nowMin > last && nowMin < total ? nowMin : last < total ? last : 0
+        let last = events.map(\.endMin).max() ?? 0
+        let s: Int
+        if first > 0 { s = 0 }
+        else if nowMin > last && nowMin < total { s = nowMin }
+        else if last < total { s = last }
+        else { s = 0 }
         routing = SubItem(id: model.repo.newId(), lane: .event, title: "", startMin: s, endMin: s + 1)
     }
 
@@ -853,7 +856,10 @@ private struct SubBlock: View {
                         .font(.caption2).monospacedDigit()
                         .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
                 }
-                if let route = item.route, h > 48 { RouteStrip(route: route).padding(.top, 2).clipped() }
+                if let route = item.route, h > 48 {
+                    Text(route.summary).font(.caption2).lineLimit(1)
+                        .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
+                }
                 if h > 44, let p = item.place, !p.isEmpty {
                     Label(p, systemImage: "mappin").labelStyle(CompactLabel()).font(.caption2).lineLimit(1)
                         .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))

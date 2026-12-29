@@ -62,7 +62,7 @@ struct EventDetailView: View {
                 List {
                     Section {
                         // 時計に合わせて書き換えるのは見出しだけ（カードは予定が変わったときだけ作り直す）
-                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                        TimelineView(.periodic(from: .now, by: 60)) { ctx in
                             header(displayed, start: start, end: end, now: model.time.ms(ctx.date), tint: struck ? .gray : tint, struck: struck)
                         }
                         .detailRow()
@@ -208,7 +208,7 @@ struct EventDetailView: View {
                             .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
-                // 実際の時間（ずれたときだけ押す。カレンダーは、押した時刻で出る）
+                // 実際の時間は、記録があるときだけ（着いた・始まったのボタンは置かない）
                 if !ev.allDay && !struck && !model.isOtherPerson(ev.calendarId) {
                     let o = EventOccurrence(id: occurrenceId, event: ev, start: start, end: end)
                     ActualTimes(occurrence: o, tint: tint, now: now)
