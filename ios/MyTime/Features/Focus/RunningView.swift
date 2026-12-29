@@ -57,6 +57,8 @@ struct RunItem {
         var from: EpochMs?
         var to: EpochMs?
         var source: Source
+        /// 移動の経路（あるときだけ）
+        var route: SubRoute?
     }
     var target: RunTarget
     var title: String
@@ -154,7 +156,7 @@ extension AppModel {
 
     private static func runSteps(_ items: [SubItem], base: EpochMs) -> [RunItem.Step] {
         items.sorted { ($0.startMin, $0.endMin) < ($1.startMin, $1.endMin) }.map {
-            RunItem.Step(id: $0.id, title: $0.title, done: $0.done, from: base + EpochMs($0.startMin) * MINUTE, to: base + EpochMs($0.endMin) * MINUTE, source: .schedule)
+            RunItem.Step(id: $0.id, title: $0.title, done: $0.done, from: base + EpochMs($0.startMin) * MINUTE, to: base + EpochMs($0.endMin) * MINUTE, source: .schedule, route: $0.route)
         }
     }
 
@@ -528,8 +530,11 @@ private struct RunSteps: View {
                 Image(systemName: s.done ? "checkmark.circle.fill" : "circle").font(.title2)
                     .foregroundStyle(s.done ? Color.green : current ? item.tint : Color.secondary)
                     .contentTransition(.symbolEffect(.replace))
-                Text(s.title).font(current ? .title3.weight(.semibold) : .body)
-                    .foregroundStyle(s.done ? Color.secondary : Color.primary).strikethrough(s.done).multilineTextAlignment(.leading).lineLimit(2)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(s.title).font(current ? .title3.weight(.semibold) : .body)
+                        .foregroundStyle(s.done ? Color.secondary : Color.primary).strikethrough(s.done).multilineTextAlignment(.leading).lineLimit(2)
+                    if let r = s.route, !s.done { RouteStrip(route: r, large: current) }
+                }
                 Spacer(minLength: 8)
                 if let to = s.to, let from = s.from {
                     Text(current ? "\(model.hm(to))まで" : model.hm(from)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()

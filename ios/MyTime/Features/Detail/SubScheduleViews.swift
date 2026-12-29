@@ -16,6 +16,8 @@ struct SubFlowCard: View {
     var toggle: (SubItem) -> Void
 
     @Environment(AppModel.self) private var model
+    /// 押した経路（詳しい画面を開く）
+    @State private var routing: SubItem?
     /// 一度に並べる数（前後を合わせて）
     private static let shown = 6
 
@@ -62,6 +64,11 @@ struct SubFlowCard: View {
         .animation(Motion.pop, value: done)
         .sensoryFeedback(.selection, trigger: done)
         .accessibilityIdentifier("detail.subFlow")
+        .sheet(item: $routing) { it in
+            RouteDetailSheet(item: it, base: start, total: Int((end - start) / MINUTE), nearby: [AppleMaps.place(of: event)].compactMap(\.self),
+                             save: { x in write { xs in xs.map { $0.id == x.id ? x : $0 } } },
+                             delete: { write { xs in xs.filter { $0.id != it.id } } }).environment(model)
+        }
     }
 
     // MARK: いま・次
@@ -79,6 +86,14 @@ struct SubFlowCard: View {
                             .contentTransition(.numericText())
                     }
                     ProgressView(value: min(1, max(0, Double(minute - c.startMin) / Double(max(1, c.minutes))))).tint(tint)
+                    if let r = c.route, let g = r.guide(minute: minute - c.startMin) {
+                        HStack(spacing: 7) {
+                            Image(systemName: g.leg.mode.symbol).font(.footnote.weight(.bold)).foregroundStyle(g.leg.paint)
+                            Text(g.text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(clock(c.startMin + g.at)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                        }
+                    }
                     if others > 0 { Text("同じ時間にほか\(others)件").font(.caption).foregroundStyle(.secondary) }
                 }
             }
@@ -118,11 +133,16 @@ struct SubFlowCard: View {
                 Text(it.title).font(now ? .body.weight(.semibold) : .body).lineLimit(2)
                     .strikethrough(it.done).foregroundStyle(dim ? Color.secondary : .primary)
                 if let p = it.place, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let route = it.route { RouteStrip(route: route).padding(.top, 2).opacity(dim ? 0.6 : 1) }
             }
+            .padding(.vertical, it.route == nil ? 0 : 6)
             Spacer(minLength: 0)
             Text(durationLabel(it.minutes)).font(.caption).foregroundStyle(.tertiary).monospacedDigit()
         }
         .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        // 経路は、押すとその経路を開く（ほかの行は、札全体と同じく詳細スケジュールを開く）
+        .gesture(TapGesture().onEnded { routing = it }, including: it.route == nil ? .subviews : .all)
     }
 
     /// 予定は点、タスクは押して済みにする丸
@@ -138,11 +158,23 @@ struct SubFlowCard: View {
                     .frame(width: 30, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        } else if let ride = it.route?.legs.first(where: \.mode.isRide) ?? it.route?.legs.first {
+            Image(systemName: ride.mode.symbol).font(.system(size: 11, weight: .bold)).foregroundStyle(dim ? Color.white : ride.paint.inkOnFill)
+                .frame(width: 24, height: 24).background(Circle().fill(dim ? Color(.systemGray3) : ride.paint))
+                .padding(2).background(Circle().fill(Color(.secondarySystemGroupedBackground)))
         } else {
             Circle().fill(dim ? Color(.systemGray4) : color)
                 .frame(width: now ? 13 : 9, height: now ? 13 : 9)
                 .padding(3).background(Circle().fill(Color(.secondarySystemGroupedBackground)))
         }
+    }
+
+    /// いま保存されている並びに、経路の変更だけを重ねる
+    private func write(_ change: ([SubItem]) -> [SubItem]) {
+        guard let e = model.events.first(where: { $0.id == event.id }) else { return }
+        var n = e
+        n.extra = SubSchedule.write(change(SubSchedule.items(of: e, originalStart: originalStart)), to: e, originalStart: originalStart)
+        model.perform("経路を変えました", undo: { try model.repo.saveEvent(e, isNew: false) }) { try model.repo.saveEvent(n, isNew: false) }
     }
 
     private func more(_ text: String) -> some View {
@@ -182,6 +214,9 @@ struct SubScheduleView: View {
     @State private var quickLane: SubItem.Lane = .event
     @State private var addTick = 0
     @State private var adding: SubItem?
+    /// 経路：詳しく見る・直す・足す
+    @State private var viewing: SubItem?
+    @State private var routing: SubItem?
 
     static let gutter: CGFloat = 52
 
@@ -211,7 +246,7 @@ struct SubScheduleView: View {
                             ForEach(items) { it in
                                 let c = cols[it.id] ?? (0, 1)
                                 SubBlock(item: it, unit: unit, laneW: laneW, total: total, base: start, tint: tint,
-                                         onTap: { editing = it },
+                                         onTap: { if it.route == nil { editing = it } else { viewing = it } },
                                          onToggle: { toggleDone(it) },
                                          onCommit: { save(replacing: $0) },
                                          onDragging: { dragging = $0 })
@@ -267,6 +302,7 @@ struct SubScheduleView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button("経路を追加", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { addRoute() }
                     Button("次の空いた時間に追加", systemImage: "text.badge.plus") { addNext() }
                     Button("隙間なく詰める", systemImage: "rectangle.compress.vertical") { pack() }.disabled(items.isEmpty)
                     // 同じ名前のほかの予定（前の回など）の詳細スケジュールを、そのまま入れる
@@ -311,6 +347,14 @@ struct SubScheduleView: View {
                           onSave: { save(adding: $0) }, onDelete: {}, isNew: true)
                 .environment(model)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $viewing) { it in
+            RouteDetailSheet(item: it, base: start, total: total, nearby: nearbyPlaces(before: it),
+                             save: { save(replacing: $0) }, delete: { delete(it) }).environment(model)
+        }
+        .sheet(item: $routing) { it in
+            RouteEditor(item: it, base: start, total: total, isNew: true, nearby: nearbyPlaces(before: it),
+                        onSave: { save(replacing: $0) }, onDelete: { delete(it) }).environment(model)
         }
         .sheet(item: $editing) { it in
             SubItemEditor(item: it, base: start, total: total, tint: tint,
@@ -382,7 +426,8 @@ struct SubScheduleView: View {
                     }
                     .frame(width: 22, height: 22)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("いま：\(c.title)").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        // 経路の最中は、いますること（どこで乗る・降りる）
+                        Text(c.route?.guide(minute: m - c.startMin)?.text ?? "いま：\(c.title)").font(.subheadline.weight(.semibold)).lineLimit(1)
                         Text("あと\(c.endMin - m)分" + (next.map { "・次：\($0.title) \(model.hm(start + EpochMs($0.startMin) * MINUTE))" } ?? ""))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                     }
@@ -427,6 +472,14 @@ struct SubScheduleView: View {
             .padding(.leading, 12)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    Button { addRoute() } label: {
+                        Label("経路", systemImage: "tram.fill").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint.inkOnFill)
+                            .padding(.horizontal, 13).padding(.vertical, 7)
+                            .background(tint, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityIdentifier("sub.addRoute")
                     ForEach(names, id: \.self) { n in
                         Button { quickAdd(n) } label: {
                             HStack(spacing: 4) {
@@ -483,9 +536,14 @@ struct SubScheduleView: View {
         for lane in SubItem.Lane.allCases {
             var t = 0
             for var it in items.filter({ $0.lane == lane }).sorted(by: { $0.startMin < $1.startMin }) {
-                let r = SubSchedule.clamp(t, t + it.minutes, total: total)
-                it.startMin = r.0; it.endMin = r.1
-                t = r.1
+                if let route = it.route {
+                    // 経路の長さは区間で決まる（5分にそろえない）
+                    it = it.routed(route, startMin: t, total: total)
+                } else {
+                    let r = SubSchedule.clamp(t, t + it.minutes, total: total)
+                    it.startMin = r.0; it.endMin = r.1
+                }
+                t = it.endMin
                 out.append(it)
             }
         }
@@ -636,6 +694,21 @@ struct SubScheduleView: View {
         adding = SubItem(id: model.repo.newId(), lane: .event, title: "", startMin: r.0, endMin: r.1)
     }
 
+    /// 経路を足す：最後の予定のすぐ後（予定の最中なら、いま）から
+    private func addRoute() {
+        let nowMin = Int((model.now - start) / MINUTE)
+        let last = items.filter { $0.lane == .event }.map(\.endMin).max() ?? 0
+        let s = nowMin > last && nowMin < total ? nowMin : last < total ? last : 0
+        routing = SubItem(id: model.repo.newId(), lane: .event, title: "", startMin: s, endMin: s + 1)
+    }
+
+    /// 出発の候補：その前の経路の到着・項目の場所・予定の場所
+    private func nearbyPlaces(before it: SubItem) -> [PlaceValue] {
+        let before = items.filter { $0.id != it.id && $0.startMin <= it.startMin }.reversed()
+        let names = before.compactMap { x in x.route.map(\.to) ?? x.place }.filter { !$0.isEmpty }
+        return names.map(RoutePins.place(named:)) + [event.flatMap(AppleMaps.place(of:))].compactMap(\.self)
+    }
+
     /// 予定のレーンで最後の札のすぐ後（なければ最初）に15分
     private func addNext() {
         let last = items.filter { $0.lane == .event }.map(\.endMin).max() ?? 0
@@ -685,11 +758,12 @@ private struct SubBlock: View {
         let g = ghost
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let isEvent = g.lane == .event
-        let color = item.color.map { Color(hex: $0) } ?? tint
+        let color = item.color.map { Color(hex: $0) } ?? item.route?.legs.first { $0.mode.isRide }?.paint ?? tint
         let h = CGFloat(item.minutes) / CGFloat(SubSchedule.step) * unit
         // いま最中の予定だけ色を塗って目立たせる。ほかは純正カレンダーのような、うすい色＋左の色の帯
         let nowMin = Int((model.now - base) / MINUTE)
-        let isNow = isEvent && item.startMin <= nowMin && nowMin < item.endMin
+        // 経路は路線の色が読めるように、最中でも塗らない
+        let isNow = isEvent && item.route == nil && item.startMin <= nowMin && nowMin < item.endMin
         let isPast = isEvent && item.endMin <= nowMin
         face(g, isEvent: isEvent, color: color, h: h, isNow: isNow, isPast: isPast, shape: shape)
         .padding(.bottom, resizing ? -(CGFloat(g.endMin - item.endMin) / CGFloat(SubSchedule.step) * unit) : 0)
@@ -718,8 +792,8 @@ private struct SubBlock: View {
             }
         }
         .overlay(alignment: .bottom) {
-            // 下の端：なぞって長さを変える
-            Color.clear.frame(height: 12).frame(maxWidth: .infinity).contentShape(Rectangle())
+            // 下の端：なぞって長さを変える（経路の長さは区間で決まるので変えない）
+            if item.route == nil { Color.clear.frame(height: 12).frame(maxWidth: .infinity).contentShape(Rectangle())
                 .overlay(alignment: .bottom) {
                     if h >= 52 || resizing || active {
                         Capsule().fill(isNow ? color.inkOnFill.opacity(resizing ? 0.95 : 0.55) : color.opacity(resizing ? 0.9 : 0.45)).frame(width: resizing ? 30 : 20, height: 3).padding(.bottom, 3)
@@ -739,6 +813,7 @@ private struct SubBlock: View {
                     )
                 }
                 .accessibilityHidden(true)
+            }
         }
         .offset(x: active && !resizing ? (abs(dx) > laneW / 2 ? (item.lane == .event ? laneW + 4 : -(laneW + 4)) : dx * 0.2) : 0,
                 y: active && !resizing ? CGFloat(g.startMin - item.startMin) / CGFloat(SubSchedule.step) * unit : 0)
@@ -761,7 +836,8 @@ private struct SubBlock: View {
     private func face(_ g: SubItem, isEvent: Bool, color: Color, h: CGFloat, isNow: Bool, isPast: Bool, shape: RoundedRectangle) -> some View {
         let ink = color.inkOnFill
         return HStack(alignment: .top, spacing: 0) {
-            if isEvent && !isNow { Rectangle().fill(color.opacity(isPast ? 0.5 : 1)).frame(width: 3.5) }
+            if let route = item.route { RouteRail(route: route, minutes: item.minutes, dim: isPast) }
+            else if isEvent && !isNow { Rectangle().fill(color.opacity(isPast ? 0.5 : 1)).frame(width: 3.5) }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     if !isEvent {
@@ -777,6 +853,7 @@ private struct SubBlock: View {
                         .font(.caption2).monospacedDigit()
                         .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
                 }
+                if let route = item.route, h > 48 { RouteStrip(route: route).padding(.top, 2).clipped() }
                 if h > 44, let p = item.place, !p.isEmpty {
                     Label(p, systemImage: "mappin").labelStyle(CompactLabel()).font(.caption2).lineLimit(1)
                         .foregroundStyle(isNow ? AnyShapeStyle(ink.opacity(0.85)) : AnyShapeStyle(.secondary))
@@ -809,6 +886,24 @@ private struct SubBlock: View {
     private func reset() {
         withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) { active = false; resizing = false; dy = 0; dx = 0 }
         onDragging(false)
+    }
+}
+
+/// 経路の札の左の帯：区間の長さに合わせて、路線の色で塗り分ける（歩き・待ちはうすい灰色）
+private struct RouteRail: View {
+    var route: SubRoute
+    var minutes: Int
+    var dim: Bool
+    var body: some View {
+        Canvas { ctx, size in
+            let whole = Double(max(1, minutes))
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(.systemGray4)))
+            for (l, t) in zip(route.legs, route.times()) where l.mode != .walk {
+                let y = size.height * Double(t.depart) / whole, h = size.height * Double(t.arrive - t.depart) / whole
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: h)), with: .color(l.paint))
+            }
+        }
+        .frame(width: 7).opacity(dim ? 0.5 : 1)
     }
 }
 

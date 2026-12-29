@@ -1,7 +1,7 @@
 import Foundation
 
 /// 詳細スケジュール：予定の中の予定（5分ごと）。予定とタスクの2つのレーンに分ける。
-/// 保存は予定の extra.subSchedule = [{ id, lane: "event"|"task", title, startMin, endMin, done?, place?, color? }]
+/// 保存は予定の extra.subSchedule = [{ id, lane: "event"|"task", title, startMin, endMin, done?, place?, color?, route? }]
 /// startMin・endMin は予定の開始からの分（繰り返しの予定でも、どの回でも同じ並びを使える）
 public struct SubItem: Identifiable, Equatable, Hashable, Sendable {
     public enum Lane: String, Sendable, CaseIterable { case event, task
@@ -15,13 +15,18 @@ public struct SubItem: Identifiable, Equatable, Hashable, Sendable {
     public var done: Bool
     public var place: String?
     public var color: String?
+    /// 移動の経路（歩く・乗る区間の並び）
+    public var route: SubRoute?
 
-    public init(id: String, lane: Lane, title: String, startMin: Int, endMin: Int, done: Bool = false, place: String? = nil, color: String? = nil) {
+    public init(id: String, lane: Lane, title: String, startMin: Int, endMin: Int, done: Bool = false, place: String? = nil, color: String? = nil, route: SubRoute? = nil) {
+        self.route = route
         self.id = id; self.lane = lane; self.title = title; self.startMin = startMin; self.endMin = endMin; self.done = done; self.place = place; self.color = color
     }
 
     public init?(json: JSONValue) {
-        guard let id = json["id"]?.stringValue, let s = json["startMin"]?.intValue, let e = json["endMin"]?.intValue, e > s else { return nil }
+        guard let id = json["id"]?.stringValue, let s = json["startMin"]?.intValue, let e = json["endMin"]?.intValue, e > s,
+              // ありえない大きさの分は読まない（時刻に直すときに桁があふれて落ちる）
+              TravelPlan.sane.contains(s), TravelPlan.sane.contains(e) else { return nil }
         self.id = id
         lane = Lane(rawValue: json["lane"]?.stringValue ?? "") ?? .event
         title = json["title"]?.stringValue ?? ""
@@ -29,6 +34,7 @@ public struct SubItem: Identifiable, Equatable, Hashable, Sendable {
         done = json["done"]?.boolValue ?? false
         place = json["place"]?.stringValue
         color = json["color"]?.stringValue
+        route = SubRoute(json: json["route"])
     }
 
     public var json: JSONValue {
@@ -36,6 +42,7 @@ public struct SubItem: Identifiable, Equatable, Hashable, Sendable {
         if done { o["done"] = .bool(true) }
         if let place, !place.isEmpty { o["place"] = .string(place) }
         if let color { o["color"] = .string(color) }
+        if let route, !route.legs.isEmpty { o["route"] = route.json }
         return .object(o)
     }
 

@@ -256,6 +256,10 @@ struct ChatGPTFileExchangeView: View {
             return "\(model.time.dayLabel(at)) \(model.hm(at))"
         }
         if key == "place", let name = value["name"]?.stringValue { return name }
+        if key == "subSchedule" {
+            let items = SubSchedule.items(.object(["subSchedule": value]))
+            return items.isEmpty ? "なし" : items.map { it in it.title + (it.route.map { "（\($0.summary)）" } ?? "") }.joined(separator: "\n")
+        }
         if key == "progress", let fraction = value.doubleValue { return "\(Int((fraction * 100).rounded()))%" }
         if let flag = value.boolValue { return flag ? "オン" : "オフ" }
         if let text = value.stringValue {

@@ -455,7 +455,9 @@ public enum ChatGPTTransfer {
            current?["extra"]?["spec"]?["type"]?.stringValue != type.rawValue {
             throw RepositoryError("種類「\(type.rawValue)」（\(SPEC_BY_ID[type]?.name ?? "")）は無くなりました。代わりに \(replacement(for: type)) を使ってください")
         }
-        for (key, value) in patch.sorted(by: { $0.key < $1.key }) {
+        for (key, given) in patch.sorted(by: { $0.key < $1.key }) {
+            // 詳細スケジュールは、手で入れたときと同じ形に整えてから入れる
+            let value = key == "subSchedule" ? SubSchedule.tidied(given) : given
             try validate(key, value, calendars, kind: kind)
             switch key {
             case "place":
@@ -601,7 +603,7 @@ public enum ChatGPTTransfer {
         case "subtasks": valid = value.arrayValue != nil
         case "subSchedule":
             valid = value.isNull || value.arrayValue.map { items in
-                items.count <= 200 && items.allSatisfy { item in
+                items.count <= 200 && Set(items.compactMap { $0["id"]?.stringValue }).count == items.count && !SubSchedule.brokenRoute(value) && items.allSatisfy { item in
                     guard let parsed = SubItem(json: item) else { return false }
                     return parsed.startMin >= 0 && parsed.title.count <= 200 && parsed.id.count <= 100
                 }

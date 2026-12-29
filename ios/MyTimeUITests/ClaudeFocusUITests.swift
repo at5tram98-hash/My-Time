@@ -176,7 +176,8 @@ final class ClaudeFocusUITests: XCTestCase {
     func testPastMonthAndListComplete() {
         launch(["-tab", "calendar", "-calendarMode", "month"])
         let c = Calendar(identifier: .gregorian), past = c.date(byAdding: .month, value: -1, to: Date())!
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.436, dy: 0.095)).tap(); sleep(1); shot("m-menu")
+        // 日付の移動は「表示の切り替え」のメニューの中
+        app.buttons["表示の切り替え"].firstMatch.tap(); sleep(1); shot("m-menu")
         let jump = app.buttons["日付を指定して移動"].firstMatch
         if jump.waitForExistence(timeout: 3) {
             jump.tap(); sleep(1)

@@ -5,7 +5,7 @@ import Foundation
 /// departMin・arriveMin は予定の開始からの分（出発は負の数。例：-40 は開始の40分前）
 public struct TravelLeg: Identifiable, Equatable, Hashable, Sendable {
     public enum Mode: String, Sendable, CaseIterable {
-        case walk, bus, train, subway, bike, car
+        case walk, bus, train, subway, bike, car, plane, ship
         public var label: String {
             switch self {
             case .walk: return "徒歩"
@@ -14,6 +14,8 @@ public struct TravelLeg: Identifiable, Equatable, Hashable, Sendable {
             case .subway: return "地下鉄"
             case .bike: return "自転車"
             case .car: return "車"
+            case .plane: return "飛行機"
+            case .ship: return "船"
             }
         }
         public var symbol: String {
@@ -24,10 +26,12 @@ public struct TravelLeg: Identifiable, Equatable, Hashable, Sendable {
             case .subway: return "tram.fill.tunnel"
             case .bike: return "bicycle"
             case .car: return "car.fill"
+            case .plane: return "airplane"
+            case .ship: return "ferry.fill"
             }
         }
         /// 乗り物か（乗り場で待つもの）
-        public var isRide: Bool { self == .bus || self == .train || self == .subway }
+        public var isRide: Bool { self == .bus || self == .train || self == .subway || self == .plane || self == .ship }
     }
     public var id: String
     public var mode: Mode
@@ -42,7 +46,8 @@ public struct TravelLeg: Identifiable, Equatable, Hashable, Sendable {
     }
 
     public init?(json: JSONValue) {
-        guard let id = json["id"]?.stringValue, let d = json["departMin"]?.intValue, let a = json["arriveMin"]?.intValue, a >= d else { return nil }
+        guard let id = json["id"]?.stringValue, let d = json["departMin"]?.intValue, let a = json["arriveMin"]?.intValue, a >= d,
+              TravelPlan.sane.contains(d), TravelPlan.sane.contains(a) else { return nil }
         self.id = id
         mode = Mode(rawValue: json["mode"]?.stringValue ?? "") ?? .walk
         from = json["from"]?.stringValue ?? ""
@@ -62,6 +67,9 @@ public struct TravelLeg: Identifiable, Equatable, Hashable, Sendable {
 }
 
 public enum TravelPlan {
+    /// 予定の開始からの分として扱う範囲（前後およそ2年）
+    static let sane: ClosedRange<Int64> = -1_000_000...1_000_000
+
     public static func legs(_ extra: JSONValue?) -> [TravelLeg] {
         (extra?["travelPlan"]?.arrayValue ?? []).compactMap(TravelLeg.init(json:)).sorted { ($0.departMin, $0.arriveMin) < ($1.departMin, $1.arriveMin) }
     }

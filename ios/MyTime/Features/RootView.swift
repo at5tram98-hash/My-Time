@@ -363,6 +363,24 @@ struct RootView: View {
                     e.extra = SubSchedule.write(xs, into: .object(["place": .object(["name": .string("本館3階")])]))
                     model.perform { try model.repo.saveEvent(e, isNew: true) }
                     router.open(.event("sub-test"))
+                } else if (route == "subRoute" || route == "subRouteNew") && args.contains("-inMemory") {
+                    // 経路の入った、いま移動の最中の予定（見た目の確認用。AI から届いた形のまま入れる）
+                    let s0 = model.now / (5 * MINUTE) * (5 * MINUTE) - 20 * MINUTE
+                    var e = MTEvent.make(title: "四条で買い物", calendarId: MTCalendar.selfId, start: s0, end: s0 + 3 * HOUR, now: model.now, id: "route-test")
+                    let raw = """
+                    [{"id":"a","title":"集合","startMin":0,"endMin":10,"place":"正門"},
+                     {"title":"四条へ移動","startMin":10,"route":{"fare":490,"legs":[
+                       {"mode":"徒歩","from":"京都産業大学","to":"上賀茂神社前","minutes":4},
+                       {"mode":"市バス","line":"市バス46系統","from":"上賀茂神社前","to":"北大路","headsign":"祇園行き","stops":9,"wait":3,"minutes":15},
+                       {"line":"地下鉄烏丸線","from":"北大路","to":"四条","headsign":"竹田","platform":"1番線","wait":4,"minutes":10},
+                       {"mode":"walk","to":"大丸京都店","minutes":3}]}},
+                     {"id":"c","title":"買い物","startMin":60,"endMin":130,"place":"大丸京都店"},
+                     {"title":"帰る","startMin":135,"route":[{"mode":"walk","from":"大丸京都店","to":"京都河原町","minutes":5},{"line":"阪急京都線","from":"京都河原町","to":"桂","headsign":"大阪梅田","platform":"1号線","stops":4,"wait":4,"minutes":10}]}]
+                    """
+                    let list = (try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8))) ?? .array([])
+                    e.extra = .object(["subSchedule": route == "subRoute" ? SubSchedule.tidied(list) : .array([])])
+                    model.perform { try model.repo.saveEvent(e, isNew: true) }
+                    router.open(.event("route-test"))
                 } else if route == "newShift" && args.contains("-inMemory") {
                     // 勤務先が1つあるときの新しいシフト（場所と移動が最初から入るかの確認用）
                     var made: MTEmployer?

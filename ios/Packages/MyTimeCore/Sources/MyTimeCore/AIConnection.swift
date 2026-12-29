@@ -54,8 +54,25 @@ extension ChatGPTTransfer {
         case "progress": return ("進捗", "0〜1 の数", .number(0.5))
         case "subtasks": return ("サブタスク", "{id, title, done, plannedStart, plannedEnd, estimateMinutes} の配列。新しいものは id に UUID", .array([]))
         case "subSchedule":
-            return ("詳細スケジュール", "{id, lane, title, startMin, endMin, done, place, color} の配列（200件まで。startMin・endMin は予定の開始からの分）",
-                    .array([.object(["id": "1".json, "title": "受付".json, "startMin": .number(0), "endMin": .number(15)])]))
+            return ("詳細スケジュール",
+                    "{id, lane, title, startMin, endMin, done, place, color, route} の配列（200件まで）。送った配列で全部を置きかえるので、残す項目も入れる。id は項目ごとに別の文字列（省くと自動）。"
+                    + "startMin・endMin は予定の開始からの分。lane は event（予定）か task（タスク）。"
+                    + "移動は route に経路を入れる：{legs: [{mode, from, to, line, headsign, platform, stops, minutes, wait, color}], fare}。"
+                    + "mode は walk・bus・subway・train・car・bike・plane・ship。minutes（乗る・歩く分）は必須、wait は乗る前に待つ分。"
+                    + "きれいに見せるコツ：出発から到着までを1件にまとめ、乗り換えも同じ legs の中に乗る順で入れる。乗り場までの徒歩も1区間にする。"
+                    + "line は「市バス46系統」「地下鉄烏丸線」「阪急京都線」の形、from・to は停留所や駅の名前だけ、headsign は行き先（行きは付けない）、platform は「1番線」「Bのりば」、fare は円。"
+                    + "分からない値は作らずに省く。endMin・色・駅の数は経路から自動で入る",
+                    .array([
+                        .object(["id": "1".json, "title": "受付".json, "startMin": .number(0), "endMin": .number(15)]),
+                        .object(["id": "2".json, "title": "四条へ移動".json, "startMin": .number(15), "route": .object([
+                            "fare": .number(490),
+                            "legs": .array([
+                                .object(["mode": "walk".json, "from": "本館".json, "to": "上賀茂神社前".json, "minutes": .number(5)]),
+                                .object(["mode": "bus".json, "line": "市バス4系統".json, "from": "上賀茂神社前".json, "to": "北大路".json, "headsign": "京都駅".json, "wait": .number(3), "minutes": .number(15)]),
+                                .object(["mode": "subway".json, "line": "地下鉄烏丸線".json, "from": "北大路".json, "to": "四条".json, "headsign": "竹田".json, "platform": "1番線".json, "wait": .number(4), "minutes": .number(10)]),
+                            ]),
+                        ])]),
+                    ]))
         default: return (key, "対応していない項目です", .null)
         }
     }

@@ -606,7 +606,7 @@ struct Diorama {
             for (a, b) in [((0.32, -0.52), (0.82, -0.2)), ((0.32, -0.02), (0.82, -0.2)), ((0.32, -0.02), (0.86, 0.36)), ((0.82, -0.2), (0.86, 0.36)), ((0.32, 0.52), (1.0, 0.32)), ((0.32, -0.52), (0.32, -0.02))] {
                 let dy = b.0 - a.0, dz = b.1 - a.1, l = (dy * dy + dz * dz).squareRoot(); n.add(Toy.cyl(0.03, l, tint).at(0, a.0, a.1).turn(atan2(dz, dy) * 180 / .pi, 0, 0)) }
             n.add(Toy.box(0.18, 0.06, 0.3, Toy.ink, r: 0.03).at(0, 0.88, -0.22), Toy.cap(0.028, 0.6, Toy.ink).at(0.3, 1.0, 0.32).turn(0, 0, 90))
-        case .walk: break
+        case .walk, .plane, .ship: break
         }
         return (n, wheels)
     }

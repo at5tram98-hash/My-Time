@@ -453,7 +453,14 @@ final class LiveActivityCoordinator {
         func timed(start: EpochMs, end: EpochMs) -> (phase: String, stale: EpochMs) { now < start ? ("before", start) : ("active", end) }
         /// 詳細スケジュールが次に切り替わる時刻
         func subChange(_ o: EventOccurrence) -> EpochMs? {
-            privacy ? nil : SubSchedule.items(o.event.extra).flatMap { [$0.startMin, $0.endMin] }.map { o.start + EpochMs($0) * MINUTE }.filter { $0 > now && $0 < o.end }.min()
+            guard !privacy else { return nil }
+            var minutes: [Int] = []
+            for it in SubSchedule.items(o.event.extra) {
+                minutes += [it.startMin, it.endMin]
+                // 経路は、乗る・降りる時刻でも書き換える
+                for t in it.route?.times(start: it.startMin) ?? [] { minutes += [t.depart, t.arrive] }
+            }
+            return minutes.map { o.start + EpochMs($0) * MINUTE }.filter { $0 > now && $0 < o.end }.min()
         }
         /// 詳細スケジュールの「いま」「次」（人前モードでは出さない）
         func sub(_ o: EventOccurrence) -> (now: String?, next: String?) {
@@ -461,7 +468,9 @@ final class LiveActivityCoordinator {
             let xs = SubSchedule.items(o.event.extra).filter { $0.lane == .event || !$0.done }
             let m = Int((now - o.start) / MINUTE)
             let nx = xs.first { $0.startMin > m }
-            return (SubSchedule.current(xs, minute: m)?.title, nx.map { "\($0.title) \(time.hm(o.start + EpochMs($0.startMin) * MINUTE))" })
+            let cur = SubSchedule.current(xs, minute: m)
+            // 経路の最中は、いますること（北大路で烏丸線に乗る など）
+            return (cur.flatMap { c in c.route?.guide(minute: m - c.startMin)?.text } ?? cur?.title, nx.map { "\($0.title) \(time.hm(o.start + EpochMs($0.startMin) * MINUTE))" })
         }
         /// 場所がある予定は、ロック画面から Apple マップの経路を開ける
         func route(_ o: EventOccurrence) -> String? {
