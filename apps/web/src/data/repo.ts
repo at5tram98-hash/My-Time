@@ -47,6 +47,24 @@ export function createRepo(database: MyTimeDB = db, clock: () => number = Date.n
     queueMicrotask(() => localChanges.dispatchEvent(new Event('change')));
   };
 
+  // 勤務先が未設定の単発勤務だけ予定側に時給を残す。必ず予定と同じ取引内で行う。
+  const bindWage = async (event: CalEvent) => {
+    const spec = event.extra?.spec;
+    const wage = spec?.details.hourlyWage;
+    if (!event.employerId || spec?.type !== 'shift' || typeof wage !== 'number' || !Number.isFinite(wage) || wage < 0) return;
+    const emp = await database.employers.get(event.employerId);
+    if (!emp) return;
+    if (emp.pay?.hourlyWage == null) {
+      const updated = { ...emp, pay: { ...emp.pay, hourlyWage: wage }, updatedAt: clock() };
+      employerSchema.parse(updated);
+      await database.employers.put(updated);
+      await record('employer', emp.id, 'put', 'setInitialWage', { snapshot: emp });
+    }
+    const details = { ...spec.details };
+    delete details.hourlyWage;
+    event.extra = { ...event.extra, spec: { ...spec, details } };
+  };
+
   const tx = <T>(fn: () => Promise<T>) =>
     database.transaction('rw', [database.tasks, database.events, database.subtasks, database.calendars, database.subjects, database.employers, database.categories, database.studioTypes, database.operationLog, database.outbox, database.settings], fn);
 
@@ -227,6 +245,7 @@ export function createRepo(database: MyTimeDB = db, clock: () => number = Date.n
       eventSchema.parse(e);
       return tx(async () => {
         const prev = isNew ? undefined : await database.events.get(e.id);
+        await bindWage(e);
         await database.events.put(e);
         await record('event', e.id, 'put', isNew ? 'create' : 'update', prev ? { snapshot: prev } : undefined);
         return e;
@@ -436,6 +455,20 @@ export function createRepo(database: MyTimeDB = db, clock: () => number = Date.n
         await database.employers.put(e2);
         await record('employer', e2.id, 'put', isNew ? 'create' : 'update');
         return e2;
+      });
+    },
+    // 時給の入力直後に通知を選んでも、古い画面の値で別の項目を上書きしない。
+    async editEmployerFields(id: string, changes: { hourlyWage?: number | null; reminderHours?: number }) {
+      return tx(async () => {
+        const current = await database.employers.get(id);
+        if (!current) throw new Error('勤務先が見つかりません');
+        const updated = { ...current, updatedAt: clock() };
+        if (changes.reminderHours !== undefined) updated.reminderHours = changes.reminderHours;
+        if (changes.hourlyWage !== undefined) updated.pay = { ...current.pay, hourlyWage: changes.hourlyWage };
+        employerSchema.parse(updated);
+        await database.employers.put(updated);
+        await record('employer', id, 'put', 'update');
+        return updated;
       });
     },
     async deleteEmployer(id: string) {
@@ -714,6 +747,7 @@ export function createRepo(database: MyTimeDB = db, clock: () => number = Date.n
             const calendarId = c.spec === 'shift' ? jobCal?.id ?? generalCal.id : c.spec === 'class' ? classCal?.id ?? generalCal.id : generalCal.id;
             const ev = makeEvent({ title: c.title, calendarId, start: c.start, end: c.end, employerId: calendarId === jobCal?.id ? employerId : null, extra }, now);
             eventSchema.parse(ev);
+            await bindWage(ev);
             await database.events.put(ev);
             await record('event', ev.id, 'put', 'create', { origin: 'text' });
             made.events.push(ev.id);

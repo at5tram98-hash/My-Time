@@ -792,6 +792,7 @@ struct MorningRunView: View {
     /// 準備を終えて、最後の工程（持ち物の確認）をしている
     @State private var bagging = false
     @State private var confirmPause = false
+    @State private var stoppingID: String?
 
     var body: some View {
         Group {
@@ -825,22 +826,33 @@ struct MorningRunView: View {
         .toolbar {
             if model.morning.active != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("閉じる", systemImage: "ellipsis.circle") { confirmPause = true }
-                        .accessibilityLabel("準備を一時停止して閉じる")
+                    Button("準備の操作", systemImage: "ellipsis.circle") { stoppingID = model.morning.active?.id; confirmPause = true }
+                        .accessibilityLabel("準備の操作")
                 }
             }
         }
-        .confirmationDialog("準備を一時停止しますか？", isPresented: $confirmPause, titleVisibility: .visible) {
-            Button("一時停止して閉じる") {
-                if let run = model.morning.active,
-                   model.controlMorning(runID: run.id, index: run.index, action: .pause) { dismiss() }
+        .confirmationDialog("朝の準備", isPresented: $confirmPause, titleVisibility: .visible) {
+            if let id = stoppingID, let run = model.morning.active, run.id == id {
+                Button(run.isPaused ? "一時停止のまま閉じる" : "一時停止して閉じる") {
+                    if run.isPaused || model.controlMorning(runID: id, index: run.index, action: .pause) { dismiss() }
+                }
+                Button("中止して未着手に戻す", role: .destructive) { stop(id, remove: false) }
+                Button("今回だけ外す", role: .destructive) { stop(id, remove: true) }
             }
-            // ポップオーバーでも「続ける」が見えるように、取り消しのボタンとは別に置く
-            Button("続ける（計測はそのまま）") {}
+            Button("戻る", role: .cancel) {}
         } message: {
-            Text("一時停止を選ぶまで、準備の時間は進み続けます")
+            Text("中止した記録は残ります。今回だけ外すと、この回のタスクも削除します。")
         }
         .sensoryFeedback(.success, trigger: feedback)
+    }
+
+    private func stop(_ id: String, remove: Bool) {
+        if model.perform(remove ? "今回の朝を外しました" : "朝の準備を中止しました", {
+            try model.repo.stopMorning(runID: id, remove: remove)
+        }) {
+            model.scheduleNotifications()
+            dismiss()
+        }
     }
 
     private func running(_ run: MorningRun, now: EpochMs) -> some View {

@@ -100,6 +100,17 @@ public struct RunStyle: Equatable, Sendable {
 
 extension MTTask {
     public var runStyle: RunStyle { RunStyle.of(specType) }
+
+    /// 予定どおり進むものに、開始や完了の確認を繰り返さない。
+    public var followsClock: Bool {
+        kind == .do && runStyle.clock == .quiet && isAutoStart && isAutoEnd &&
+            plannedStart != nil && plannedEnd != nil && status != .paused
+    }
+
+    /// 工程のあるものは、タスクの状態だけを別に切り替えない。
+    public var usesRoutineScreen: Bool { isRoutineTask }
+
+    public var checkActionTitle: String { specType == .payment ? "支払った" : "確認した" }
     /// 時刻になったら自動で始める。1件ごとに決めていなければ、種類の決まり
     public var isAutoStart: Bool { kind == .do && (extra?["autoStart"]?.boolValue ?? (runStyle.autoStart && !isRoutineTask)) }
     /// 終わりの時刻に自動で完了にする。デバイスのロックは「作業完了」でだけ終えるので、付いていれば自動にしない

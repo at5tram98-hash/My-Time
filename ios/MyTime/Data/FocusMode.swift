@@ -129,7 +129,7 @@ final class FocusMode {
         }
         let n = model.night
         if n.lockPhone, let m = n.startMinute {
-            for day in days where n.weekdays.contains(t.weekday(day)) {
+            for day in days where !model.skippedNights.contains(day) && n.weekdays.contains(t.weekday(day)) {
                 guard !n.history.contains(where: { $0.cancelledAt == nil && n.nightDay(of: $0.startedAt, time: t) == day }) else { continue }
                 let at = day + EpochMs(m) * MINUTE
                 out.append(FocusTarget(id: "night:\(day)", kind: .night(day), title: "夜の準備", symbol: "moon.stars.fill", tint: .indigo,

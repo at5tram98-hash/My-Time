@@ -56,7 +56,9 @@ func displayState(_ s: MyTimeActivityAttributes.ContentState, stale: Bool) -> My
     // 区間の境目ちょうどに描かれることがあるので、1秒だけ先を見る
     let t = Date.now.addingTimeInterval(1)
     if let c = legs.first(where: { $0.ride && $0.depart <= t && t < $0.arrive }) {
-        x.headline = "\(c.to)で降りる \(clockText(c.arrive))"
+        x.headline = c.arrive.timeIntervalSince(t) <= 180 && !c.to.isEmpty
+            ? "\(c.to)で降りる \(clockText(c.arrive))" : "\(c.to) \(clockText(c.arrive))着"
+        x.endsAt = c.arrive
         x.compactLeading = String(c.to.prefix(5))
     } else if let n = legs.first(where: { $0.ride && $0.depart > t }) {
         x.headline = "\(n.from) \(clockText(n.depart))発"

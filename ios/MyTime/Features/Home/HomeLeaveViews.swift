@@ -228,7 +228,7 @@ struct DayLeaveDetail: View {
                 }
                 if t.departs {
                     Section {
-                        if today, case .event(let id) = next.ref { Button("出発した", systemImage: "figure.walk") { withAnimation(Motion.value) { model.tripLeft(id) } }.accessibilityIdentifier("trip.left") }
+                        if today, let leave = next.leaveAt, abs(leave - model.now) <= 5 * MINUTE, case .event(let id) = next.ref { Button("出発した", systemImage: "figure.walk") { withAnimation(Motion.value) { model.tripLeft(id) } }.accessibilityIdentifier("trip.left") }
                         if let e = event(next.ref), let place = AppleMaps.place(of: e) {
                             Button("経路を見る", systemImage: "map.fill") { Task { await AppleMaps.openDirections(to: place) } }
                         }

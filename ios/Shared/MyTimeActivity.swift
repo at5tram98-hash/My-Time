@@ -93,12 +93,18 @@ struct MyTimeActivityAttributes: ActivityAttributes {
 }
 #endif
 
-/// Live Activity のボタン（アプリの中で実行される）。
-/// アプリの起動時（App の init）に handler を入れるので、ロック画面から押されてアプリが裏で起動したときも動く。
-/// handler は永続の保存先に書き込み、成功したときだけ true を返す。
+/// LiveActivityIntent はアプリ側で実行する。保存先を開けない場合は成功を返さない。
 @MainActor
-enum LiveActionRouter {
-    static var handler: ((String, String) async -> Bool)?
+private func saveLiveAction(_ kind: String, _ value: String) async throws {
+    #if MYTIME_APP
+    let model = LiveStorage.shared.model
+    guard model.storeFailure == nil else { throw LiveActionError() }
+    model.reload(onlyChanges: true)
+    guard await LiveActions.handle(kind: kind, value: value, model: model),
+          model.lastSaveSucceeded else { throw LiveActionError() }
+    #else
+    throw LiveActionError()
+    #endif
 }
 
 struct LiveActionError: Error, CustomLocalizedStringResourceConvertible {
@@ -116,8 +122,7 @@ struct MorningStepIntent: LiveActivityIntent {
     init(action: String) { self.action = action }
 
     func perform() async throws -> some IntentResult {
-        // 受け口が無い・保存に失敗したときは成功にしない
-        guard let h = await LiveActionRouter.handler, await h("morning", action) else { throw LiveActionError() }
+        try await saveLiveAction("morning", action)
         return .result()
     }
 }
@@ -133,7 +138,7 @@ struct FinishTaskIntent: LiveActivityIntent {
     init(taskId: String) { self.taskId = taskId }
 
     func perform() async throws -> some IntentResult {
-        guard let h = await LiveActionRouter.handler, await h("finishTask", taskId) else { throw LiveActionError() }
+        try await saveLiveAction("finishTask", taskId)
         return .result()
     }
 }
@@ -149,7 +154,7 @@ struct NightStepIntent: LiveActivityIntent {
     init(action: String) { self.action = action }
 
     func perform() async throws -> some IntentResult {
-        guard let h = await LiveActionRouter.handler, await h("night", action) else { throw LiveActionError() }
+        try await saveLiveAction("night", action)
         return .result()
     }
 }
@@ -166,7 +171,7 @@ struct TaskPauseIntent: LiveActivityIntent {
     init(taskId: String, resume: Bool) { self.taskId = taskId; self.resume = resume }
 
     func perform() async throws -> some IntentResult {
-        guard let h = await LiveActionRouter.handler, await h(resume ? "resumeTask" : "pauseTask", taskId) else { throw LiveActionError() }
+        try await saveLiveAction(resume ? "resumeTask" : "pauseTask", taskId)
         return .result()
     }
 }

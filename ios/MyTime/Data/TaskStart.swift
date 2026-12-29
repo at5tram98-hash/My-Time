@@ -7,6 +7,22 @@ import MyTimeCore
 extension AppModel {
     @MainActor
     func startTask(_ t: MTTask, router: Router?) {
+        if t.isAutoNight {
+            let day = night.nightDay(of: now, time: time)
+            guard let start = t.plannedStart, time.isSameDay(day, start) else {
+                router?.open(.task(t.id))
+                return
+            }
+            if let active = night.active, active.isPaused {
+                controlNight { $0.resume(now: now) }
+            } else if night.active == nil {
+                startNight()
+            }
+            guard night.active != nil else { return }
+            router?.closeAll()
+            router?.openTasks(.nightRun)
+            return
+        }
         switch t.specType {
         case .morning:
             if t.status == .paused {

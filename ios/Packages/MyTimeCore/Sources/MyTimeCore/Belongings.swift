@@ -91,6 +91,32 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         var seen = Set<String>()
         return sources.flatMap { links[$0] ?? [] }.filter { seen.insert($0).inserted }
     }
+    /// 登録先と履歴のIDは維持し、出発時の表示と確認だけを同名でまとめる。
+    public func packingIDs(sources: [String]) -> [String] {
+        var seen = Set<String>()
+        let names = packingNames
+        return combinedIDs(sources: sources).filter { seen.insert(names[$0] ?? $0).inserted }
+    }
+
+    public var packingNames: [String: String] {
+        Dictionary(items.map { ($0.id, $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.widthInsensitive, .caseInsensitive], locale: Locale(identifier: "ja_JP"))) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    public func packedTimes(on day: EpochMs, time: DomainTime = .current) -> [String: EpochMs] {
+        let names = packingNames
+        var byName: [String: EpochMs] = [:]
+        for session in checks.values where time.isSameDay(session.context.at, day) {
+            for id in session.checkedIDs {
+                guard let name = names[id] else { continue }
+                let at = session.checkedAt?[id] ?? session.updatedAt
+                byName[name] = max(at, byName[name] ?? at)
+            }
+        }
+        return names.compactMapValues { byName[$0] }
+    }
+
     public func recentChecks(matching rawQuery: String = "", completedOnly: Bool = false) -> [BelongingsCheckSession] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return checks.values.filter { check in
@@ -120,7 +146,8 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
         items[i].name = name
     }
     public mutating func setChecked(_ ids: [String], on: Bool, context: BelongingsCheckContext, at: EpochMs) {
-        var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
+        var check = checks[context.id].flatMap { DomainTime.current.isSameDay($0.context.at, context.at) ? $0 : nil }
+            ?? BelongingsCheckSession(context: context, updatedAt: at)
         let itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var checkedAt = check.checkedAt ?? [:]
         var changed = false
@@ -144,7 +171,16 @@ public struct BelongingsBook: Codable, Hashable, Sendable {
     }
     public mutating func complete(context: BelongingsCheckContext, requiredIDs: [String], at: EpochMs) throws {
         guard !requiredIDs.isEmpty else { throw RepositoryError("確認する持ち物がありません") }
-        var check = checks[context.id] ?? BelongingsCheckSession(context: context, updatedAt: at)
+        var check = checks[context.id].flatMap { DomainTime.current.isSameDay($0.context.at, context.at) ? $0 : nil }
+            ?? BelongingsCheckSession(context: context, updatedAt: at)
+        let shared = packedTimes(on: context.at)
+        for id in requiredIDs where !check.checkedIDs.contains(id) {
+            guard let stamp = shared[id] else { continue }
+            check.checkedIDs.insert(id)
+            check.names[id] = item(id)?.name
+            if check.checkedAt == nil { check.checkedAt = [:] }
+            check.checkedAt?[id] = stamp
+        }
         let required = Set(requiredIDs)
         guard required.isSubset(of: check.checkedIDs) else { throw RepositoryError("まだ確認していない持ち物があります") }
         if !check.isComplete(for: required) {
@@ -578,7 +614,17 @@ extension Repository {
             throw RepositoryError("その後に確認内容が変わりました。持ち物を開き直して確認してください")
         }
         let wasComplete = book.checks[context.id]?.completedAt != nil
-        book.setChecked(ids, on: on, context: context, at: at)
+        if on {
+            book.setChecked(ids, on: true, context: context, at: at)
+        } else {
+            let names = book.packingNames
+            let removed = Set(ids.compactMap { names[$0] })
+            let aliases = names.compactMap { removed.contains($0.value) ? $0.key : nil }
+            for session in book.checks.values where DomainTime.current.isSameDay(session.context.at, context.at) &&
+                !session.checkedIDs.isDisjoint(with: aliases) {
+                book.setChecked(aliases, on: false, context: session.context, at: at)
+            }
+        }
         try store.transaction {
             if wasComplete, book.checks[context.id]?.completedAt == nil,
                let keys = context.sourceKeys, keys.count == 1, keys[0].hasPrefix("task:"),

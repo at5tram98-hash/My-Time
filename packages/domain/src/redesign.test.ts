@@ -214,7 +214,8 @@ describe('文章からの入力（P01〜P05・例A〜C）', () => {
     expect(c).toMatchObject({ entity: 'event', spec: 'shift', workplace: 'GU', timeCertain: true });
     expect(new Date(c.start!).getDay()).toBe(6);
     expect(c.end! - c.start!).toBe(210 * MINUTE);
-    expect(c.details).toMatchObject({ hourlyWage: 1300, breakMinutes: 0 });
+    expect(c.details).toMatchObject({ hourlyWage: 1300 });
+    expect(c.details.breakMinutes).toBeUndefined();
     expect(shiftPay(c.start!, c.end!, 1300, 0)!.pay).toBe(4550);
     expect(c.prep[0]!.title).toBe('出勤の準備');
   });
@@ -297,5 +298,35 @@ describe('ICS の書き出し（P15）', () => {
     expect(ics).toContain('EXDATE:');
     const back = parseICS(ics);
     expect(back[0]).toMatchObject({ title: '会議, 定例; A', start: at(13), end: at(14), externalId: 'e1@mytime' });
+  });
+});
+
+describe('勤務先の給与条件（iPhoneと同じ例）', () => {
+  const employer = {
+    id: 'e', name: '勤務先', createdAt: NOW, updatedAt: NOW, reminderHours: 1,
+    pay: {
+      hourlyWage: 1200, transportMode: 'roundTrip' as const, transportAmount: 210,
+      premiums: [{ kind: 'night' as const, rate: 0.25 }],
+      breakRules: [{ overMinutes: 240, breakMinutes: 30, inclusive: true }],
+    },
+  };
+  const shift = (details: Record<string, number>, offset = 0) => makeEvent({
+    title: '勤務', calendarId: 'c', start: at(20, 0, offset), end: at(24, 0, offset), employerId: 'e',
+    extra: { spec: { type: 'shift', details: { hourlyWage: 2000, ...details } } },
+  }, NOW);
+  it('休憩の内訳と勤務先の時給を使う', () => {
+    const total = (details: Record<string, number>) => {
+      const row = payForecast([shift(details)], [employer], day, addDays(day, 1))[0]!;
+      return row.pay + row.transport;
+    };
+    expect(total({ nightBreakMinutes: 30 })).toBe(5070);
+    expect(total({})).toBe(5145);
+    expect(total({ nightBreakMinutes: 0 })).toBe(5220);
+    expect(total({ breakMinutes: 0 })).toBe(5820);
+  });
+  it('月額は締め期間ごとに1回だけ', () => {
+    const e = { ...employer, pay: { ...employer.pay, transportMode: 'monthly' as const, transportAmount: 5000 } };
+    const results = payForecast([shift({}), shift({}, 1), shift({}, 31)], [e], day, addDays(day, 33));
+    expect(results[0]?.transport).toBe(10000);
   });
 });

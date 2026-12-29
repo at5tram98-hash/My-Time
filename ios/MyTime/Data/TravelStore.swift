@@ -97,7 +97,7 @@ extension AppModel {
     func fillTravel(eventId: String) {
         guard AppleMaps.home != nil else { return }
         Task { @MainActor in
-            guard let e = events.first(where: { $0.id == eventId }), e.travelMinutes == nil,
+            guard let e = events.first(where: { $0.id == eventId }), e.travelMinutes == nil, !e.startsWithTravel, TravelPlan.legs(e.extra).isEmpty,
                   PlaceValue(e.extra?["place"]) != nil || !(e.placeName ?? "").isEmpty,
                   // 家・オンライン・終日・中止には入れない
                   Self.goesOut(Departure.decision(for: Departure.occurrence(of: e, start: e.start))),
@@ -106,7 +106,7 @@ extension AppModel {
             // 電車・バスで行けない近さなら、歩く時間
             var found = await AppleMaps.minutes(to: p, mode: .transit, arrival: arrive)
             if found == nil { found = await AppleMaps.minutes(to: p, mode: .walking, arrival: arrive).flatMap { $0 <= 45 ? $0 : nil } }
-            guard let m = found, var cur = events.first(where: { $0.id == eventId }), cur.travelMinutes == nil,
+            guard let m = found, var cur = events.first(where: { $0.id == eventId }), cur.travelMinutes == nil, !cur.startsWithTravel, TravelPlan.legs(cur.extra).isEmpty,
                   cur.placeName == e.placeName else { return }
             let total = AppleMaps.withBuffer(m)
             var o = cur.extra?.objectValue ?? [:]

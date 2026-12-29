@@ -83,13 +83,29 @@ struct EventDetailView: View {
                     // よく使わない操作は「…」にまとめる（詳細の画面を予定の中身だけにする）
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
+                            if !struck {
+                                if !displayed.allDay && start <= model.now && model.now < end {
+                                    Button("実行中の画面", systemImage: "timer") { router.openRunning(occurrenceId: occurrenceId) }
+                                }
+                                Menu("項目を追加", systemImage: "plus.circle") {
+                                    addMenuItems(displayed, occ: occurrence(ev, start: start, end: end), subKey: subKey, ev: ev, timed: !displayed.allDay && end > start)
+                                    Button("準備", systemImage: "checklist") { layer = .screen(.prep) }
+                                }
+                                if !model.isOtherPerson(displayed.calendarId) && start > model.now {
+                                    Button("通知", systemImage: "bell") { quick = .notify }
+                                }
+                                Divider()
+                            }
                             Button("複製", systemImage: "plus.square.on.square") { duplicate(displayed, start: start, end: end) }
                             Button("ほかの日へコピー", systemImage: "calendar.badge.plus") {
                                 copyOccurrence = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.id == occurrenceId || $0.masterId == ev.id && $0.start == start }
                             }
+                            Menu("コピー", systemImage: "doc.on.doc") {
+                                Button("名前をコピー") { UIPasteboard.general.string = displayed.title }
+                                Button("日時つきでコピー") { UIPasteboard.general.string = "\(displayed.title) \(model.time.dayLabel(start)) \(model.hm(start))〜\(model.hm(end))" }
+                            }
                             ShareLink(item: shareText(displayed, start: start, end: end)) { Label("共有", systemImage: "square.and.arrow.up") }
                             Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: start, model: model) }
-                            if end > model.now { Button("準備を追加", systemImage: "checklist") { layer = .screen(.prep) } }
                             if !struck {
                                 Divider()
                                 Button("時間をずらす", systemImage: "arrow.left.arrow.right") { router.open(.shift(.event(occurrenceId))) }
@@ -195,11 +211,6 @@ struct EventDetailView: View {
                     Text(ev.title).font(.title2.weight(.bold)).lineLimit(3)
                         .strikethrough(struck)
                         .foregroundStyle(struck ? .secondary : .primary)
-                        // 長押しで名前をコピー
-                        .contextMenu {
-                            Button("名前をコピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = ev.title }
-                            Button("日時つきでコピー", systemImage: "calendar") { UIPasteboard.general.string = "\(ev.title) \(model.time.dayLabel(start)) \(model.hm(start))〜\(model.hm(end))" }
-                        }
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(dateText(start, end, allDay: ev.allDay)).font(.subheadline.weight(.medium))
@@ -232,14 +243,14 @@ struct EventDetailView: View {
                             .font(.subheadline.weight(.medium))
                             .saturation(struck ? 0 : 1)
                     }
-                    if !struck, let s = status(start: start, end: end, now: now, allDay: ev.allDay) {
+                    if !struck, !(start <= now && now < end && !SubSchedule.items(of: ev, originalStart: ev.recurrence == nil ? nil : parseOccurrenceId(occurrenceId)?.originalStart).isEmpty), let s = status(start: start, end: end, now: now, allDay: ev.allDay) {
                         Label(s.text, systemImage: s.symbol).labelStyle(CompactLabel())
                             .font(.subheadline.weight(.semibold)).foregroundStyle(s.color)
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
                 // 進行中：どこまで進んだかの帯（開始・終了の時刻を両端に）
-                if !struck && !ev.allDay && now >= start && now < end && end > start {
+                if !struck && !ev.allDay && now >= start && now < end && end > start && SubSchedule.items(of: ev, originalStart: ev.recurrence == nil ? nil : parseOccurrenceId(occurrenceId)?.originalStart).isEmpty {
                     let f = Double(now - start) / Double(end - start)
                     VStack(spacing: 3) {
                         GeometryReader { g in
@@ -253,19 +264,17 @@ struct EventDetailView: View {
                     .padding(.top, 2)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("進み具合 \(Int(f * 100))パーセント")
-                    Button { router.openRunning(occurrenceId: occurrenceId) } label: {
-                        Label("実行中の画面", systemImage: "timer").font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14).frame(minHeight: 36)
-                            .background(Capsule().fill(tint.opacity(0.16)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .padding(.top, 4)
                 }
             }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 10).padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .onLongPressGesture {
+            if !struck && !ev.allDay && start <= now && now < end {
+                router.openRunning(occurrenceId: occurrenceId)
+            }
+        }
     }
 
     private func dateText(_ start: EpochMs, _ end: EpochMs, allDay: Bool, relative: Bool = true) -> String {
@@ -360,7 +369,7 @@ struct EventDetailView: View {
         let shift = isShift(ev, model: model)
         let checklist = spec.map { !shift && SpecPanel.hasChecklist($0, details: details) } ?? false
         if !struck {
-            if let url = displayed.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
+            if end > model.now, let url = displayed.extra?["meetingUrl"]?.stringValue, let u = URL(string: url) {
                 primaryButton("参加する", "video.fill") { openURL(u) }.detailRow()
             }
             // いま・次（詳細スケジュールがあるときだけ）
@@ -376,7 +385,7 @@ struct EventDetailView: View {
                 let key = BelongingsList.key(occ)
                 let names = BelongingsList.eventItems(displayed, model: model, key: key)
                 if !names.isEmpty {
-                    DetailBelongingsCard(names: names, checked: BelongingsList.checkedCount(displayed, key: key, model: model),
+                    DetailBelongingsCard(names: names, checked: BelongingsList.checkedCount(displayed, key: key, at: occ.start, model: model),
                                          open: { layer = .belongings(occurrenceId: occ.id, key: key) }, edit: { quick = .belongings })
                         .detailRow()
                 }
@@ -391,7 +400,6 @@ struct EventDetailView: View {
                 }
                 .detailRow()
             }
-            addChips(displayed, occ: occ, subKey: subKey, ev: ev, timed: !displayed.allDay && end > start).detailRow()
             // 押して使う一覧がある種類は、進まなくても使えるように
             if let spec, checklist {
                 SpecPanel(spec: spec, details: details, start: start, end: end, employerName: nil, task: nil) { d in
@@ -412,7 +420,7 @@ struct EventDetailView: View {
                 out.append(DetailTile(title: "給与", symbol: "yensign.circle.fill", tint: .green, value: pay ?? "時給を決める",
                                       caption: model.employer(displayed.employerId)?.name) { layer = .pay })
             }
-            if let occ, !displayed.allDay {
+            if let occ, !displayed.allDay, start > model.now {
                 let decision = Departure.decision(for: occ), leave = decision.leave
                 if let caption = DepartureSection.caption(decision) {
                     out.append(DetailTile(title: "出発", symbol: "figure.walk", tint: .orange,
@@ -435,7 +443,7 @@ struct EventDetailView: View {
                 out.append(DetailTile(title: "準備", symbol: "checklist", tint: .blue, value: done == prep.count ? "すべて完了" : "\(done)/\(prep.count)",
                                       caption: prep.first { !$0.isDone }?.title, valueTint: done == prep.count ? .green : nil) { layer = .screen(.prep) })
             }
-            if !model.isOtherPerson(displayed.calendarId) && end > model.now {
+            if !model.isOtherPerson(displayed.calendarId) && start > model.now && chosenNoticeLeads(displayed.extra)?.isEmpty == false {
                 let n = noticeSummary(displayed.extra, standard: model.notifyMinutesBefore)
                 out.append(DetailTile(title: "通知", symbol: "bell.fill", tint: .pink, value: n.value, caption: n.caption) { quick = .notify })
             }
@@ -455,8 +463,8 @@ struct EventDetailView: View {
     }
 
     /// まだ入れていない項目だけ
-    private func addChips(_ displayed: MTEvent, occ: EventOccurrence?, subKey: EpochMs?, ev: MTEvent, timed: Bool) -> DetailAddChips {
-        var items: [DetailAddChips.Item] = []
+    private func addMenuItems(_ displayed: MTEvent, occ: EventOccurrence?, subKey: EpochMs?, ev: MTEvent, timed: Bool) -> DetailMenuItems {
+        var items: [DetailMenuItems.Item] = []
         if displayed.notes.isEmpty { items.append(.init(title: "メモ", symbol: "note.text") { quick = .notes }) }
         if AppleMaps.place(of: displayed) == nil { items.append(.init(title: "場所", symbol: "mappin.and.ellipse") { quick = .place }) }
         if let occ, BelongingsList.eventItems(displayed, model: model, key: BelongingsList.key(occ)).isEmpty {
@@ -466,7 +474,7 @@ struct EventDetailView: View {
             items.append(.init(title: "詳細スケジュール", symbol: "list.bullet") { layer = .subSchedule })
         }
         if DetailLinksCard.read(displayed.extra).isEmpty { items.append(.init(title: "リンク", symbol: "link") { quick = .links }) }
-        return DetailAddChips(items: items)
+        return DetailMenuItems(items: items)
     }
 
     /// 詳細スケジュールのタスクを済みにする・戻す

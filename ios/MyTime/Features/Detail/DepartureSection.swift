@@ -22,7 +22,7 @@ struct DepartureSection: View {
             switch r {
             case .stays, .samePlace: return "もうその場所にいます"
             case .covered: return "移動の予定のあと"
-            case .zero: return "移動なし"
+            case .zero: return nil
             case .unknownTime: return "移動時間がありません"
             case .allDay, .cancelled, .home, .online, .noPlace: return nil
             }
@@ -207,7 +207,11 @@ struct DepartureSection: View {
             .accessibilityIdentifier("departure.none")
             switch reason {
             case .zero:
-                Button("出発を付ける", systemImage: "figure.walk.departure") { save { $0["travelMinutes"] = nil } }
+                if occurrence.event.startsWithTravel && occurrence.event.travelMinutes == nil {
+                    Text("移動の経路は詳細スケジュールで変更できます。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    timeRow(nil)
+                }
             case .unknownTime:
                 timeRow(nil)
                 if isClass { NavigationLink("出発の時刻を決める") { ClassDepartureSheet(occurrence: occurrence, current: nil) } }

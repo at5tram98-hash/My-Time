@@ -397,10 +397,10 @@ struct NowCard: View {
                 .accessibilityLabel("\(label)：\(next.title)、\(subline(task)?.text ?? "")、\(countdown?.big ?? "")")
                 .accessibilityHint("詳細を開きます")
 
-                if let task, task.status == .running {
+                if let task, task.status == .running, !task.usesRoutineScreen, !task.followsClock {
                     if task.runStyle.clock != .quiet { circle("pause.fill", "停止", .secondary) { act(task.id, .pause, "停止しました") } }
                     circle("checkmark", "完了", .green) { act(task.id, .finish, "完了しました", undo: .undoFinish) }
-                } else if let task, next.kind == .start {
+                } else if let task, next.kind == .start, !task.followsClock {
                     circle("play.fill", task.status == .paused ? "再開" : "開始", .accentColor) { model.startTask(task, router: router) }
                 } else if next.kind == .plan {
                     circle("tray", "未割当を開く", .indigo) { router.open(.inbox) }
@@ -622,7 +622,7 @@ struct NowCard: View {
 
     /// 右へなぞったときの操作：実行中なら完了、始める時刻なら開始
     private func swipePrimary(_ task: MTTask?) -> Primary? {
-        guard let task else { return nil }
+        guard let task, !task.followsClock, !task.usesRoutineScreen else { return nil }
         if task.status == .running {
             return Primary(label: "完了", symbol: "checkmark.circle.fill", tint: .green) { act(task.id, .finish, "完了しました", undo: .undoFinish) }
         }

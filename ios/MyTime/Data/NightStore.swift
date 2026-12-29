@@ -41,11 +41,11 @@ struct NightRoutine: Codable, Equatable {
     }
 
     /// 次に始める時刻（now より後。曜日に合うもの）
-    func nextStart(after now: EpochMs, time: DomainTime) -> EpochMs? {
+    func nextStart(after now: EpochMs, time: DomainTime, excluding skipped: Set<EpochMs> = []) -> EpochMs? {
         guard let m = startMinute, !weekdays.isEmpty else { return nil }
-        for i in 0..<8 {
+        for i in 0..<(8 + skipped.count * 7) {
             let day = time.addDays(time.startOfDay(now), i)
-            guard weekdays.contains(time.weekday(day)) else { continue }
+            guard !skipped.contains(day), weekdays.contains(time.weekday(day)) else { continue }
             let at = day + EpochMs(m) * MINUTE
             if at > now { return at }
         }
@@ -63,11 +63,11 @@ struct NightRoutine: Codable, Equatable {
     }
 
     /// 画面で見せる「次の夜」：始める時刻を6時間まで過ぎた今夜の分か、その次の対象日
-    func upcoming(now: EpochMs, time: DomainTime) -> (day: EpochMs, at: EpochMs)? {
+    func upcoming(now: EpochMs, time: DomainTime, excluding skipped: Set<EpochMs> = []) -> (day: EpochMs, at: EpochMs)? {
         guard let m = startMinute else { return nil }
         let day = nightDay(of: now, time: time), at = day + EpochMs(m) * MINUTE
-        if weekdays.contains(time.weekday(day)), now < at + 6 * HOUR { return (day, at) }
-        return nextStart(after: now, time: time).map { (time.startOfDay($0), $0) }
+        if !skipped.contains(day), weekdays.contains(time.weekday(day)), now < at + 6 * HOUR { return (day, at) }
+        return nextStart(after: now, time: time, excluding: skipped).map { (time.startOfDay($0), $0) }
     }
     /// その日の夜を最後まで終えたか
     func finished(day: EpochMs, time: DomainTime) -> Bool {
@@ -88,6 +88,10 @@ struct NightRoutine: Codable, Equatable {
 }
 
 extension AppModel {
+    var skippedNights: Set<EpochMs> {
+        Set((settings.raw["autoNightSkip"]?.arrayValue ?? []).compactMap(\.intValue))
+    }
+
     var night: NightRoutine { lifeValue(.night, as: NightRoutine.self) ?? .template() }
 
     @discardableResult
@@ -102,6 +106,31 @@ extension AppModel {
         return ok
     }
 
+    /// 工程とカレンダーを一緒に保存する。片方だけ進んだ状態を作らない。
+    @discardableResult
+    private func saveNightTransition(_ routine: NightRoutine, startedAt: EpochMs, action: TaskAction?) -> Bool {
+        let task = nightTask(startedAt: startedAt)
+        let at = now
+        let saved = perform {
+            try repo.store.transaction {
+                var current = repo.settings()
+                current.raw = current.raw.merging(.object([LifeKey.night.rawValue: try JSONValue.from(routine)]))
+                repo.store.putSettings(current.json)
+                guard let action, let t = task, !t.isCancelled, !t.isArchived, !t.isDone else { return }
+                if action == .start, t.status == .paused {
+                    try repo.taskAction(t.id, .resume, at: at)
+                } else if action == .finish && t.status == .notStarted {
+                    try repo.taskAction(t.id, .start, at: startedAt)
+                    try repo.taskAction(t.id, .finish, at: at)
+                } else if availableActions(t).contains(action) {
+                    try repo.taskAction(t.id, action, at: action == .start ? startedAt : at)
+                }
+            }
+        }
+        if saved { scheduleNotifications() }
+        return saved
+    }
+
     func startNight() {
         var r = night
         guard r.active == nil else { return }
@@ -109,13 +138,16 @@ extension AppModel {
         guard !steps.isEmpty else { return }
         r.active = MorningRun(id: UUID().uuidString, startedAt: now, steps: steps)
         let startedAt = r.active?.startedAt ?? now
-        saveNight(r)
-        nightTaskAction(.start, startedAt: startedAt)
+        r.active?.taskID = nightTask(startedAt: startedAt)?.id
+        saveNightTransition(r, startedAt: startedAt, action: .start)
     }
 
     /// その回の夜のタスク。0時を過ぎてから始めた分は、その日の夜ではなく前の日の夜のタスクを使う
     private func nightTask(startedAt: EpochMs) -> MTTask? {
-        NightAuto.task(in: tasks, startedAt: night.nightDay(of: startedAt, time: time), time: time)
+        if let run = night.active, run.startedAt == startedAt, let id = run.taskID {
+            return tasks.first { $0.id == id && $0.isAutoNight }
+        }
+        return NightAuto.task(in: tasks, startedAt: night.nightDay(of: startedAt, time: time), time: time)
     }
 
     /// カレンダーの「夜の準備」（始めた夜の自動のタスク）を、夜の進み具合に合わせる。0時をまたいでも始めた夜の分を使う
@@ -143,9 +175,10 @@ extension AppModel {
     }
 
     /// 今の工程を終える（skipped で飛ばす）。最後まで行けば記録に移す
-    func advanceNight(skipped: Bool = false) {
+    @discardableResult
+    func advanceNight(skipped: Bool = false) -> Bool {
         var r = night
-        guard var run = r.active else { return }
+        guard var run = r.active else { return false }
         run.complete(now: now, skipped: skipped)
         let finished = run.finishedAt != nil
         if finished {
@@ -155,34 +188,43 @@ extension AppModel {
         } else {
             r.active = run
         }
-        saveNight(r)
-        if finished { nightTaskAction(.finish, startedAt: run.startedAt) }
+        return saveNightTransition(r, startedAt: run.startedAt, action: finished ? .finish : nil)
     }
 
-    func controlNight(_ action: (inout MorningRun) -> Void) {
+    @discardableResult
+    func controlNight(_ action: (inout MorningRun) -> Void) -> Bool {
         var r = night
-        guard var run = r.active else { return }
+        guard var run = r.active else { return false }
+        let wasPaused = run.isPaused
         action(&run)
         r.active = run
-        saveNight(r)
+        return saveNightTransition(r, startedAt: run.startedAt, action: wasPaused == run.isPaused ? nil : (run.isPaused ? .pause : .resume))
     }
 
-    func cancelNight() {
+    @discardableResult
+    func cancelNight(remove: Bool = false, expected: String? = nil) -> Bool {
         var r = night
-        guard var run = r.active else { return }
-        run.cancelledAt = now
+        guard var run = r.active, expected == nil || run.id == expected else { return false }
+        let at = now
+        if run.isPaused { run.resume(now: at) }
+        run.cancelledAt = at
         r.history.insert(run, at: 0)
         r.history = Array(r.history.prefix(MorningRoutine.historyLimit))
         r.active = nil
-        saveNight(r)
-        // カレンダーのタスクも実行中のまま残さない。この夜に始めた分は開始を取り消し、それより前からの分は一時停止にする
-        guard let t = nightTask(startedAt: run.startedAt), t.status == .running else { return }
-        let actions = availableActions(t)
-        let startedHere = (t.actualStart ?? 0) >= run.startedAt
-        if startedHere && actions.contains(.undoStart) {
-            nightTaskAction(.undoStart, startedAt: run.startedAt)
-        } else if actions.contains(.pause) {
-            nightTaskAction(.pause, startedAt: run.startedAt)
+        let task = nightTask(startedAt: run.startedAt)
+        let saved = perform(remove ? "今回の夜を外しました" : "夜の準備を中止しました") {
+            try repo.store.transaction {
+                var current = repo.settings()
+                current.raw = current.raw.merging(.object([LifeKey.night.rawValue: try JSONValue.from(r)]))
+                repo.store.putSettings(current.json)
+                if let task, !task.isDone {
+                    try repo.stopRoutineTask(task.id, remove: remove, at: at)
+                } else if remove && task == nil {
+                    repo.skipAutoNight(day: r.nightDay(of: run.startedAt, time: time), time: time)
+                }
+            }
         }
+        if saved { scheduleNotifications() }
+        return saved
     }
 }

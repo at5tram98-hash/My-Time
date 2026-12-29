@@ -147,7 +147,24 @@ export const subtaskSchema = z.object({
   .refine((s) => s.plannedStart == null || s.plannedEnd == null || s.plannedEnd > s.plannedStart, { message: '終了は開始より後にしてください' });
 
 export const subjectSchema = z.object({ id, name: z.string().min(1).max(100), createdAt: epoch, updatedAt: epoch });
-export const employerSchema = z.object({ id, name: z.string().min(1).max(100), reminderHours: z.number().min(0).max(48), createdAt: epoch, updatedAt: epoch });
+const rounding = z.enum(['floor', 'round', 'ceil']);
+const minutes = z.number().int().nonnegative();
+const payProfile = z.object({
+  hourlyWage: z.number().finite().nonnegative().nullable().optional(),
+  transportMode: z.enum(['none', 'perShift', 'oneWay', 'roundTrip', 'monthly']).optional(),
+  transportAmount: z.number().int().nonnegative().optional(),
+  closingDay: z.number().int().min(0).max(31).optional(),
+  unitMinutes: z.number().int().positive().optional(),
+  unitRounding: rounding.optional(), yenRounding: rounding.optional(),
+  breakRules: z.array(z.object({ overMinutes: minutes, breakMinutes: minutes, inclusive: z.boolean().optional() }).passthrough()).optional(),
+  premiums: z.array(z.object({
+    kind: z.enum(['night', 'weekday', 'overtime']), rate: z.number().finite().nonnegative(),
+    thresholdMinutes: minutes.optional(), fromMinute: minutes.optional(), toMinute: minutes.optional(),
+    weekdays: z.array(z.number().int().min(0).max(6)).optional(),
+  }).passthrough()).optional(),
+}).passthrough();
+
+export const employerSchema = z.object({ id, pay: payProfile.optional(), name: z.string().min(1).max(100), reminderHours: z.number().min(0).max(48), createdAt: epoch, updatedAt: epoch });
 
 export const categorySchema = z.object({ id, name: z.string().min(1).max(40), icon: z.string().min(1).max(16), color, order: z.number().int(), createdAt: epoch, updatedAt: epoch });
 

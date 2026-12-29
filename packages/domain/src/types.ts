@@ -103,7 +103,21 @@ export interface Subject {
   updatedAt: EpochMs;
 }
 
+export type PayRounding = 'floor' | 'round' | 'ceil';
+export type PayProfile = {
+  hourlyWage?: number | null;
+  transportMode?: 'none' | 'perShift' | 'oneWay' | 'roundTrip' | 'monthly';
+  transportAmount?: number;
+  closingDay?: number;
+  unitMinutes?: number;
+  unitRounding?: PayRounding;
+  yenRounding?: PayRounding;
+  breakRules?: { overMinutes: number; breakMinutes: number; inclusive?: boolean }[];
+  premiums?: { kind: 'night' | 'weekday' | 'overtime'; rate: number; thresholdMinutes?: number; fromMinute?: number; toMinute?: number; weekdays?: number[] }[];
+}
+
 export interface Employer {
+  pay?: PayProfile;
   id: Id;
   name: string;
   /** 勤務開始の何時間前に知らせるか（初期2時間） */

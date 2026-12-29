@@ -377,7 +377,7 @@ function createCandidates(text: string, ctx: ParseContext): { candidates: Candid
       if (spec === 'shift') {
         if (workplace) details.workplace = workplace;
         if (r.money.wage != null) details.hourlyWage = r.money.wage;
-        details.breakMinutes = r.money.breakMin ?? 0;
+        if (r.money.breakMin != null) details.breakMinutes = r.money.breakMin;
         if (r.money.transport != null) details.transportFee = r.money.transport;
       }
       if (spec === 'payment' && r.money.amount != null) details.amount = r.money.amount;

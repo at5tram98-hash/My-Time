@@ -49,13 +49,24 @@ describe('提案の適用と取り消し（P04・P10・P30）', () => {
 });
 
 describe('文章からの登録（P01・S01）', () => {
+  it('勤務先の時給と通知を続けて変更しても他の条件は残る', async () => {
+    const id = 'work-107';
+    await repo.saveEmployer({ id, name: '書店', reminderHours: 1, createdAt: now, updatedAt: now, pay: { transportAmount: 220 } }, true);
+    await Promise.all([repo.editEmployerFields(id, { hourlyWage: 1250 }), repo.editEmployerFields(id, { reminderHours: 3 })]);
+    expect(await database.employers.get(id)).toMatchObject({ reminderHours: 3, pay: { hourlyWage: 1250, transportAmount: 220 } });
+    await repo.deleteEmployer(id);
+    await expect(repo.editEmployerFields(id, { hourlyWage: 1500 })).rejects.toThrow('勤務先が見つかりません');
+    expect(await database.employers.get(id)).toBeUndefined();
+  });
   it('例A：勤務の予定・勤務先・準備タスクを1回で作り、取り消しで全部消える', async () => {
     const r = parseInput('土曜日はGU 18:30〜22:00、時給1,300円', { now, events: [], tasks: [] });
     if (r.intent !== 'create') throw new Error(r.intent);
     const made = await repo.createFromCandidates(toSave(r));
     const ev = (await database.events.get(made.events[0]!))!;
     expect(ev.calendarId).toBe('cal-job');
-    expect(ev.extra?.spec).toMatchObject({ type: 'shift', details: { hourlyWage: 1300, workplace: 'GU' } });
+    expect(ev.extra?.spec).toMatchObject({ type: 'shift', details: { workplace: 'GU' } });
+    expect(ev.extra?.spec?.details.hourlyWage).toBeUndefined();
+    expect((await database.employers.get(ev.employerId!))?.pay?.hourlyWage).toBe(1300);
     expect(ev.extra?.origin).toBe('text');
     expect((await database.employers.get(ev.employerId!))!.name).toBe('GU');
     const prep = await database.tasks.where('sourceEventId').equals(ev.id).toArray();

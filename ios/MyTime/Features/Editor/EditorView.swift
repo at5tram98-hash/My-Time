@@ -529,18 +529,28 @@ struct EditorView: View {
 
     @ViewBuilder
     private var placePage: some View {
+        let plan = kind == .event && !TravelPlan.legs(event.extra).isEmpty
+        let inRoute = kind == .event && SubSchedule.items(event.extra).contains { $0.route != nil && $0.startMin == 0 }
+        let hint: String? = plan ? "開始前の経路は予定の「出発」で変更できます。" :
+            (spec == .transit || inRoute) && travel == nil && kind == .event ? "移動の経路は予定の「詳細スケジュール」で編集できます。" : nil
         Section {
             // 検索・地図・移動時間は進んだ先で
-            NavigationLink { PlaceTravelScreen(place: $place, travel: $travel, start: start, history: placeHistory) } label: {
+            NavigationLink { PlaceTravelScreen(place: $place, travel: $travel, start: start, history: placeHistory, travelHint: hint) } label: {
                 // 移動時間を先に（場所の名前が長くても、数値と単位が切れないように）
-                row("場所と移動", "mappin.and.ellipse", .red, value: [travel.map { $0 == 0 ? "移動なし" : "移動" + Self.span($0) }, place?.name].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
+                row(hint == nil ? "場所と開始前の移動" : "場所", "mappin.and.ellipse", .red, value: [travel.map { $0 == 0 ? "移動なし" : "移動" + Self.span($0) }, place?.name].compactMap { $0 }.joined(separator: "・").ifEmpty("なし"))
                     .betaAnimation(value: travel)
             }
-            if isShiftKind && beta && !allDay, let workplace = model.employer(employerId), let commute = workplace.pay.commute {
+            if hint == nil && isShiftKind && beta && !allDay, let workplace = model.employer(employerId), let commute = workplace.pay.commute {
                 workplaceCommuteRow(commute)
             }
-            if place != nil || travel != nil {
-                Button("場所と移動を外す", role: .destructive) { withAnimation(.snappy) { place = nil; travel = nil; workplaceRestore = nil } }
+            if place != nil || (hint == nil && travel != nil) {
+                Button(hint == nil ? "場所と移動を外す" : "場所を外す", role: .destructive) {
+                    withAnimation(.snappy) {
+                        place = nil
+                        if hint == nil { travel = nil }
+                        workplaceRestore = nil
+                    }
+                }
             }
         }
         if let place {
@@ -801,10 +811,10 @@ struct EditorView: View {
             if travel == nil, let m = UserDefaults.standard.object(forKey: Prefs.classTravel) as? Int, m > 0 { travel = m }
         } else { return }
         // まだ移動時間が分からなければ、自宅から公共交通機関で調べる（＋余裕）
-        guard travel == nil, let p = place, !p.address.isEmpty || p.lat != nil else { return }
+        guard travel == nil, spec != .transit, !event.startsWithTravel, let p = place, !p.address.isEmpty || p.lat != nil else { return }
         let arrive = start, target = p
         Task { @MainActor in
-            guard let m = await AppleMaps.minutes(to: target, mode: .transit, arrival: arrive), travel == nil, place == target else { return }
+            guard let m = await AppleMaps.minutes(to: target, mode: .transit, arrival: arrive), !Task.isCancelled, spec != .transit, !event.startsWithTravel, travel == nil, place == target else { return }
             withAnimation(.snappy) { travel = AppleMaps.withBuffer(m) }
         }
     }
@@ -951,6 +961,15 @@ struct EditorView: View {
                 }
                 .tint(.primary)
                 .modifier(NewEmployerAlert(isPresented: $newEmployerPrompt) { employerId = $0 })
+                if let emp = model.employer(employerId) {
+                    NavigationLink { EmployerEditor(employerId: emp.id) } label: {
+                        row("時給と条件", "yensign", .green, value: emp.pay.hourlyWage.map { yen(Int($0)) } ?? "未設定")
+                    }
+                    if let input = details["hourlyWage"]?.doubleValue, input != emp.pay.hourlyWage {
+                        Text(emp.pay.hourlyWage == nil ? "保存時に時給\(yen(Int(input)))を勤務先に登録します。" : "入力した時給\(yen(Int(input)))より勤務先の設定を優先します。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle(isOn: $shiftPending) {
                     HStack(spacing: 12) {
                         RowIcon(symbol: "hourglass", tint: .orange)
@@ -989,9 +1008,14 @@ struct EditorView: View {
         }
     }
 
-    /// 勤務先を選んだシフトは、勤務先の条件（時給・休憩・交通費）を使うので、ここでは入れない
+    /// 時給と交通費は勤務先。休憩はその日だけ変更できる。
     private var hiddenSpecKeys: Set<String> {
-        spec == .shift && employerId != nil ? ["hourlyWage", "breakMinutes", "transportFee"] : []
+        if spec == .payment { return ["paid"] }
+        guard spec == .shift else { return [] }
+        guard let emp = model.employer(employerId) else { return ["nightBreakMinutes"] }
+        var keys: Set<String> = ["hourlyWage", "transportFee", "workplace"]
+        if !emp.pay.premiums.contains(where: { $0.kind == .night }) { keys.insert("nightBreakMinutes") }
+        return keys
     }
 
     // MARK: 部品
@@ -1578,7 +1602,7 @@ struct EditorView: View {
                 }
             }
             // 場所だけ入れて移動時間が空なら、あとから自宅からの時間（公共交通機関＋余裕）を入れる（閉じてから）
-            if ok, place != nil, travel == nil { let id = e.id; DispatchQueue.main.async { model.fillTravel(eventId: id) } }
+            if ok, place != nil, travel == nil, !e.startsWithTravel { let id = e.id; DispatchQueue.main.async { model.fillTravel(eventId: id) } }
         } else {
             // 開いている間に進んだ状態（開始・完了・実績・確認）を、古い内容で上書きしない
             let before = isNew ? nil : (model.tasks.first { $0.id == task.id } ?? task)

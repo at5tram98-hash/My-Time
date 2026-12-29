@@ -16,6 +16,43 @@ public extension Repository {
         }
     }
 
+    /// 一時停止と再開を繰り返していても、中断した工程は履歴に残し予定枠だけを未着手に戻す。
+    func stopMorning(runID: String, remove: Bool, at suppliedAt: EpochMs? = nil) throws {
+        let at = suppliedAt ?? clock()
+        try store.transaction {
+            var routine = try loadMorningRoutine()
+            guard var run = routine.active, run.id == runID else { throw RepositoryError("朝の準備が切り替わりました") }
+            if run.isPaused { run.resume(now: at) }
+            run.cancelledAt = at
+            run.belongingsPending = false
+            routine.history.removeAll { $0.id == run.id }
+            routine.history.insert(run, at: 0)
+            routine.history = Array(routine.history.prefix(MorningRoutine.historyLimit))
+            routine.active = nil
+            try writeMorningRoutine(routine)
+            if let id = run.taskID, let t = task(id), t.specType == .morning {
+                if remove && !t.isAutoMorning { skipAutoMorning(day: t.plannedStart ?? run.startedAt) }
+                try stopRoutineTask(id, remove: remove, at: at)
+            }
+        }
+    }
+
+    /// その回だけ外す場合は削除履歴と再配置の除外日も同時に保存する。
+    func stopRoutineTask(_ id: String, remove: Bool, at: EpochMs) throws {
+        guard var t = task(id), t.specType == .morning || t.isAutoNight, !t.isDone else {
+            throw RepositoryError("準備のタスクが変わりました")
+        }
+        if remove { try deleteTask(id); return }
+        t.status = .notStarted
+        t.actualStart = nil
+        t.actualEnd = nil
+        t.intervals = []
+        t.pausedEver = false
+        t.updatedAt = at
+        store.put(.task, id: id, json: t.json)
+        record(.task, id, op: "put", action: "stopRoutine")
+    }
+
     /// 準備とタスクを同じトランザクションで開始する。再タップは同じ run を返す。
     @discardableResult
     func beginMorning(taskID: String? = nil, stepIDs: Set<String>? = nil, at suppliedAt: EpochMs? = nil,

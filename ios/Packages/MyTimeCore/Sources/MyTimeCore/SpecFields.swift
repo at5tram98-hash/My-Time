@@ -19,6 +19,7 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
     .shift: [
         .init(key: "hourlyWage", label: "時給", kind: .money, unit: "円", options: [], placeholder: nil, hint: nil),
         .init(key: "breakMinutes", label: "休憩", kind: .minutes, unit: "分", options: [], placeholder: nil, hint: nil),
+        .init(key: "nightBreakMinutes", label: "うち深夜の休憩", kind: .minutes, unit: "分", options: [], placeholder: "自動按分", hint: nil),
         .init(key: "transportFee", label: "交通費", kind: .money, unit: "円", options: [], placeholder: nil, hint: "給与とは別に扱います。勤務先を選ぶと勤務先の条件を使います")
     ],
     .shiftRequest: [
@@ -151,6 +152,7 @@ let SPEC_FIELDS: [SpecTypeId: [SpecField]] = [
     .payment: [
         .init(key: "payee", label: "支払先", kind: .text, unit: nil, options: [], placeholder: nil, hint: nil),
         .init(key: "amount", label: "金額", kind: .money, unit: "円", options: [], placeholder: nil, hint: nil),
+        .init(key: "cash", label: "現金で支払う", kind: .toggle, unit: nil, options: [], placeholder: nil, hint: nil),
         .init(key: "paid", label: "支払った（自分で確認）", kind: .toggle, unit: nil, options: [], placeholder: nil, hint: nil)
     ],
     .leisure: [

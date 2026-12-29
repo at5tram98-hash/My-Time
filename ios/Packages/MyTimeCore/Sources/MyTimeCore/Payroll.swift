@@ -182,8 +182,23 @@ public struct ShiftPayResult: Equatable, Sendable {
 }
 
 public enum PayCalculator {
+    /// 勤務詳細と期間集計の共通入口。勤務先に結び付かない単発分は予定の条件を使う。
+    public static func shift(event: MTEvent, start: EpochMs, end: EpochMs, employer: MTEmployer?, time: DomainTime = .current) -> ShiftPayResult? {
+        let d = event.extra?["spec"]?["details"]
+        var profile = employer?.pay ?? PayProfile()
+        // 旧版の未移行分は勤務先の時給が空のときだけ読む。次の予定保存時に勤務先へ移す。
+        if profile.hourlyWage == nil { profile.hourlyWage = d?["hourlyWage"]?.doubleValue }
+        if employer == nil {
+            profile.transportMode = .perShift
+            profile.transportAmount = Int(d?["transportFee"]?.intValue ?? 0)
+            profile.yenRounding = .round
+        }
+        return shift(start: start, end: end, profile: profile, breakOverride: d?["breakMinutes"]?.intValue.map(Int.init),
+                     nightBreak: d?["nightBreakMinutes"]?.intValue.map(Int.init), time: time)
+    }
+
     /// 1回の勤務。breakOverride：その予定に休憩が入力されていればそれを使う
-    public static func shift(start: EpochMs, end: EpochMs, profile p: PayProfile, breakOverride: Int? = nil, time: DomainTime = .current) -> ShiftPayResult? {
+    public static func shift(start: EpochMs, end: EpochMs, profile p: PayProfile, breakOverride: Int? = nil, nightBreak: Int? = nil, time: DomainTime = .current) -> ShiftPayResult? {
         let (elapsed, overflow) = end.subtractingReportingOverflow(start)
         guard !overflow, elapsed >= MINUTE else { return nil }
         let scheduled = Int(elapsed / MINUTE)
@@ -215,8 +230,11 @@ public enum PayCalculator {
             case .overtime:
                 premium += perMinute * Double(max(0, work - max(0, r.thresholdMinutes))) * r.rate
             case .night:
-                // 深夜の時間帯と勤務の重なり（休憩はどこで取るか分からないため差し引かない）
-                premium += perMinute * Double(min(work, nightOverlap(start: start, end: end, from: r.fromMinute, to: r.toMinute, time: time))) * r.rate
+                let overlap = nightOverlap(start: start, end: end, from: r.fromMinute, to: r.toMinute, time: time)
+                // 内訳がない場合は深夜とそれ以外の時間で按分。明示した0分も尊重する。
+                let estimate = Int((Double(brk) * Double(overlap) / Double(scheduled)).rounded())
+                let rest = min(brk, overlap, max(brk - (scheduled - overlap), nightBreak ?? estimate))
+                premium += perMinute * Double(min(work, overlap - rest)) * r.rate
             case .weekday:
                 if r.weekdays.contains(time.weekday(start)) { premium += base * r.rate }
             }
@@ -331,11 +349,9 @@ public enum Payroll {
         let byId = Dictionary(employers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         return occurrences.sorted { ($0.start, $0.id) < ($1.start, $1.id) }.compactMap { o in
-            guard !o.event.allDay, !o.isStruck, seen.insert(o.id).inserted,
+            guard !o.event.allDay, !o.isStruck, o.event.specType == nil || o.event.specType == .shift, seen.insert(o.id).inserted,
                   let eid = o.event.employerId, let emp = byId[eid] else { return nil }
-            let p = emp.pay
-            let brk = o.event.extra?["spec"]?["details"]?["breakMinutes"]?.intValue.map(Int.init)
-            guard let planned = PayCalculator.shift(start: o.start, end: o.end, profile: p, breakOverride: brk, time: time) else { return nil }
+            guard let planned = PayCalculator.shift(event: o.event, start: o.start, end: o.end, employer: emp, time: time) else { return nil }
             return ShiftLine(id: o.id, employerId: eid, title: o.title, start: o.start, end: o.end, planned: planned)
         }
     }

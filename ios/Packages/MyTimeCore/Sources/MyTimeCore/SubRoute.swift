@@ -223,6 +223,10 @@ public struct SubRoute: Equatable, Hashable, Sendable {
         case .waiting(let i): return board(i)
         case .moving(let i):
             let l = legs[i]
+            if l.mode.isRide, t[i].arrive - minute > 3 {
+                let destination = l.to.isEmpty ? "乗車中" : "\(l.to)へ"
+                return ("\(l.badge)・\(destination)", l, t[i].arrive)
+            }
             if l.mode.isRide { return ((l.to.isEmpty ? "" : "\(l.to)で") + "降りる", l, t[i].arrive) }
             if i + 1 < legs.count, legs[i + 1].mode.isRide { return board(i + 1) }
             return (l.to.isEmpty ? "\(l.mode.label)で移動中" : "\(l.to)まで\(l.mode.label)", l, t[i].arrive)

@@ -28,7 +28,7 @@ struct EditorBelongingsCard: View {
             let xs = all + mine.filter { m in !all.contains { $0.id == m.id } }
             if !xs.isEmpty { out.append(("授業", xs)) }
         }
-        if let employerId, let e = model.employer(employerId) {
+        if spec == .shift, let employerId, let e = model.employer(employerId) {
             let xs = model.belongingsSelection(source: "workplace:\(employerId)")
             if !xs.isEmpty { out.append((e.name, xs)) }
         }

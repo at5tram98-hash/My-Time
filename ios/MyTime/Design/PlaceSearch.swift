@@ -98,6 +98,7 @@ struct PlaceTravelScreen: View {
     @Binding var travel: Int?
     var start: Date
     var history: [PlaceValue]
+    var travelHint: String? = nil
 
     @Environment(AppModel.self) private var model
     @AppStorage(AccountKeys.home) private var homeAddress = ""
@@ -118,16 +119,21 @@ struct PlaceTravelScreen: View {
     var body: some View {
         List {
             placeSection
-            if place != nil && !searching { travelSection }
+            if !searching {
+                if let travelHint {
+                    Label(travelHint, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if place != nil { travelSection }
+            }
         }
         .listSectionSpacing(.custom(24))
         .scrollDismissesKeyboard(.interactively)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("閉じる") { focused = false } } }
-        .navigationTitle("場所と移動")
+        .navigationTitle(travelHint == nil ? "場所と開始前の移動" : "場所")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if place == nil { searching = true; focused = true }
-            autoValue = travel
+            autoValue = nil
         }
         .task(id: "\(place?.name ?? "")-\(mode.rawValue)") { await autoFill() }
         .animation(.snappy, value: searching)
@@ -295,12 +301,15 @@ struct PlaceTravelScreen: View {
 
     /// 場所・行き方が変わったら、自宅からの時間を調べて入れる（自分で直した値は上書きしない）
     private func autoFill() async {
-        guard let p = place, AppleMaps.home != nil, p.name != "自宅" else { return }
+        guard travelHint == nil, let p = place, AppleMaps.home != nil, p.name != "自宅" else { return }
         guard travel == nil || travel == autoValue else { return }
         AppleMaps.preferredMode = mode
         calculating = true
         defer { calculating = false }
-        if let m = await AppleMaps.minutes(to: p, mode: mode, arrival: start) {
+        let selectedMode = mode
+        let result = await AppleMaps.minutes(to: p, mode: selectedMode, arrival: start)
+        guard !Task.isCancelled, place == p, mode == selectedMode, travel == nil || travel == autoValue else { return }
+        if let m = result {
             let v = AppleMaps.withBuffer(m)
             failed = false
             withAnimation(.snappy) { travel = v; autoValue = v }
@@ -355,7 +364,7 @@ struct PlaceTravelScreen: View {
 
     private func choose(_ p: PlaceValue) {
         // 場所を変えたら、自動の移動時間は調べ直す
-        if travel == autoValue { travel = nil; autoValue = nil }
+        if travelHint == nil && travel == autoValue { travel = nil; autoValue = nil }
         place = p; query = ""; completer.update(""); searching = false
         focused = false
     }

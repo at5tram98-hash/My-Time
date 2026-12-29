@@ -112,6 +112,12 @@ extension Repository {
                 store.put(.subtask, id: id, json: value)
                 record(.subtask, id, op: "put", action: "undoDelete")
             }
+            if let day = NightAuto.dayKey(snapshot) {
+                updateSettings { settings in
+                    let skipped = settings.raw["autoNightSkip"]?.arrayValue ?? []
+                    settings.raw = settings.raw.merging(.object(["autoNightSkip": .array(skipped.filter { $0.intValue != day })]))
+                }
+            }
             if snapshot.isAutoMorning, let day = MorningAuto.dayKey(snapshot) {
                 updateSettings { settings in
                     let skipped = settings.raw["autoMorningSkip"]?.arrayValue ?? []

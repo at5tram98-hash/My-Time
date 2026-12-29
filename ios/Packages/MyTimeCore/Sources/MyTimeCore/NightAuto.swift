@@ -27,6 +27,15 @@ public enum NightAuto {
 }
 
 public extension Repository {
+    func skipAutoNight(day: EpochMs, time: DomainTime = .current) {
+        let day = time.startOfDay(day)
+        updateSettings { settings in
+            var days = (settings.raw["autoNightSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= day - 30 * DAY }
+            if !days.contains(day) { days.append(day) }
+            settings.raw = settings.raw.merging(.object(["autoNightSkip": .array(days.map(\.json))]))
+        }
+    }
+
     /// その日の夜を置く・動かす・外す。startMinute が nil か、その曜日が対象外なら外す。
     /// 始めた・済んだ・手で動かした分はそのまま残す
     @discardableResult
@@ -37,7 +46,8 @@ public extension Repository {
         let editable = mine.filter(NightAuto.canReposition)
         let protected = mine.count != editable.count
         let wanted: (EpochMs, EpochMs)? = {
-            guard let m = startMinute, weekdays.contains(time.weekday(day)), !protected else { return nil }
+            guard settings().raw["autoNightSkip"]?.arrayValue?.contains(where: { $0.intValue == day }) != true,
+                  let m = startMinute, weekdays.contains(time.weekday(day)), !protected else { return nil }
             let s = day + EpochMs(m) * MINUTE
             return (s, s + EpochMs(max(5, minutes)) * MINUTE)
         }()

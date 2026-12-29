@@ -338,6 +338,33 @@ struct RootView: View {
                 if args.contains("-inMemory"),
                    let center: TasksRoute = ["morning": .morning, "cleaning": .cleaning, "belongings": .belongings, "night": .night, "deviceControl": .deviceControl, "review": .review][route] {
                     router.openTasks(center)
+                } else if route == "morningRun107" && args.contains("-inMemory") {
+                    if model.startMorning() { router.openTasks(.morningRun) }
+                } else if route == "intent107" && args.contains("-inMemory") {
+                    model.startNight()
+                    if let run = model.night.active {
+                        let intent = NightStepIntent(action: "pause:\(run.id):\(run.index):running")
+                        do {
+                            _ = try await intent.perform()
+                            // ロック画面の古いボタンを重ねて押しても再開しない。
+                            _ = try await intent.perform()
+                            model.reload()
+                            router.openTasks(.nightRun)
+                        } catch { model.errorMessage = error.localizedDescription }
+                    }
+                } else if route == "nightRun107" && args.contains("-inMemory") {
+                    model.startNight()
+                    router.openTasks(.nightRun)
+                } else if route == "cash107" && args.contains("-inMemory") {
+                    var task = MTTask.make(title: "会費を現金で支払う", now: model.now)
+                    task.kind = .check
+                    task.checkAt = model.now + 5 * MINUTE
+                    task.extra = .object(["spec": .object(["type": .string("payment"), "details": .object(["amount": .number(1500), "cash": .bool(true)])])])
+                    model.perform {
+                        try model.repo.saveEverydayBelongings([BelongingItem(name: "財布")], enabled: true)
+                        try model.repo.saveTask(task, isNew: true, belongings: [BelongingItem(name: "財布")])
+                    }
+                    router.openTasks(.belongings)
                 } else if route == "recurEvent" {
                     // 毎日の繰り返しの予定を作って、明日の回を開く（中止の確認用）
                     let d0 = model.time.startOfDay(model.now)
@@ -363,6 +390,17 @@ struct RootView: View {
                     e.extra = SubSchedule.write(xs, into: .object(["place": .object(["name": .string("本館3階")])]))
                     model.perform { try model.repo.saveEvent(e, isNew: true) }
                     router.open(.event("sub-test"))
+                } else if (route == "ride107" || route == "arrival107") && args.contains("-inMemory") {
+                    let start = model.now - (route == "ride107" ? 21 : 30) * MINUTE
+                    var event = MTEvent.make(title: "移動", calendarId: MTCalendar.selfId, start: start, end: start + HOUR, now: model.now, id: "single-ride")
+                    let raw = """
+                    [{"title":"四条河原町へ","startMin":20,"route":[{"mode":"市バス","line":"市バス46系統","from":"祇園","to":"四条河原町","minutes":13}]}]
+                    """
+                    if let list = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)) {
+                        event.extra = .object(["subSchedule": SubSchedule.tidied(list)])
+                    }
+                    model.perform { try model.repo.saveEvent(event, isNew: true) }
+                    router.open(.event(event.id))
                 } else if (route == "subRoute" || route == "subRouteNew") && args.contains("-inMemory") {
                     // 経路の入った、いま移動の最中の予定（見た目の確認用。AI から届いた形のまま入れる）
                     let s0 = model.now / (5 * MINUTE) * (5 * MINUTE) - 20 * MINUTE

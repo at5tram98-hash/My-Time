@@ -9,7 +9,7 @@ import type { Occurrence } from './recurrence';
 import { addDays, formatHm, HOUR, MINUTE, startOfDay } from './time';
 import { overlaps } from './layout';
 import { workedMs, delayInfo, estimateEnd } from './progress';
-import { deadlineOf, num, shiftPay, specOf, SPEC_BY_ID, workplaceOf, type SpecGroup, type SpecTypeId } from './spec';
+import { deadlineOf, eventPay, specOf, SPEC_BY_ID, workplaceOf, type SpecGroup, type SpecTypeId } from './spec';
 import type { Employer } from './types';
 
 export interface Interval { start: EpochMs; end: EpochMs }
@@ -422,8 +422,9 @@ export function deadlineCrowd(tasks: readonly Task[], now: EpochMs, days = 14): 
 export function payForecast(events: readonly Ev[], employers: readonly Employer[], from: EpochMs, to: EpochMs): { workplace: string; shifts: number; minutes: number; pay: number; transport: number; missingWage: number }[] {
   const by = new Map<string, { workplace: string; shifts: number; minutes: number; pay: number; transport: number; missingWage: number }>();
   const seen = new Set<string>();
+  const paidPeriods = new Set<string>();
   for (const e of events) {
-    if (e.start < from || e.start >= to) continue;
+    if (e.start < from || e.start >= to || e.extra?.allDay === true || e.end <= e.start) continue;
     const s = specOf(e);
     if (s?.type !== 'shift') continue;
     const wp = workplaceOf(e, s, employers) || '勤務先未設定';
@@ -431,11 +432,15 @@ export function payForecast(events: readonly Ev[], employers: readonly Employer[
     if (seen.has(key)) continue; // 二重登録は1回分だけ
     seen.add(key);
     const row = by.get(wp) ?? { workplace: wp, shifts: 0, minutes: 0, pay: 0, transport: 0, missingWage: 0 };
-    const p = shiftPay(e.start, e.end, num(s.details.hourlyWage), num(s.details.breakMinutes));
+    const p = eventPay(e, employers);
     row.shifts += 1;
-    row.minutes += p?.workMinutes ?? Math.round((e.end - e.start) / MINUTE);
-    if (p) row.pay += p.pay; else row.missingWage += 1;
-    row.transport += num(s.details.transportFee) ?? 0;
+    row.minutes += p.workMinutes;
+    if (p.pay != null) row.pay += p.pay; else row.missingWage += 1;
+    row.transport += p.transport;
+    if (p.monthly && !paidPeriods.has(p.period)) {
+      row.transport += p.monthly;
+      paidPeriods.add(p.period);
+    }
     by.set(wp, row);
   }
   return [...by.values()];

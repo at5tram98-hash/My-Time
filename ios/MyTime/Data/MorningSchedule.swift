@@ -32,7 +32,7 @@ extension AppModel {
     func morningStarted(on day: EpochMs) -> Bool {
         let m = morning
         if let a = m.active, time.isSameDay(a.startedAt, day) { return true }
-        if m.history.contains(where: { time.isSameDay($0.startedAt, day) }) { return true }
+        if m.history.contains(where: { $0.cancelledAt == nil && time.isSameDay($0.startedAt, day) }) { return true }
         return tasks.contains {
             $0.specType == .morning && $0.plannedStart.map { time.isSameDay($0, day) } == true && ($0.status != .notStarted || $0.actualStart != nil)
         }

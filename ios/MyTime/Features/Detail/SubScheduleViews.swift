@@ -3,7 +3,7 @@ import MyTimeCore
 
 // MARK: - 予定の詳細の中の「詳細スケジュール」（縦の流れ）
 
-/// 上に「いま」と「次」、下に時刻の順の流れ。時間の長さに合わせた図にはしない（短い項目も同じように読める）。
+/// 実行中は現在と次の項目だけを表示。それ以外は先頭3件を表示。
 /// 項目の丸を押すと済みになり、ほかの所を押すと詳細スケジュールを開く。
 struct SubFlowCard: View {
     var event: MTEvent
@@ -18,8 +18,6 @@ struct SubFlowCard: View {
     @Environment(AppModel.self) private var model
     /// 押した経路（詳しい画面を開く）
     @State private var routing: SubItem?
-    /// 一度に並べる数（前後を合わせて）
-    private static let shown = 6
 
     var body: some View {
         // 並べ替えは予定が変わったときだけ。時計が進んだときは、選び直すだけ
@@ -33,37 +31,48 @@ struct SubFlowCard: View {
         let total = Int((end - start) / MINUTE)
         let live = minute >= 0 && minute < total
         let running = live ? items.filter { $0.startMin <= minute && minute < $0.endMin && !$0.done } : []
-        let current = running.first { $0.lane == .event } ?? running.first
         let next = minute < total ? items.first { $0.startMin > minute && !$0.done } : nil
         let done = items.filter(\.done).count
-        // 流れの始まり：いま（なければ次）の1つ前から
-        let focus = items.firstIndex { $0.id == (current ?? next)?.id } ?? (minute < 0 ? 0 : max(0, items.count - Self.shown))
-        let first = max(0, min(focus - 1, items.count - Self.shown))
-        let slice = Array(items[first..<min(items.count, first + Self.shown)])
-        return VStack(alignment: .leading, spacing: 12) {
-            DetailCardHeader(title: "詳細スケジュール", symbol: "list.bullet", tint: .teal, trailing: done > 0 ? "\(done)/\(items.count) 済み" : "\(items.count)件")
-            if current != nil || next != nil {
-                nowNext(current: current, others: max(0, running.count - 1), next: next, minute: minute)
-                Divider()
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                if first > 0 { more("前に\(first)件") }
-                ForEach(Array(slice.enumerated()), id: \.element.id) { i, it in
-                    row(it, now: running.contains { $0.id == it.id }, past: it.endMin <= minute, top: first + i > 0, bottom: first + i < items.count - 1)
+        let shown = live ? Array(running.prefix(2)) + [next].compactMap { $0 } : Array(items.prefix(3))
+        return VStack(alignment: .leading, spacing: 10) {
+            DetailCardHeader(title: "詳細スケジュール", symbol: "list.bullet", tint: .teal,
+                             trailing: done > 0 ? "\(done)/\(items.count) 済み" : "\(items.count)件")
+                .contentShape(Rectangle()).onTapGesture(perform: open)
+            if shown.isEmpty {
+                Text(done == items.count ? "すべて済みました" : "このあとの予定はありません")
+                    .font(.subheadline).foregroundStyle(.secondary).onTapGesture(perform: open)
+            } else {
+                ForEach(shown) { it in
+                    let active = running.contains { $0.id == it.id }
+                    if active, let route = it.route, let guide = route.guide(minute: minute - it.startMin) {
+                        Button { routing = it } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: guide.leg.mode.symbol).foregroundStyle(guide.leg.paint.inkOnFill)
+                                    .frame(width: 34, height: 34).background(guide.leg.paint, in: Circle())
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(guide.text).font(.headline).lineLimit(2)
+                                    Text(clock(it.startMin + guide.at)).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Text("あと\(durationLabel(max(1, it.startMin + guide.at - minute)))")
+                                    .font(.subheadline.bold()).foregroundStyle(tint).fixedSize()
+                            }.monospacedDigit().contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("detail.route.now")
+                    } else {
+                        row(it, now: active, minute: minute, live: live)
+                    }
                 }
-                let rest = items.count - first - slice.count
-                if rest > 0 { more("ほか\(rest)件") }
             }
+            if running.count > 2 { more("同じ時間にほか\(running.count - 2)件").onTapGesture(perform: open) }
+            if !live && items.count > shown.count { more("ほか\(items.count - shown.count)件").onTapGesture(perform: open) }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onTapGesture(perform: open)
-        .animation(Motion.value, value: current?.id)
+        .animation(Motion.value, value: running.first?.id)
         .animation(Motion.pop, value: done)
         .sensoryFeedback(.selection, trigger: done)
-        .accessibilityIdentifier("detail.subFlow")
         .sheet(item: $routing) { it in
             RouteDetailSheet(item: it, base: start, total: Int((end - start) / MINUTE), nearby: [AppleMaps.place(of: event)].compactMap(\.self),
                              save: { x in write { xs in xs.map { $0.id == x.id ? x : $0 } } },
@@ -71,75 +80,37 @@ struct SubFlowCard: View {
         }
     }
 
-    // MARK: いま・次
-
-    @ViewBuilder
-    private func nowNext(current: SubItem?, others: Int, next: SubItem?, minute: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let c = current {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("いま").font(.caption.weight(.bold)).foregroundStyle(tint)
-                        Text(c.title).font(.title3.weight(.bold)).lineLimit(2)
-                        Spacer(minLength: 8)
-                        Text("あと\(durationLabel(max(1, c.endMin - minute)))").font(.subheadline.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
-                            .contentTransition(.numericText())
-                    }
-                    ProgressView(value: min(1, max(0, Double(minute - c.startMin) / Double(max(1, c.minutes))))).tint(tint)
-                    if let r = c.route, let g = r.guide(minute: minute - c.startMin) {
-                        Text(g.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    if others > 0 { Text("同じ時間にほか\(others)件").font(.caption).foregroundStyle(.secondary) }
-                }
-            }
-            if let n = next {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("次").font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                    Text(clock(n.startMin)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                    Text(n.title).font(current == nil ? .title3.weight(.bold) : .subheadline).lineLimit(1)
-                    Spacer(minLength: 8)
-                    if n.startMin - minute < 24 * 60 {
-                        Text("\(durationLabel(max(1, n.startMin - minute)))後").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                            .contentTransition(.numericText())
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: 流れ
 
-    private func row(_ it: SubItem, now: Bool, past: Bool, top: Bool, bottom: Bool) -> some View {
-        let dim = it.done || (past && !now)
-        return HStack(alignment: .center, spacing: 10) {
-            Text(clock(it.startMin)).font(.subheadline.weight(now ? .bold : .regular)).monospacedDigit()
-                .foregroundStyle(now ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
-                .frame(width: 46, alignment: .trailing)
-            ZStack {
-                // 上下の項目とつなぐ線
-                VStack(spacing: 0) {
-                    Rectangle().fill(top ? Color(.separator) : .clear).frame(width: 1.5)
-                    Rectangle().fill(bottom ? Color(.separator) : .clear).frame(width: 1.5)
+    private func row(_ it: SubItem, now: Bool, minute: Int, live: Bool) -> some View {
+        let dim = it.done || it.endMin <= minute
+        return HStack(spacing: 10) {
+            VStack(spacing: 2) {
+                if live {
+                    Text(now ? "いま" : "次").font(.caption.bold())
+                        .foregroundStyle(now ? tint : .secondary)
                 }
-                mark(it, now: now, dim: dim)
-            }
-            .frame(width: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(it.title).font(now ? .body.weight(.semibold) : .body).lineLimit(2)
-                    .strikethrough(it.done).foregroundStyle(dim ? Color.secondary : .primary)
-                if let p = it.place, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                if let route = it.route {
-                    Text(route.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1).opacity(dim ? 0.6 : 1)
-                }
-            }
-            .padding(.vertical, it.route == nil ? 0 : 6)
-            Spacer(minLength: 0)
-            Text(durationLabel(it.minutes)).font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+                Text(clock(it.startMin)).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            }.frame(width: 46).onTapGesture(perform: open)
+            mark(it, now: now, dim: dim).frame(width: 30)
+            Button {
+                if it.route != nil { routing = it } else { open() }
+            } label: {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(it.title).font(now ? .headline : .body).lineLimit(2)
+                            .strikethrough(it.done).foregroundStyle(dim ? Color.secondary : .primary)
+                        if let p = it.place, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if let route = it.route {
+                            Text(route.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Text(now ? "あと\(durationLabel(it.endMin - minute))" : durationLabel(it.minutes))
+                        .font(.caption).foregroundStyle(now ? tint : .secondary).monospacedDigit().fixedSize()
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        // 経路は、押すとその経路を開く（ほかの行は、札全体と同じく詳細スケジュールを開く）
-        .gesture(TapGesture().onEnded { routing = it }, including: it.route == nil ? .subviews : .all)
     }
 
     /// 予定は点、タスクは押して済みにする丸
@@ -197,6 +168,7 @@ struct SubScheduleView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 5分あたりの高さ
+    @State private var useGrid = false
     @State private var unit: CGFloat = 16
     @State private var pinchBase: CGFloat?
     @State private var creating: (lane: SubItem.Lane, a: Int, b: Int)?
@@ -223,6 +195,94 @@ struct SubScheduleView: View {
     private var tint: Color { event.map { Color(hex: model.eventColor($0)) } ?? .accentColor }
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("表示", selection: $useGrid) {
+                Text("一覧").tag(false)
+                Text("時間軸").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 8)
+            if useGrid { timeline } else { agenda }
+        }
+        .background(Color(.systemBackground))
+        .navigationTitle("詳細スケジュール")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) { if useGrid { quickBar } }
+        .toolbar {
+            // ＋：時刻を選んで追加
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("予定", systemImage: "calendar") { addWithTime() }
+                    Button("タスク", systemImage: "checkmark.circle") { addWithTime(); adding?.lane = .task }
+                    Button("経路", systemImage: "tram.fill") { addRoute() }
+                } label: { Image(systemName: "plus") }.accessibilityLabel("詳細に追加")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("次の空いた時間に追加", systemImage: "text.badge.plus") { addNext() }
+                    Button("隙間なく詰める", systemImage: "rectangle.compress.vertical") { pack() }.disabled(items.isEmpty)
+                    // 同じ名前のほかの予定（前の回など）の詳細スケジュールを、そのまま入れる
+                    if let src = previousSource {
+                        Button("前回と同じにする（\(model.time.dayLabel(src.start))）", systemImage: "doc.on.doc") {
+                            write(SubSchedule.copy(SubSchedule.items(src.extra), total: total, newId: { model.repo.newId() }), message: "前回と同じにしました")
+                        }
+                    }
+                    // 繰り返しの予定では項目がすべての回で共通なので、この回で済んでもほかの回から消さない
+                    if event?.recurrence == nil {
+                        Button("済んだタスクを外す", systemImage: "checkmark.circle") {
+                            write(items.filter { !($0.lane == .task && $0.done) }, message: "済んだタスクを外しました")
+                        }
+                        .disabled(!items.contains { $0.lane == .task && $0.done })
+                    }
+                    Divider()
+                    Button("すべて外す", systemImage: "trash", role: .destructive) { confirmClear = true }.disabled(items.isEmpty)
+                } label: { Image(systemName: "ellipsis") }
+                .accessibilityLabel("詳細スケジュールの操作")
+            }
+        }
+        .confirmationDialog("詳細スケジュールをすべて外しますか？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("すべて外す", role: .destructive) { write([], message: "詳細スケジュールを外しました") }
+        } message: { Text("iPhone を振ると元に戻せます。") }
+        .sensoryFeedback(.impact(weight: .medium), trigger: createTick)
+        .sensoryFeedback(.selection, trigger: snapTick)
+        .alert("名前を入れてください", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("例：受付・移動・休憩", text: $draftTitle)
+            Button("追加") {
+                if var it = naming {
+                    it.title = draftTitle.trimmingCharacters(in: .whitespaces).isEmpty ? (it.lane == .event ? "予定" : "やること") : draftTitle
+                    save(adding: it)
+                }
+                naming = nil
+            }
+            Button("キャンセル", role: .cancel) { naming = nil }
+        } message: {
+            if let it = naming { Text("\(it.lane.label)・\(model.hm(start + EpochMs(it.startMin) * MINUTE))〜\(model.hm(start + EpochMs(it.endMin) * MINUTE))") }
+        }
+        .sheet(item: $adding) { it in
+            SubItemEditor(item: it, base: start, total: total, tint: tint,
+                          onSave: { save(adding: $0) }, onDelete: {}, isNew: true)
+                .environment(model)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $viewing) { it in
+            RouteDetailSheet(item: it, base: start, total: total, nearby: nearbyPlaces(before: it),
+                             save: { save(replacing: $0) }, delete: { delete(it) }).environment(model)
+        }
+        .sheet(item: $routing) { it in
+            RouteEditor(item: it, base: start, total: total, isNew: true, nearby: nearbyPlaces(before: it),
+                        onSave: { save(replacing: $0) }, onDelete: { delete(it) }).environment(model)
+        }
+        .sheet(item: $editing) { it in
+            SubItemEditor(item: it, base: start, total: total, tint: tint,
+                          onSave: { save(replacing: $0) }, onDelete: { delete(it) },
+                          onDuplicate: { x in DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { save(adding: x) } })
+                .environment(model)
+                .presentationDetents([.medium, .large])
+        }
+    }
+
+    // MARK: 見出し（レーンの名前と、予定の時間）
+
+
+    private var timeline: some View {
         VStack(spacing: 0) {
             laneHeader
             ScrollViewReader { proxy in
@@ -287,82 +347,76 @@ struct SubScheduleView: View {
                 }
             }
         }
-        .background(Color(.systemBackground))
-        .navigationTitle("詳細スケジュール")
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { quickBar }
-        .toolbar {
-            // ＋：時刻を選んで追加
-            ToolbarItem(placement: .primaryAction) {
-                Button { addWithTime() } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("時刻を選んで追加")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("経路を追加", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { addRoute() }
-                    Button("次の空いた時間に追加", systemImage: "text.badge.plus") { addNext() }
-                    Button("隙間なく詰める", systemImage: "rectangle.compress.vertical") { pack() }.disabled(items.isEmpty)
-                    // 同じ名前のほかの予定（前の回など）の詳細スケジュールを、そのまま入れる
-                    if let src = previousSource {
-                        Button("前回と同じにする（\(model.time.dayLabel(src.start))）", systemImage: "doc.on.doc") {
-                            write(SubSchedule.copy(SubSchedule.items(src.extra), total: total, newId: { model.repo.newId() }), message: "前回と同じにしました")
+    }
+
+    private var agenda: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { clock in
+            let now = model.time.ms(clock.date)
+            let minute = Int(floor(Double(now - start) / Double(MINUTE)))
+            let rows = items
+            let active = SubSchedule.current(rows.filter { !$0.done }, minute: minute)
+            List {
+                if rows.isEmpty {
+                    Section {
+                        Button("予定を追加", systemImage: "calendar.badge.plus") { addWithTime() }
+                        Button("タスクを追加", systemImage: "checkmark.circle") { addWithTime(); adding?.lane = .task }
+                        Button("経路を追加", systemImage: "tram.fill") { addRoute() }
+                    } header: { Text("予定の中ですること") }
+                } else {
+                    Section {
+                        ForEach(rows) { it in
+                            agendaRow(it, minute: minute)
                         }
+                    } header: {
+                        Text("\(model.hm(start))〜\(model.hm(end))  ・  \(rows.count)件")
                     }
-                    // 繰り返しの予定では項目がすべての回で共通なので、この回で済んでもほかの回から消さない
-                    if event?.recurrence == nil {
-                        Button("済んだタスクを外す", systemImage: "checkmark.circle") {
-                            write(items.filter { !($0.lane == .task && $0.done) }, message: "済んだタスクを外しました")
-                        }
-                        .disabled(!items.contains { $0.lane == .task && $0.done })
-                    }
-                    Divider()
-                    Button("すべて外す", systemImage: "trash", role: .destructive) { confirmClear = true }.disabled(items.isEmpty)
-                } label: { Image(systemName: "ellipsis") }
-                .accessibilityLabel("詳細スケジュールの操作")
-            }
-        }
-        .confirmationDialog("詳細スケジュールをすべて外しますか？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("すべて外す", role: .destructive) { write([], message: "詳細スケジュールを外しました") }
-        } message: { Text("iPhone を振ると元に戻せます。") }
-        .sensoryFeedback(.impact(weight: .medium), trigger: createTick)
-        .sensoryFeedback(.selection, trigger: snapTick)
-        .alert("名前を入れてください", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
-            TextField("例：受付・移動・休憩", text: $draftTitle)
-            Button("追加") {
-                if var it = naming {
-                    it.title = draftTitle.trimmingCharacters(in: .whitespaces).isEmpty ? (it.lane == .event ? "予定" : "やること") : draftTitle
-                    save(adding: it)
                 }
-                naming = nil
             }
-            Button("キャンセル", role: .cancel) { naming = nil }
-        } message: {
-            if let it = naming { Text("\(it.lane.label)・\(model.hm(start + EpochMs(it.startMin) * MINUTE))〜\(model.hm(start + EpochMs(it.endMin) * MINUTE))") }
-        }
-        .sheet(item: $adding) { it in
-            SubItemEditor(item: it, base: start, total: total, tint: tint,
-                          onSave: { save(adding: $0) }, onDelete: {}, isNew: true)
-                .environment(model)
-                .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $viewing) { it in
-            RouteDetailSheet(item: it, base: start, total: total, nearby: nearbyPlaces(before: it),
-                             save: { save(replacing: $0) }, delete: { delete(it) }).environment(model)
-        }
-        .sheet(item: $routing) { it in
-            RouteEditor(item: it, base: start, total: total, isNew: true, nearby: nearbyPlaces(before: it),
-                        onSave: { save(replacing: $0) }, onDelete: { delete(it) }).environment(model)
-        }
-        .sheet(item: $editing) { it in
-            SubItemEditor(item: it, base: start, total: total, tint: tint,
-                          onSave: { save(replacing: $0) }, onDelete: { delete(it) },
-                          onDuplicate: { x in DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { save(adding: x) } })
-                .environment(model)
-                .presentationDetents([.medium, .large])
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .accessibilityIdentifier(active == nil ? "schedule.agenda" : "schedule.active")
         }
     }
 
-    // MARK: 見出し（レーンの名前と、予定の時間）
+    private func agendaRow(_ it: SubItem, minute: Int) -> some View {
+        let active = !it.done && it.startMin <= minute && minute < it.endMin
+        let past = it.endMin <= minute || it.done
+        let color = it.color.map { Color(hex: $0) } ?? tint
+        return HStack(spacing: 12) {
+            if it.lane == .task {
+                Button { toggleDone(it) } label: {
+                    Image(systemName: it.done ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(it.done ? Color.green : color).font(.title2)
+                }.buttonStyle(.borderless)
+            } else {
+                Image(systemName: it.route?.legs.first(where: { $0.mode.isRide })?.mode.symbol ?? (it.route == nil ? "calendar" : "figure.walk"))
+                    .foregroundStyle(color).frame(width: 24)
+            }
+            Button {
+                if it.route == nil { editing = it } else { viewing = it }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("\(model.hm(start + EpochMs(it.startMin) * MINUTE))〜\(model.hm(start + EpochMs(it.endMin) * MINUTE))")
+                        Spacer()
+                        Text(active ? "あと\(durationLabel(it.endMin - minute))" : durationLabel(it.minutes))
+                    }.font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(active ? color : Color.secondary)
+                    Text(it.title).font(.headline).strikethrough(it.done).foregroundStyle(past ? Color.secondary : Color.primary)
+                    if let r = it.route {
+                        Text(active ? r.guide(minute: minute - it.startMin)?.text ?? r.summary : r.summary)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    } else if let place = it.place, !place.isEmpty {
+                        Text(place).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if active { ProgressView(value: Double(minute - it.startMin), total: Double(max(1, it.minutes))).tint(color) }
+                }.padding(.vertical, 5).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        .listRowBackground(active ? color.opacity(0.11) : Color(.secondarySystemGroupedBackground))
+        .swipeActions(allowsFullSwipe: false) {
+            Button("外す", systemImage: "trash", role: .destructive) { delete(it) }
+        }
+    }
 
     private var laneHeader: some View {
         VStack(spacing: 6) {

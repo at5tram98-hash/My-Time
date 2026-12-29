@@ -10,14 +10,14 @@ const fromLocal = (v: string) => (v ? new Date(v).getTime() : null);
  * 専門の種類の項目（編集画面の「種類」タブ）。項目は種類が決める。値は extra.spec.details に入る。
  * すべて任意。空のままでも保存でき、空の値から推定はしない。
  */
-export function SpecForm({ type, values, onChange }: { type: SpecTypeId; values: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void }) {
+export function SpecForm({ type, values, onChange, linked = false }: { linked?: boolean; type: SpecTypeId; values: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void }) {
   const def = SPEC_BY_ID[type];
   const set = (k: string, v: unknown) => onChange({ ...values, [k]: v });
   return (
     <div data-testid="spec-form" data-spec={type}>
       <div className="group-header">{def.name}<span className="code-tag">{def.code}</span></div>
       <div className="group"><div className="group-body">
-        {def.fields.map((f) => <Field key={f.key} f={f} v={values[f.key]} set={(x) => set(f.key, x)} />)}
+        {def.fields.filter((f) => !(type === 'shift' && linked && ['hourlyWage', 'transportFee', 'workplace'].includes(f.key))).map((f) => <Field key={f.key} f={f} v={values[f.key]} set={(x) => set(f.key, x)} />)}
       </div><div className="group-footer">{def.blurb}。すべて任意です。</div></div>
     </div>
   );

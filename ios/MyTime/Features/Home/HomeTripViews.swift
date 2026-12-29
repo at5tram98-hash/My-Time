@@ -103,7 +103,7 @@ struct TripCard: View {
             VStack(spacing: 12) {
                 HomeCardHead(.leave, title: trip.returning ? "帰り道" : "移動中", value: trip.to, look: (trip.mode(at: now).symbol, .blue))
                 TripGauge(trip: trip, now: now)
-                if trip.legs.count > 1 { chips }
+                if trip.legs.filter({ $0.end > now }).count > 1 { chips }
             }
             .padding(16)
             .card(radius: 22)
@@ -118,7 +118,7 @@ struct TripCard: View {
     private var chips: some View {
         let here = trip.leg(at: now)?.id
         return HStack(spacing: 6) {
-            ForEach(trip.legs.prefix(5)) { l in
+            ForEach(trip.legs.filter { $0.end > now }.prefix(3)) { l in
                 let on = l.id == here
                 HStack(spacing: 4) {
                     Image(systemName: l.mode.symbol).font(.footnote.weight(.semibold))

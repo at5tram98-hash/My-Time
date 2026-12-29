@@ -166,7 +166,9 @@ struct SpecPanel: View {
                 .padding(.vertical, 2)
             }
         case .toggle:
-            Toggle(f.label, isOn: Binding(get: { v?.boolValue ?? false }, set: { set(f.key, .bool($0)) })).tint(tint)
+            if spec != .payment || f.key != "paid" {
+                Toggle(f.label, isOn: Binding(get: { v?.boolValue ?? false }, set: { set(f.key, .bool($0)) })).tint(tint)
+            }
         case .url:
             if let s = v?.stringValue, let u = URL(string: s) { Link(destination: u) { LabeledContent(f.label) { Text(u.host() ?? s).lineLimit(1) } } }
         case .money:

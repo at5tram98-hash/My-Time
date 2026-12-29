@@ -189,6 +189,7 @@ public enum Departure {
     /// タスクの出発。予定と同じ決まり（場所の無いタスク・家でするタスクは出発しない）
     public static func decision(for t: MTTask, start: EpochMs? = nil) -> DepartureDecision {
         guard let start = start ?? t.plannedStart else { return .none(.noPlace) }
+        if t.specType == .transit && t.travelMinutes == nil { return .none(.zero) }
         var x = t.extra?.objectValue ?? [:]
         if x["place"]?["name"]?.stringValue == nil { x["place"] = t.location.map { .object(["name": .string($0)]) } }
         // タスクの種類（授業の課題など）は「授業」とは数えない
@@ -347,6 +348,10 @@ public enum Departure {
         guard !o.isStruck, !o.event.isArchived, o.end > o.start else { return .none(.cancelled) }
         let explicit = o.event.travelMinutes
         if explicit == 0 { return .none(.zero) }
+        // 予定そのものが移動なら、出発前に同じ移動を自動でもう一度足さない。
+        if explicit == nil && o.event.startsWithTravel && TravelPlan.legs(o.event.extra).isEmpty {
+            return .none(.zero)
+        }
         let dest: Spot
         switch whereabouts(o.event, settings: settings) {
         case .spot(let s): dest = s
@@ -534,5 +539,11 @@ public enum Departure {
     public static func isClass(_ e: MTEvent) -> Bool {
         let c = e.classInfo; let hasInfo: Bool = { if case .null = c ?? .null { return false }; return c != nil }()
         return e.specType == .class || e.specType == .seminar || hasInfo
+    }
+}
+
+public extension MTEvent {
+    var startsWithTravel: Bool {
+        specType == .transit || SubSchedule.items(extra).contains { $0.startMin == 0 && $0.route != nil }
     }
 }

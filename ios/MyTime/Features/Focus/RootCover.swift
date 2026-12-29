@@ -132,9 +132,9 @@ extension Router {
     /// 作成・編集の途中か（勝手に閉じない）
     var isEditing: Bool { stack.contains { if case .editor = $0 { return true }; return false } }
 
-    /// 終わりを30分過ぎた予定は、実行中の表示から外す
+    /// 終わった予定は、実行中の表示から外す
     func closeStaleRun(model: AppModel) {
         guard case .event(let id)? = running else { return }
-        guard let end = model.runItem(.event(id))?.end, model.now < end + 30 * MINUTE else { running = nil; return }
+        guard let end = model.runItem(.event(id))?.end, model.now < end else { running = nil; return }
     }
 }

@@ -40,6 +40,7 @@ struct QuickEditSheet: View {
     @State private var includeWorkplace = true
     @State private var place: PlaceValue?
     @State private var travel: Int?
+    @State private var travelHint: String?
     @State private var notifies: [Int] = []
     @State private var links: [EditorView.LinkItem] = []
     @State private var meetingUrl = ""
@@ -104,7 +105,7 @@ struct QuickEditSheet: View {
                                      tint: .brown, pending: $pendingName)
             }
         case .place:
-            PlaceTravelScreen(place: $place, travel: $travel, start: startAt, history: history)
+            PlaceTravelScreen(place: $place, travel: $travel, start: startAt, history: history, travelHint: travelHint)
         case .notify:
             NotifyPicker(selection: $notifies, base: isEvent ? "予定の開始" : isCheck ? "確認の時刻" : "開始の時刻")
         case .links:
@@ -172,6 +173,11 @@ struct QuickEditSheet: View {
             guard let master = model.events.first(where: { $0.id == id }) else { return }
             let ev = master.applyingOccurrence(original.flatMap { o in master.exceptions.first { $0.originalStart == o } })
             extra = ev.extra
+            if !TravelPlan.legs(ev.extra).isEmpty {
+                travelHint = "開始前の経路は予定の「出発」で変更できます。"
+            } else if ev.startsWithTravel && ev.travelMinutes == nil {
+                travelHint = "移動の経路は予定の「詳細スケジュール」で編集できます。"
+            }
             name = ev.title; notes = ev.notes; spec = EventLayerScreen.spec(of: ev); employerId = ev.employerId
             startAt = model.time.date(start)
             // 授業は、場所を入れていなければ学校（詳細に見えているものと同じ）

@@ -178,12 +178,15 @@ public final class Repository {
     /// `byUser`：人が消したとき true。自動で置いた朝を人が消したら、その日はもう自動で置かない
     public func deleteTask(_ id: String, byUser: Bool = true) throws {
         try store.transaction {
-            if byUser, let t = task(id), t.isAutoMorning, let d = MorningAuto.dayKey(t) {
-                updateSettings { s in
-                    var xs = (s.raw["autoMorningSkip"]?.arrayValue ?? []).compactMap(\.intValue).filter { $0 >= d - 30 * DAY }
-                    if !xs.contains(d) { xs.append(d) }
-                    s.raw = s.raw.merging(.object(["autoMorningSkip": .array(xs.map { .number(Double($0)) })]))
+            if byUser, let t = task(id), let day = NightAuto.dayKey(t) {
+                if let active = settings().raw["iosNight"]?["active"], !active.isNull,
+                   active["taskID"]?.stringValue == id || (active["taskID"]?.stringValue == nil && (t.status == .running || t.status == .paused)) {
+                    throw RepositoryError("実行中の夜は、準備の操作から「今回だけ外す」を選んでください")
                 }
+                skipAutoNight(day: day)
+            }
+            if byUser, let t = task(id), t.isAutoMorning, let d = MorningAuto.dayKey(t) {
+                skipAutoMorning(day: d)
             }
             let prev = store.get(.task, id: id)
             let subs = store.all(.subtask).filter { $0["taskId"]?.stringValue == id }
@@ -300,6 +303,26 @@ public final class Repository {
         guard e.end > e.start else { throw RepositoryError("終了は開始より後にしてください") }
         try store.transaction {
             let prev = isNew ? nil : store.get(.event, id: e.id)
+            // 文章入力で初めて指定した時給は、未設定の勤務先だけに反映。既存の条件を上書きしない。
+            if e.specType == .shift, let id = e.employerId, let raw = store.get(.employer, id: id),
+               let wage = e.extra?["spec"]?["details"]?["hourlyWage"]?.doubleValue, wage.isFinite, wage >= 0 {
+                let employer = MTEmployer(json: raw)
+                if employer.pay.hourlyWage == nil {
+                    var pay = raw["pay"]?.objectValue ?? [:]
+                    pay["hourlyWage"] = .number(wage)
+                    var updated = employer
+                    updated.raw = raw.merging(.object(["pay": .object(pay)]))
+                    updated.updatedAt = e.updatedAt
+                    store.put(.employer, id: id, json: updated.json)
+                    record(.employer, id, op: "put", action: "setInitialWage", detail: ["snapshot": raw])
+                }
+                if var extra = e.extra?.objectValue, var spec = extra["spec"]?.objectValue, var details = spec["details"]?.objectValue {
+                    details["hourlyWage"] = nil
+                    spec["details"] = .object(details)
+                    extra["spec"] = .object(spec)
+                    e.extra = .object(extra)
+                }
+            }
             store.put(.event, id: e.id, json: e.json)
             record(.event, e.id, op: "put", action: isNew ? "create" : "update", detail: prev.map { ["snapshot": $0] })
         }

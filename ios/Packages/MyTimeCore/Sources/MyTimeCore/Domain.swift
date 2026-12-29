@@ -216,6 +216,13 @@ public func toggleCheck(_ t: MTTask, at: EpochMs) throws -> TaskTransition {
     guard t.kind == .check, !t.isCancelled, !t.isArchived else { throw TaskTransitionError(action: "check", status: t.status) }
     var n = t
     n.checked = !t.checked; n.checkedAt = n.checked ? at : nil; n.status = n.checked ? .done : .notStarted; n.updatedAt = at
+    if t.specType == .payment, var extra = n.extra?.objectValue, var spec = extra["spec"]?.objectValue {
+        var details = spec["details"]?.objectValue ?? [:]
+        details["paid"] = .bool(n.checked)
+        spec["details"] = .object(details)
+        extra["spec"] = .object(spec)
+        n.extra = .object(extra)
+    }
     return TaskTransition(task: n, action: n.checked ? "check" : "uncheck", from: t.status, to: n.status, at: at, detail: [:])
 }
 

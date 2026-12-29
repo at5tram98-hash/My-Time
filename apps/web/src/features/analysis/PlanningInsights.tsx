@@ -104,8 +104,8 @@ export function PlanningInsights({ now }: { now: number }) {
           {pay.map((p) => (
             <div key={p.workplace} className="pay-row">
               <span className="pay-wp" data-user-text>{p.workplace}</span>
-              <span className="pay-val">{yen(p.pay)}<span className="tag-estimate">見込み</span></span>
-              <span className="pay-sub">{p.shifts}回・{hm(p.minutes)}{p.transport ? `・交通費${yen(p.transport)}は別` : ''}{p.missingWage ? `・時給未入力${p.missingWage}回を除く` : ''}</span>
+              <span className="pay-val">{yen(p.pay + p.transport)}<span className="tag-estimate">見込み</span></span>
+              <span className="pay-sub">{p.shifts}回・{hm(p.minutes)}{p.transport ? `・交通費${yen(p.transport)}込み` : ''}{p.missingWage ? `・時給未入力${p.missingWage}回を除く` : ''}</span>
             </div>
           ))}
           <div className="tile-sub">税引前。休憩を除いた時間×時給。同じ勤務の二重登録は1回だけ数えます</div>

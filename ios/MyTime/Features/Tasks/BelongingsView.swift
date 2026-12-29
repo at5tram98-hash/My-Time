@@ -31,11 +31,11 @@ enum BelongingsList {
     }
     static func checked(_ event: MTEvent, key: String, model: AppModel) -> Set<String> {
         let book = model.belongingsBook
-        let ids = book.checks["event:\(event.id):\(key)"]?.checkedIDs ?? []
+        let ids = book.packedTimes(on: EpochMs(key) ?? event.start, time: model.time).keys
         return Set(ids.compactMap { book.item($0)?.name })
     }
-    static func checkedCount(_ event: MTEvent, key: String, model: AppModel) -> Int {
-        let checked = model.belongingsBook.checks["event:\(event.id):\(key)"]?.checkedIDs ?? []
+    static func checkedCount(_ event: MTEvent, key: String, at: EpochMs, model: AppModel) -> Int {
+        let checked = model.belongingsBook.packedTimes(on: at, time: model.time).keys
         return model.eventBelongings(event, key: key).filter { checked.contains($0.id) }.count
     }
     static func everyday(model: AppModel) -> [String] { model.everydayBring.enabled ? model.belongingsSelection(source: "everyday").map(\.name) : [] }
@@ -94,7 +94,7 @@ extension AppModel {
                 let master = key.split(separator: ":").dropFirst().first.map(String.init) ?? ""
                 let o = occurrences.filter { $0.masterId == master }.min { abs($0.start - context.at) < abs($1.start - context.at) }
                 let spec = o?.event.specType
-                let kind = spec == .class ? "授業" : (spec == .shift || o?.event.employerId != nil) ? "勤務" : nil
+                let kind = spec == .class ? "授業" : (spec == .shift) ? "勤務" : nil
                 let sub = o.map { "\(hm($0.start))〜\(hm($0.end))" + (kind.map { "・\($0)" } ?? "") + (($0.event.placeName ?? "").isEmpty ? "" : "・\($0.event.placeName ?? "")") }
                 drafts.append(Draft(id: key, title: source.title, subtitle: sub,
                                     symbol: spec.flatMap { SPEC_BY_ID[$0]?.symbol } ?? "calendar",
@@ -192,6 +192,7 @@ struct BelongingsView: View {
             } header: {
                 if checkContext == nil { whichPicker.textCase(nil).padding(.horizontal, -16) }
             }
+            CashToBring(day: context.at)
             if all.isEmpty {
                 Section {
                     VStack(spacing: 10) {
@@ -876,5 +877,20 @@ struct BelongingsHistoryView: View {
         .searchable(text: $search, prompt: "出発名・持ち物で検索")
         .onChange(of: search) { pageSize = 30 }
         .onChange(of: completedOnly) { pageSize = 30 }
+    }
+}
+
+struct CashToBring: View {
+    @Environment(AppModel.self) private var model
+    let day: EpochMs
+    var body: some View {
+        let amount = model.cashNeeded(on: day)
+        if amount > 0 {
+            LabeledContent {
+                Text("\(amount.formatted())円").monospacedDigit().fontWeight(.semibold)
+            } label: {
+                Label("持っていく現金", systemImage: "banknote").foregroundStyle(.green)
+            }
+        }
     }
 }

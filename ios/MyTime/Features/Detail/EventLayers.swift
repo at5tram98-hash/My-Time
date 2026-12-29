@@ -94,7 +94,7 @@ struct EventLayerScreen: View {
             DepartureSection(occurrence: occ, decision: Departure.decision(for: occ))
         }
         if AppleMaps.place(of: ev) != nil {
-            Section("移動の段取り") { TravelPlanSummary(event: ev, start: start) }
+            Section("開始前の経路") { TravelPlanSummary(event: ev, start: start) }
         }
     }
 

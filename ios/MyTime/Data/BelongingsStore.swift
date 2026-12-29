@@ -47,6 +47,7 @@ extension AppModel {
     func eventPackingContexts(on day: EpochMs) -> [(context: BelongingsCheckContext, required: Int, checked: Int)] {
         let start = time.startOfDay(day)
         let book = belongingsBook
+        let checks = book.packedTimes(on: start, time: time).keys
         return myEvents(from: start, to: time.addDays(start, 1))
             .filter { !$0.isStruck && !$0.event.isArchived }
             .compactMap { occurrence -> (context: BelongingsCheckContext, required: Int, checked: Int)? in
@@ -55,7 +56,6 @@ extension AppModel {
                 guard !items.isEmpty else { return nil }
                 let at = max(start, occurrence.start)
                 let context = BelongingsCheckContext.event(masterID: occurrence.masterId, key: key, at: at, title: occurrence.title)
-                let checks = book.checks[context.id]?.checkedIDs ?? []
                 return (context, items.count, items.filter { checks.contains($0.id) }.count)
             }.sorted { ($0.context.at, $0.context.id) < ($1.context.at, $1.context.id) }
     }
@@ -85,7 +85,7 @@ extension AppModel {
             if context.sourceKeys == nil && occurrence.end <= context.at { continue }
             let source = book.eventSource(masterID: occurrence.masterId, key: occurrence.originalStart.map(String.init))
             sources.append((source, occurrence.title))
-            if occurrence.event.extra?["includeWorkplaceBelongings"]?.boolValue != false,
+            if occurrence.event.specType == .shift, occurrence.event.extra?["includeWorkplaceBelongings"]?.boolValue != false,
                let employer = employer(occurrence.event.employerId) {
                 sources.append(("workplace:\(employer.id)", "\(employer.name)の持ち物"))
             }
@@ -97,7 +97,7 @@ extension AppModel {
         }
         // 朝にまとめた持ち物の確認は、朝が遅れても・この朝で確認し終えても、この朝の持ち物に入れたままにする
         let merged = context.sourceKeys == nil ? Set(mergedBelongings(on: context.at).map(\.id)) : []
-        let checkedHere = merged.isEmpty ? [] : book.checks[context.id]?.checkedIDs ?? []
+        let checkedHere = merged.isEmpty ? Set<String>() : Set(book.packedTimes(on: context.at, time: time).keys)
         // ほかの所で済ませた確認は、もう一度たずねない
         func finishedHere(_ id: String) -> Bool {
             guard merged.contains(id), let own = book.links["task:\(id)"], !own.isEmpty else { return false }
@@ -128,12 +128,15 @@ extension AppModel {
 
     func belongingsItems(for context: BelongingsCheckContext) -> [BelongingDisplayItem] {
         let book = belongingsBook, sources = belongingsSources(for: context)
-        let ids = book.combinedIDs(sources: sources.map(\.key))
-        let check = book.checks[context.id]
+        let ids = book.packingIDs(sources: sources.map(\.key))
+        let checked = book.packedTimes(on: context.at, time: time)
+        let names = book.packingNames
+        let first = Dictionary(uniqueKeysWithValues: ids.map { (names[$0] ?? $0, $0) })
         var titlesByID: [String: [String]] = [:]
         var regular = Set<String>()
         for source in sources {
-            for id in book.links[source.key] ?? [] {
+            for original in book.links[source.key] ?? [] {
+                guard let id = first[names[original] ?? original] else { continue }
                 if Self.isRegularBelongingsSource(source.key) { regular.insert(id) }
                 if !titlesByID[id, default: []].contains(source.title) { titlesByID[id, default: []].append(source.title) }
             }
@@ -141,18 +144,31 @@ extension AppModel {
         let candidates = Dictionary(book.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return ids.compactMap { id in
             guard let item = candidates[id] else { return nil }
-            return BelongingDisplayItem(id: id, name: item.name, done: check?.checkedIDs.contains(id) == true,
+            return BelongingDisplayItem(id: id, name: item.name, done: checked[id] != nil,
                                         sources: titlesByID[id, default: []], category: item.category,
-                                        checkedAt: check?.checkedAt?[id], regular: regular.contains(id))
+                                        checkedAt: checked[id], regular: regular.contains(id))
+        }
+    }
+
+    func cashNeeded(on day: EpochMs) -> Int {
+        tasks.reduce(0) { total, task in
+            guard task.specType == .payment, !task.isArchived, !task.isDone, !task.isCancelled,
+                  (task.calendarId ?? MTCalendar.selfId) == MTCalendar.selfId,
+                  let date = task.checkAt ?? task.plannedStart ?? task.onDay ?? task.deadline,
+                  time.isSameDay(date, day),
+                  let details = task.extra?["spec"]?["details"], details["paid"]?.boolValue != true,
+                  details["cash"]?.boolValue == true || task.title.contains("現金") && details["cash"] == nil,
+                  let amount = details["amount"]?.intValue, amount > 0, amount <= Int.max - total else { return total }
+            return total + Int(amount)
         }
     }
 
     func eventBelongings(_ event: MTEvent, key: String? = nil) -> [BelongingItem] {
         let book = belongingsBook
         var sources = [book.eventSource(masterID: event.id, key: key)]
-        if event.extra?["includeWorkplaceBelongings"]?.boolValue != false, let employer = event.employerId { sources.append("workplace:\(employer)") }
+        if event.specType == .shift, event.extra?["includeWorkplaceBelongings"]?.boolValue != false, let employer = event.employerId { sources.append("workplace:\(employer)") }
         if event.specType == .class { sources += ["class:all", Repository.classBelongingsSource(event.title)] }
-        return book.combinedIDs(sources: sources).compactMap(book.item)
+        return book.packingIDs(sources: sources).compactMap(book.item)
     }
 
     @discardableResult

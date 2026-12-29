@@ -113,28 +113,13 @@ extension View {
 }
 
 /// まだ入れていない項目：押すとその場の小さなシートで足せる
-struct DetailAddChips: View {
+struct DetailMenuItems: View {
     struct Item: Identifiable { var id: String { title }; var title: String; var symbol: String; var action: () -> Void }
     var items: [Item]
 
     var body: some View {
-        if !items.isEmpty {
-            FlowLayout(spacing: 8) {
-                ForEach(items) { item in
-                    Button(action: item.action) {
-                        HStack(spacing: 5) {
-                            Image(systemName: item.symbol).imageScale(.small).foregroundStyle(Color.accentColor)
-                            Text(item.title)
-                        }
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
-                        .padding(.horizontal, 13).frame(minHeight: 36)
-                        .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ForEach(items) { item in
+            Button(item.title, systemImage: item.symbol, action: item.action)
         }
     }
 }

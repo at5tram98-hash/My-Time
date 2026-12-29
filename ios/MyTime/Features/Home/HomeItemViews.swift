@@ -402,10 +402,14 @@ struct DayItemDetail: View {
 
     private func taskActs(_ t: MTTask) -> [Act] {
         var out: [Act] = []
+        guard !t.isDone, !t.isCancelled, !t.followsClock else { return out }
+        if t.usesRoutineScreen {
+            return [Act(title: "準備を開く", symbol: "list.bullet", tint: .blue) { router.open(.task(t.id)) }]
+        }
         if t.kind == .do, t.status == .notStarted || t.status == .paused {
             out.append(Act(title: t.status == .paused ? "再開" : "開始", symbol: "play.fill", tint: .blue) { model.startTask(t, router: router) })
         }
-        out.append(Act(title: t.kind == .check ? "確認した" : "完了", symbol: "checkmark", tint: .green) { withAnimation(Motion.value) { model.completeTask(t.id) } })
+        out.append(Act(title: t.kind == .check ? t.checkActionTitle : "完了", symbol: "checkmark", tint: .green) { withAnimation(Motion.value) { model.completeTask(t.id) } })
         if t.status == .notStarted, t.plannedStart != nil, t.plannedEnd != nil {
             out.append(Act(title: "10分あと", symbol: "goforward.10", tint: .orange) { withAnimation(Motion.value) { model.delayTask(t.id, minutes: 10) } })
         } else if t.status == .notStarted, t.kind == .do {

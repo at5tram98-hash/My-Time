@@ -209,8 +209,18 @@ export function EmployersPage() {
     <Group footer="アルバイトの予定で勤務先を選ぶと、勤務開始の指定時間前に「【勤務先】◯時間前」と通知します。">
       {employers.map((e) => (
         <div className="row" key={e.id} data-testid="employer-row">
-          <span className="row-label">{e.name}</span>
-          <select className="select-input small" value={e.reminderHours} aria-label={`${e.name}の通知`} onChange={(ev) => void repo.saveEmployer({ ...e, reminderHours: Number(ev.target.value) }, false)}>
+          <label className="row-label" style={{ minWidth: 0 }}>
+            <span>{e.name}</span>
+            <span className="sub-label">時給 <input type="number" inputMode="numeric" min="0" step="1" placeholder="未設定"
+              key={e.pay?.hourlyWage ?? 'empty'} defaultValue={e.pay?.hourlyWage ?? ''} aria-label={`${e.name}の時給`}
+              style={{ width: '6em', fontSize: 'inherit', color: 'inherit', background: 'transparent', border: 0 }}
+              onBlur={(ev) => {
+                if (!ev.target.validity.valid) { ev.target.value = String(e.pay?.hourlyWage ?? ''); return; }
+                const hourlyWage = ev.target.value === '' ? null : Number(ev.target.value);
+                if (hourlyWage !== (e.pay?.hourlyWage ?? null)) void repo.editEmployerFields(e.id, { hourlyWage }).catch(fail);
+              }} /> 円</span>
+          </label>
+          <select className="select-input small" value={e.reminderHours} aria-label={`${e.name}の通知`} onChange={(ev) => void repo.editEmployerFields(e.id, { reminderHours: Number(ev.target.value) }).catch(fail)}>
             {[0.5, 1, 1.5, 2, 3, 4, 6, 12, 24].map((h) => (
               <option key={h} value={h}>{h}時間前</option>
             ))}

@@ -20,15 +20,9 @@ struct MyTimeApp: App {
             FocusShared.defaults.removePersistentDomain(forName: FocusShared.groupID)
         }
         #endif
-        var failure: String?
-        do {
-            container = try MyTimeSchema.container(inMemory: inMemory)
-        } catch {
-            // 保存先を開けない場合も、データを消さずにメモリ上で起動し、理由を表示する
-            failure = "保存先を開けなかったため、一時的なメモリ上で起動しました。この状態の変更は保存されません。（\(error.localizedDescription)）"
-            container = try! MyTimeSchema.container(inMemory: true)
-        }
-        let model = AppModel.live(container: container)
+        let storage = LiveStorage.shared
+        container = storage.container
+        let model = storage.model
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if inMemory && (args.contains("-v4Fixture") || args.contains("-betaFixture") || args.contains("-liveEventFixture") || args.contains("-busyFixture") || args.contains("-tripFixture") || args.contains("-dayFixture")) {
@@ -61,14 +55,10 @@ struct MyTimeApp: App {
             catch { model.errorMessage = "テストデータの準備に失敗しました：\(error.localizedDescription)" }
         }
         #endif
-        model.errorMessage = failure ?? model.errorMessage
-        model.storeFailure = failure
         _model = State(initialValue: model)
         _betaSettings = State(initialValue: BetaSettings())
         // 通知を押したときの受け口（起動の最初に設定しないと、閉じていたときの通知を受け取れない）
         UNUserNotificationCenter.current().delegate = NotificationTapHandler.shared
-        // ロック画面のボタンから裏で起動されたときも動くように、画面より先に受け口を用意する
-        LiveActionRouter.handler = { kind, value in await LiveActions.handle(kind: kind, value: value, model: model) }
         // 閉じている間の Live Activity の更新（移動の区間の切り替わりなど）
         LiveBackground.register(model: model)
     }
@@ -81,5 +71,29 @@ struct MyTimeApp: App {
                 .environment(\.myTimeBeta, betaSettings.enabled)
                 .modelContainer(container)
         }
+    }
+}
+
+/// App と LiveActivityIntent のどちらが先に呼ばれても、同じ保存先を一度だけ開く。
+@MainActor
+final class LiveStorage {
+    static let shared = LiveStorage()
+    let container: ModelContainer
+    let model: AppModel
+
+    private init() {
+        let inMemory = ProcessInfo.processInfo.arguments.contains("-inMemory")
+        var failure: String?
+        do {
+            container = try MyTimeSchema.container(inMemory: inMemory)
+        } catch {
+            // 保存先を開けない場合も、データを消さずにメモリ上で起動し、理由を表示する
+            failure = "保存先を開けなかったため、一時的なメモリ上で起動しました。この状態の変更は保存されません。（\(error.localizedDescription)）"
+            container = try! MyTimeSchema.container(inMemory: true)
+        }
+        let model = AppModel.live(container: container)
+        model.errorMessage = failure ?? model.errorMessage
+        model.storeFailure = failure
+        self.model = model
     }
 }

@@ -40,7 +40,7 @@ struct SpecFieldsSection: View {
         case .number, .money, .minutes:
             LabeledContent(f.label) {
                 HStack(spacing: 4) {
-                    TextField("未入力", text: number(f.key)).keyboardType(.numberPad).multilineTextAlignment(.trailing).monospacedDigit()
+                    TextField(f.key == "breakMinutes" && hidden.contains("hourlyWage") ? "勤務先の規則" : f.placeholder ?? "未入力", text: number(f.key)).keyboardType(.numberPad).multilineTextAlignment(.trailing).monospacedDigit()
                     if let u = f.unit { Text(u).foregroundStyle(.secondary) }
                 }
             }

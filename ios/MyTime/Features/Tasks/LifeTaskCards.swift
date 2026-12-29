@@ -14,6 +14,7 @@ struct LifeTaskRows: View {
     @AppStorage("life.showJob") private var showJob = true
     @AppStorage("life.order") private var order = ""
 
+    @AppStorage("life.showAllTiles") private var showAllTiles = false
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     /// My Work：朝・夜・清掃・持ち物を2列のタイルで。押すと開く、長押しで始める・設定などのメニュー
@@ -22,11 +23,27 @@ struct LifeTaskRows: View {
         let b = model.cleaning
         let n = model.night
         let bring = BelongingsList.leftCount(model: model)
+        let usesFlow = [showMorning, showBelongings, showCleaning, showNight].filter { $0 }.count > 1
         VStack(spacing: 10) {
-        MyWorkFlow(showMorning: showMorning, showBelongings: showBelongings, showCleaning: showCleaning, showNight: showNight)
-        LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(LifeTile.ordered(order)) { t in tileView(t, m, n, b, bring) }
-        }
+            if usesFlow {
+                MyWorkFlow(showMorning: showMorning, showBelongings: showBelongings, showCleaning: showCleaning, showNight: showNight)
+                Button {
+                    withAnimation(Motion.value) { showAllTiles.toggle() }
+                } label: {
+                    HStack {
+                        Label(showAllTiles ? "項目を閉じる" : "すべての項目", systemImage: "square.grid.2x2")
+                        Spacer()
+                        Image(systemName: showAllTiles ? "chevron.up" : "chevron.down").font(.caption.bold())
+                    }.font(.subheadline.weight(.medium)).padding(.horizontal, 14).frame(minHeight: 40).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            if !usesFlow || showAllTiles {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(LifeTile.ordered(order)) { t in tileView(t, m, n, b, bring) }
+                }
+            } else if FocusMode.shared.session != nil && showFocus {
+                tileView(.focus, m, n, b, bring)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -175,7 +192,7 @@ struct LifeTaskRows: View {
 
     private func nightLine(_ n: NightRoutine) -> String {
         if let r = n.active, let c = r.current { return "進行中 \(r.index + 1)/\(r.steps.count)・\(c.name)" }
-        guard let next = n.upcoming(now: model.now, time: model.time) else { return "\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分" }
+        guard let next = n.upcoming(now: model.now, time: model.time, excluding: model.skippedNights) else { return "\(n.enabledSteps.count)工程・約\(n.estimateMinutes())分" }
         if n.finished(day: next.day, time: model.time) { return "済みました・\(n.enabledSteps.count)工程" }
         if next.at <= model.now { return "\(model.hm(next.at))から・まだ・約\(n.estimateMinutes())分" }
         let t = model.time
@@ -236,11 +253,16 @@ struct MyWorkFlow: View {
     var body: some View {
         let steps = steps()
         if !steps.isEmpty, [showMorning, showBelongings, showCleaning, showNight].filter({ $0 }).count > 1 {
-            let asleep = model.time.minutesOfDay(model.now) < 240 && steps.contains { $0.id == "night" && $0.done }
-            // 進行中 → 時刻の来たもの（いちばん遅い時刻）→ まだのもの、の順に勧める
-            let next = steps.first { $0.running } ?? steps.last { !$0.done && !$0.passed && ($0.at ?? .max) <= model.now }
-                // 夜を終えた深夜（4時まで）は、もう次を勧めない
-                ?? (asleep ? nil : steps.first { !$0.done && !$0.passed })
+            let minute = model.time.minutesOfDay(model.now)
+            let asleep = minute < 240 && model.night.finishedTonight(now: model.now, time: model.time)
+            // 時刻が遠い工程は時刻だけ。未明は朝を、日中は今夜を早々に勧めない。
+            let due = steps.filter { s in
+                guard !s.done, !s.passed else { return false }
+                if let at = s.at { return at <= model.now + 30 * MINUTE }
+                return s.id == "night" ? minute >= 18 * 60 : minute >= 240
+            }
+            let next = steps.first { $0.running } ?? (asleep ? nil :
+                due.last { ($0.at ?? .max) <= model.now } ?? due.first)
             VStack(spacing: 14) {
                 if let r = model.night.active, r.needsReview(now: model.now) { unclosed("夜の準備", r) { _ = model.finishNight() } }
                 if let r = model.morning.active, r.needsReview(now: model.now) { unclosed("朝", r) {
@@ -269,8 +291,8 @@ struct MyWorkFlow: View {
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            // 始めるのは「次」と進行中だけ。済んだもの・まだ先のものは、画面を開くだけ
-                            if s.running || s.id == next?.id { s.action() }
+                            // 丸は詳細へ。開始は明示したボタンからだけ行う。
+                            if s.running { s.action() }
                             else { router.tasksPath = [s.id == "morning" ? TasksRoute.morning : s.id == "bring" ? TasksRoute.belongings : s.id == "clean" ? TasksRoute.cleaning : TasksRoute.night] }
                         }
                         .accessibilityIdentifier("flow.\(s.id)")
@@ -290,7 +312,7 @@ struct MyWorkFlow: View {
                     }
                     .buttonStyle(PressableStyle())
                     .accessibilityIdentifier("flow.next")
-                } else {
+                } else if asleep || steps.allSatisfy(\.done) {
                     Label(asleep ? "今日もおつかれさまでした" : "今日の分はすべて済みました", systemImage: asleep ? "moon.zzz.fill" : "checkmark.seal.fill").font(.subheadline.weight(.semibold)).foregroundStyle(asleep ? .indigo : .green).frame(height: 44)
                 }
                 Divider()
@@ -366,8 +388,9 @@ struct MyWorkFlow: View {
         let bag = showBelongings ? BelongingsList.leftCount(model: model) : (left: 0, groups: 0, tomorrow: 0)
         let prepared = model.morning.history.contains { $0.cancelledAt == nil && $0.finishedAt != nil && model.time.isSameDay($0.startedAt, now) }
         // 朝のある日は、持ち物の確認も「朝」の中（朝の無い日だけ、持ち物を別に出す）
-        let bagInMorning = showMorning && bag.groups > 0 && (plan != nil || prepared || model.morningStarted(on: today))
-        if showMorning {
+        let skipMorning = model.repo.isAutoMorningSkipped(day: today, time: model.time) && model.morning.active == nil && !prepared
+        let bagInMorning = showMorning && !skipMorning && bag.groups > 0 && (plan != nil || prepared || model.morningStarted(on: today))
+        if showMorning && !skipMorning {
             // 前の日から閉じ忘れている分は「進行中」にしない（下に、終える1行を出す）
             let running = model.morning.active.map { !$0.needsReview(now: now) } ?? false
             out.append(Step(id: "morning", title: "朝", symbol: "sunrise.fill", tint: .orange, at: plan?.start,
@@ -395,9 +418,9 @@ struct MyWorkFlow: View {
         }
         if showNight {
             let n = model.night, running = n.active.map { !$0.needsReview(now: now) } ?? false
-            let next = n.upcoming(now: now, time: model.time)
+            let next = n.upcoming(now: now, time: model.time, excluding: model.skippedNights)
             // 今日・今夜の分だけ（休みの曜日は出さない。時刻を決めていなければ、いつでも）
-            if running || next.map({ $0.at < today + DAY + 4 * HOUR }) ?? (n.startMinute == nil) {
+            if running || next.map({ $0.at < today + DAY + 4 * HOUR }) ?? (n.startMinute == nil && !model.skippedNights.contains(n.nightDay(of: now, time: model.time))) {
             out.append(Step(id: "night", title: "夜", symbol: "moon.stars.fill", tint: .indigo, at: next?.at,
                             done: !running && (next.map { n.finished(day: $0.day, time: model.time) } ?? n.finishedTonight(now: now, time: model.time)), running: running, start: "夜の準備を始める") {
                 if !running { model.startNight() }

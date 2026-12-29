@@ -185,6 +185,11 @@ struct GestureGuideView: View {
     private struct Item: Identifiable { var id: String { title }; var symbol: String; var title: String; var detail: String }
 
     private let sections: [(String, [Item])] = [
+        ("予定・タスクの詳細", [
+            Item(symbol: "timer", title: "実行中に見出しを長押し", detail: "残り時間や次の乗り換えを大きく表示します。「…」からも開けます"),
+            Item(symbol: "plus.circle", title: "「…」の「項目を追加」", detail: "メモ・場所・持ち物・リンクなどを追加します"),
+            Item(symbol: "list.bullet", title: "詳細スケジュール", detail: "一覧の行をタップして変更、左にスワイプして削除。時間軸では長押しで動かせます"),
+        ]),
         ("今日・カレンダーの時刻軸", [
             Item(symbol: "hand.tap", title: "予定をタップ", detail: "カードが開き、編集・複製・ずらす・削除ができます"),
             Item(symbol: "hand.point.up.left.and.text", title: "空いている所を長押し→上下になぞる", detail: "その時間で新しく追加します（左は予定、右はタスク）"),

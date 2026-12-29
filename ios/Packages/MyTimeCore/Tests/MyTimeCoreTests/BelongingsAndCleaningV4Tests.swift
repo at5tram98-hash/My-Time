@@ -47,7 +47,7 @@ final class BelongingsAndCleaningV4Tests: XCTestCase {
         XCTAssertNil(try repo.belongingsSnapshot().item(item.id)?.archivedAt)
     }
 
-    func testOutingAndDayChecksDoNotLeak() throws {
+    func testOutingSharesChecksOnlyWithinDay() throws {
         let repo = Repository(store: InMemoryStore(), clock: { 100 })
         let item = BelongingItem(id: "wallet", name: "財布")
         try repo.saveEverydayBelongings([item], enabled: true)
@@ -58,7 +58,16 @@ final class BelongingsAndCleaningV4Tests: XCTestCase {
         let book = try repo.belongingsSnapshot()
         XCTAssertEqual(book.checks[a.id]?.completedAt, 100)
         XCTAssertNil(book.checks[b.id])
-        XCTAssertThrowsError(try repo.completeBelongings(context: b, requiredIDs: [item.id]))
+        try repo.completeBelongings(context: b, requiredIDs: [item.id])
+        let tomorrow = BelongingsCheckContext.day("1970-01-02", at: DAY)
+        XCTAssertThrowsError(try repo.completeBelongings(context: tomorrow, requiredIDs: [item.id]))
+        let alias = BelongingItem(id: "other", name: "財布")
+        try repo.saveBelongingsSelection([alias], source: "once:test")
+        let packed = try repo.belongingsSnapshot()
+        XCTAssertEqual(packed.packingIDs(sources: ["everyday", "once:test"]), ["wallet"])
+        XCTAssertEqual(packed.packedTimes(on: 200)[alias.id], 100)
+        try repo.setBelongingsChecked([alias.id], on: false, context: b)
+        XCTAssertTrue(try repo.belongingsSnapshot().packedTimes(on: 200).isEmpty)
         XCTAssertNil(book.checks[BelongingsCheckContext.day("2026-12-01", at: DAY).id])
     }
 

@@ -64,13 +64,27 @@ struct TaskDetailView: View {
                     // 複製・共有（純正リマインダーの「…」と同じ置き場所）
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
+                            if !task.isAutoNight && task.specType != .morning && task.specType != .cleaning && task.specType != .belongings {
+                                if task.status == .running || task.status == .paused {
+                                    Button("実行中の画面", systemImage: "timer") { router.openRunning(taskId: task.id) }
+                                    if task.status == .running && task.followsClock {
+                                        Button("今すぐ終える", systemImage: "checkmark") { run(task, .finish) }
+                                    }
+                                }
+                                Menu("項目を追加", systemImage: "plus.circle") {
+                                    addMenuItems(task, place: PlaceValue(task.extra?["place"]) != nil,
+                                             bring: !model.belongingsSelection(source: "task:\(task.id)").isEmpty,
+                                             links: !DetailLinksCard.read(task.extra).isEmpty)
+                                    Button("通知", systemImage: "bell") { quick = .notify }
+                                }
+                            }
                             Button("複製", systemImage: "plus.square.on.square") { duplicate(task) }
                             ShareLink(item: shareText(task)) { Label("共有", systemImage: "square.and.arrow.up") }
                             // 画面に並べていた、ときどき使う操作はここにまとめる
                             if let anchor = taskAnchor(task) ?? task.onDay {
                                 Button("カレンダーで見る", systemImage: "calendar.day.timeline.left") { router.openCalendar(at: anchor, model: model) }
                             }
-                            if task.kind == .do && task.specType != .morning && task.specType != .cleaning {
+                            if task.kind == .do && task.specType != .morning && task.specType != .cleaning && !task.isAutoNight && task.runStyle.clock != .quiet {
                                 Button(task.status == .notStarted ? "すでに始めています" : "実際の開始時刻を修正", systemImage: "clock.arrow.circlepath") { editActualStart = true }
                             }
                             if !task.isDone && (task.plannedStart != nil || task.checkAt != nil) {
@@ -82,8 +96,10 @@ struct TaskDetailView: View {
                                     if ConversionRule.times(task, time: model.time) == nil { convertTime = true } else { model.convertToEvent(taskId: task.id, router: router) }
                                 }
                             }
-                            Divider()
-                            Button(task.kind == .check ? "確認を削除" : "タスクを削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                            if !task.isAutoNight || (task.status != .running && task.status != .paused) {
+                                Divider()
+                                Button(task.kind == .check ? "確認を削除" : "タスクを削除", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                            }
                         } label: { Image(systemName: "ellipsis") }
                         .accessibilityLabel("その他の操作")
                     }
@@ -182,34 +198,13 @@ struct TaskDetailView: View {
                                 .background(Capsule().fill(color.opacity(0.14)))
                         }
                     }
-                    if task.runStyle.clock == .quiet, task.status == .running {
-                        // 休憩・食事などは数えない
-                        if let e = expectedEnd(task) {
-                            Text("\(model.hm(e))まで").font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(tint)
-                        }
-                    } else if task.status == .running || task.status == .paused {
-                        // 経過時間を大きく（秒まで）
-                        // 毎秒変わるのはここだけ（一覧全体を毎秒作り直さない）
-                        TimelineView(.periodic(from: .now, by: task.status == .running ? 1 : 30)) { c in
-                            let worked = workedMs(task, at: model.time.ms(c.date))
-                            Text(clock(worked))
-                                .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
-                                .foregroundStyle(task.status == .running ? Color.green : .secondary)
-                                .contentTransition(.numericText())
-                                .accessibilityLabel("作業した時間 \(formatDuration(worked))")
-                        }
-                        Button { router.openRunning(taskId: task.id) } label: {
-                            Label("実行中の画面", systemImage: "timer").font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14).frame(minHeight: 36)
-                                .background(Capsule().fill(Color.green.opacity(0.14)))
-                                .foregroundStyle(.green)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(PressableStyle())
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
+                .contentShape(Rectangle())
+                .onLongPressGesture {
+                    if task.status == .running || task.status == .paused { router.openRunning(taskId: task.id) }
+                }
             }
             .listRowBackground(Color.clear)
 
@@ -217,7 +212,7 @@ struct TaskDetailView: View {
             if task.kind == .check || showsRunActions(task) {
                 Section {
                     if task.kind == .check {
-                        BigActionButton(title: task.checked ? "未確認に戻す" : "確認した", symbol: task.checked ? "arrow.uturn.backward" : "checkmark", tint: task.checked ? .gray : .checkTask, prominent: !task.checked) {
+                        BigActionButton(title: task.specType == .payment ? (task.checked ? "未払いに戻す" : "支払った") : (task.checked ? "未確認に戻す" : "確認した"), symbol: task.checked ? "arrow.uturn.backward" : "checkmark", tint: task.checked ? .gray : .checkTask, prominent: !task.checked) {
                             feedback += 1
                             model.perform(task.checked ? "未確認に戻しました" : "確認しました", undo: { try model.repo.toggleCheck(task.id) }) { try model.repo.toggleCheck(task.id) }
                         }
@@ -244,7 +239,7 @@ struct TaskDetailView: View {
             if DailyCareCards.handles(task.specType) { Section { DailyCareCards(task: task) } }
 
             // 済んだタスクで、サブタスクが無ければ欄ごと出さない
-            if task.kind == .do && canAddSubtask(task) && !(task.isDone && subs.isEmpty) {
+            if task.kind == .do && canAddSubtask(task) && (!subs.isEmpty || (!task.isDone && task.runStyle.clock != .quiet)) {
                 Section {
                     ForEach(subs, id: \.id) { s in
                         Button {
@@ -315,19 +310,17 @@ struct TaskDetailView: View {
             if !task.notes.isEmpty { DetailNotesCard(notes: task.notes) { quick = .notes }.detailRow() }
             let links = DetailLinksCard.read(task.extra)
             if !links.isEmpty { DetailLinksCard(task.extra) { quick = .links }.detailRow() }
-            addChips(task, place: place != nil, bring: !bring.isEmpty, links: !links.isEmpty)
-            .detailRow()
         }
     }
 
     /// まだ入れていない項目だけ
-    private func addChips(_ task: MTTask, place: Bool, bring: Bool, links: Bool) -> DetailAddChips {
-        var items: [DetailAddChips.Item] = []
+    private func addMenuItems(_ task: MTTask, place: Bool, bring: Bool, links: Bool) -> DetailMenuItems {
+        var items: [DetailMenuItems.Item] = []
         if task.notes.isEmpty { items.append(.init(title: "メモ", symbol: "note.text") { quick = .notes }) }
         if !place { items.append(.init(title: "場所", symbol: "mappin.and.ellipse") { quick = .place }) }
         if !bring { items.append(.init(title: "持ち物", symbol: "bag") { quick = .belongings }) }
         if !links { items.append(.init(title: "リンク", symbol: "link") { quick = .links }) }
-        return DetailAddChips(items: items)
+        return DetailMenuItems(items: items)
     }
 
     private func tiles(_ task: MTTask, now: EpochMs, spec: SpecTypeId?, details: [String: JSONValue], place: PlaceValue?, progress: Double?) -> [DetailTile] {
@@ -351,7 +344,9 @@ struct TaskDetailView: View {
         }
         if !task.isDone, let at = task.kind == .check ? task.checkAt : task.plannedStart, at > now {
             let n = noticeSummary(task.extra, standard: model.notificationPolicy.taskMinutes, chosen: task.notifyMinutesBefore)
-            out.append(DetailTile(title: "通知", symbol: "bell.fill", tint: .pink, value: n.value, caption: n.caption) { quick = .notify })
+            if chosenNoticeLeads(task.extra)?.isEmpty == false || task.notifyMinutesBefore != nil {
+                out.append(DetailTile(title: "通知", symbol: "bell.fill", tint: .pink, value: n.value, caption: n.caption) { quick = .notify })
+            }
             if task.extra?["alarm"]?.boolValue == true {
                 out.append(DetailTile(title: "アラーム", symbol: "alarm.fill", tint: .orange, value: model.hm(at), caption: "時刻になったら鳴らす"))
             }
@@ -400,6 +395,7 @@ struct TaskDetailView: View {
     /// 詳細に出す実行の操作。未着手の開始ボタンは置かない
     private func showsRunActions(_ task: MTTask) -> Bool {
         let avail = availableActions(task)
+        if task.status == .running && task.followsClock { return false }
         if avail.contains(.finish) && task.status == .running { return true }
         if avail.contains(.resume) || avail.contains(.undoFinish) { return true }
         return avail.contains(.undoStart) && task.status == .running

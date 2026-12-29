@@ -247,6 +247,7 @@ struct NightRunView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var feedback = 0
     @State private var confirmStop = false
+    @State private var stoppingID: String?
     /// この画面が出ている間だけ true（遅れて動く処理が、閉じたあとにタブバーを隠さないように）
     @State private var onScreen = false
 
@@ -266,13 +267,23 @@ struct NightRunView: View {
         .toolbar {
             if model.night.active != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("やめる", systemImage: "ellipsis.circle") { confirmStop = true }
+                    Button("準備の操作", systemImage: "ellipsis.circle") { stoppingID = model.night.active?.id; confirmStop = true }
                 }
             }
         }
-        .confirmationDialog("夜の準備をやめますか？", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("やめる（記録は中断として残す）", role: .destructive) { model.cancelNight(); dismiss() }
-            Button("続ける", role: .cancel) {}
+        .confirmationDialog("夜の準備", isPresented: $confirmStop, titleVisibility: .visible) {
+            if let id = stoppingID, let run = model.night.active, run.id == id {
+                Button(run.isPaused ? "一時停止のまま閉じる" : "一時停止して閉じる") {
+                    guard model.night.active?.id == id else { return }
+                    if !run.isPaused { model.controlNight { $0.pause(now: model.now) } }
+                    if model.night.active?.isPaused == true { dismiss() }
+                }
+                Button("中止して未着手に戻す", role: .destructive) { if model.cancelNight(expected: id) { dismiss() } }
+                Button("今回だけ外す", role: .destructive) { if model.cancelNight(remove: true, expected: id) { dismiss() } }
+            }
+            Button("戻る", role: .cancel) {}
+        } message: {
+            Text("中止した記録は残ります。今回だけ外すと、この回のタスクも削除します。")
         }
         .sensoryFeedback(.success, trigger: feedback)
         .onAppear {
@@ -339,7 +350,7 @@ struct NightRunView: View {
                         onComplete: { complete() },
                         onBack: { model.controlNight { $0.back(now: model.now) } },
                         onTogglePause: { model.controlNight { r in if r.isPaused { r.resume(now: model.now) } else { r.pause(now: model.now) } } },
-                        onSkip: { withAnimation(.snappy) { model.advanceNight(skipped: true) } })
+                        onSkip: { withAnimation(.snappy) { _ = model.advanceNight(skipped: true) } })
         }
         .padding()
         .modifier(RunSwipeArea(paused: run.isPaused) { t in
@@ -359,7 +370,7 @@ struct NightRunView: View {
 
     private func complete() {
         feedback += 1
-        withAnimation(.snappy) { model.advanceNight() }
+        withAnimation(.snappy) { _ = model.advanceNight() }
     }
 
     private func small(_ title: String, _ symbol: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -425,6 +436,8 @@ struct NightTaskDetail: View {
     var body: some View {
         let n = model.night
         let run = n.active
+        let tonight = n.nightDay(of: model.now, time: model.time)
+        let isTonight = task.plannedStart.map { model.time.isSameDay($0, tonight) } == true
         List {
             Section {
                 VStack(spacing: 12) {
@@ -444,22 +457,20 @@ struct NightTaskDetail: View {
                 .padding(.vertical, 8)
             }
             .listRowBackground(Color.clear)
-            Section {
-                Button {
-                    model.startNight()
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { router.openTasks(.nightRun) }
-                } label: {
-                    Label(run != nil ? "夜の準備を続ける" : task.isDone ? "もう一度始める" : "夜の準備を始める",
-                          systemImage: run != nil ? "arrow.forward.circle.fill" : "play.fill")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                        .foregroundStyle(.white)
-                        .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if isTonight && !task.isDone && !task.isCancelled {
+                Section {
+                    Button { model.startTask(task, router: router) } label: {
+                        Label(run != nil ? "夜の準備を続ける" : "夜の準備を始める",
+                              systemImage: run != nil ? "arrow.forward.circle.fill" : "play.fill")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                            .foregroundStyle(.white)
+                            .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(run == nil && n.enabledSteps.isEmpty)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                .buttonStyle(PressableStyle())
-                .disabled(n.enabledSteps.isEmpty)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
             }
             Section {
                 Button {

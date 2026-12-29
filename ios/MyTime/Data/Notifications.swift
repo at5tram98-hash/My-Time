@@ -32,7 +32,7 @@ enum NotificationScheduler {
             let room = ev.classInfo?["room"]?.stringValue.flatMap { $0.isEmpty ? nil : compactRoom($0) }
             let place = ev.placeName.flatMap { $0.isEmpty ? nil : $0 }
             let isClass = kind == .class || ev.specType == .class
-            let isShift = kind == .job || ev.specType == .shift
+            let isShift = ev.specType == .shift || (ev.specType == nil && kind == .job)
             // 小テストの前の日の夜（20時）に知らせる
             if let q = ClassQuiz.on(ev, day: e.start, time: time) {
                 let eve = time.at(day: time.addDays(e.start, -1), hour: 20)

@@ -66,6 +66,7 @@ struct BetaBelongingsCenter: View {
             .betaAnimation(value: context.id)
             .betaAnimation(value: completed)
             .betaAnimation(value: items.isEmpty)
+            CashToBring(day: context.at)
             if !items.isEmpty {
                 Section {
                     if searchVisible {
@@ -93,30 +94,32 @@ struct BetaBelongingsCenter: View {
                 }
                 .transition(.betaReveal)
             }
-            Section {
-                Button(completed ? "確認済み" : "確認を完了", systemImage: "checkmark") {
-                    if model.completeBelongings(context) { feedback += 1 }
-                }
-                .disabled(completed || done < items.count)
-                .accessibilityIdentifier("beta.belongings.complete")
-                if let lastChange, lastChange.context == context {
-                    Button {
-                        if model.checkBelongings([lastChange.id], on: !lastChange.checked, context: context) {
-                            self.lastChange = nil
-                            feedback += 1
-                        }
-                    } label: { DailyRow(title: "直前の確認を元に戻す", icon: "arrow.uturn.backward", detail: lastChange.name, tint: .brown) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("beta.belongings.undo")
-                    .transition(.betaReveal)
-                }
-                if done > 0 {
-                    Button("確認をやり直す", systemImage: "arrow.counterclockwise") { showRestart = true }
+            if !items.isEmpty {
+                Section {
+                    Button(completed ? "確認済み" : "確認を完了", systemImage: "checkmark") {
+                        if model.completeBelongings(context) { feedback += 1 }
+                    }
+                    .disabled(completed || done < items.count)
+                    .accessibilityIdentifier("beta.belongings.complete")
+                    if let lastChange, lastChange.context == context {
+                        Button {
+                            if model.checkBelongings([lastChange.id], on: !lastChange.checked, context: context) {
+                                self.lastChange = nil
+                                feedback += 1
+                            }
+                        } label: { DailyRow(title: "直前の確認を元に戻す", icon: "arrow.uturn.backward", detail: lastChange.name, tint: .brown) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("beta.belongings.undo")
                         .transition(.betaReveal)
+                    }
+                    if done > 0 {
+                        Button("確認をやり直す", systemImage: "arrow.counterclockwise") { showRestart = true }
+                            .transition(.betaReveal)
+                    }
                 }
+                .betaAnimation(value: lastChange)
+                .betaAnimation(value: done > 0)
             }
-            .betaAnimation(value: lastChange)
-            .betaAnimation(value: done > 0)
             if checkContext == nil {
                 Section("持ち物の設定") {
                     NavigationLink { BetaBelongingsSettings() } label: {
@@ -154,10 +157,12 @@ struct BetaBelongingsCenter: View {
                 .accessibilityLabel("持ち物の表示")
             }
         }
-        .confirmationDialog("この出発の確認をやり直しますか？", isPresented: $showRestart) {
+        .confirmationDialog("この日の確認をやり直しますか？", isPresented: $showRestart, titleVisibility: .visible) {
             Button("すべて未確認にする", role: .destructive) {
                 if model.checkBelongings(items.map(\.id), on: false, context: context) { lastChange = nil }
             }
+        } message: {
+            Text("この一覧にある持ち物は、同じ日の朝や予定でも未確認に戻ります。")
         }
         .onChange(of: context.id) {
             filter = .all

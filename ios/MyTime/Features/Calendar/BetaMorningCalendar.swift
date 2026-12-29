@@ -44,9 +44,9 @@ extension AppModel {
         }.first
         var runs = morning.history
         if let active = morning.active { runs.append(active) }
-        let dayRuns = runs.filter { time.isSameDay($0.startedAt, day) }
+        let dayRuns = runs.filter { $0.cancelledAt == nil && time.isSameDay($0.startedAt, day) }
         let run = dayRuns.first { $0.id == morning.active?.id }
-            ?? source.flatMap { task in dayRuns.last { $0.taskID == task.id } }
+            ?? source.flatMap { task in dayRuns.first { $0.taskID == task.id } }
             ?? dayRuns.max { $0.startedAt < $1.startedAt }
         let planning = morningPlanning(on: day)
         let manual = morning.alarms.filter {

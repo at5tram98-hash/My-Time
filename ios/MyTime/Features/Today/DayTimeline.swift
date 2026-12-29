@@ -906,7 +906,7 @@ struct DayTimeline: View {
                     }
                 }
                 // すぐできること
-                if let task, task.kind == .do, task.status != .done {
+                if let task, task.kind == .do, task.status != .done, !task.usesRoutineScreen, !task.followsClock {
                     Section {
                         if task.status == .notStarted || task.status == .paused {
                             Button { menuFor = nil; model.startTask(task, router: router) } label: {
@@ -926,7 +926,7 @@ struct DayTimeline: View {
                 if b.kind == .event, !b.struck, !b.tomorrow, !beta, let o = events.first(where: { $0.id == b.refId }), model.time.isSameDay(o.start, now) || b.actual {
                     let record = o.event.actual(originalStart: o.originalStart)
                     Section {
-                        if record?.end == nil, now < o.start + 12 * HOUR {
+                        if record?.end == nil, o.event.runStyle.clock != .quiet, now >= o.start - 30 * MINUTE, now < o.end + 30 * MINUTE {
                             if record?.start == nil {
                                 Button { menuFor = nil; model.eventBegan(o) } label: { quickRow("いま始まった", symbol: "play.fill", tint: .green, chevron: false) }
                             }

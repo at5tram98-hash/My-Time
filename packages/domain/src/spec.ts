@@ -70,6 +70,7 @@ export const SPEC_DEFS: SpecDef[] = [
       { key: 'workplace', label: '勤務先', type: 'text', placeholder: '例：GU' },
       { key: 'hourlyWage', label: '時給', type: 'money', unit: '円' },
       { key: 'breakMinutes', label: '休憩', type: 'minutes', unit: '分' },
+      { key: 'nightBreakMinutes', label: 'うち深夜の休憩', type: 'minutes', unit: '分' },
       { key: 'transportFee', label: '交通費', type: 'money', unit: '円', hint: '給与とは別に扱います' },
     ],
     prep: [{ title: '出勤の準備', minutes: 20, place: 'before' }] },
@@ -222,6 +223,7 @@ export const SPEC_DEFS: SpecDef[] = [
     fields: [
       { key: 'payee', label: '支払先', type: 'text' },
       { key: 'amount', label: '金額', type: 'money', unit: '円' },
+      { key: 'cash', label: '現金で支払う', type: 'toggle' },
       { key: 'paid', label: '支払った（自分で確認）', type: 'toggle' },
     ] },
   { id: 'leisure', code: 'S25', name: '自由時間・趣味・休息', group: 'self', icon: 'music', color: '#BF5AF2', entity: 'task', taskKind: 'do', lane: 'detail', blurb: '空いた時間に候補を出すだけで、勝手に予定へ入れません', keywords: /(趣味|自由時間|休憩|休む|ゲーム|映画|のんびり|昼寝|散歩)/,
@@ -395,9 +397,10 @@ export function specInsights(item: Task | CalEvent, spec: SpecValue, ctx: SpecCo
       if (!ev) break;
       const wp = workplaceOf(ev, spec, ctx.employers);
       if (wp) out.push({ label: '勤務先', value: wp });
-      const p = shiftPay(ev.start, ev.end, num(d.hourlyWage), num(d.breakMinutes));
-      out.push(p ? { label: '給与見込み', value: yen(p.pay), tone: 'estimate', note: `実働${Math.floor(p.workMinutes / 60)}時間${p.workMinutes % 60 ? `${p.workMinutes % 60}分` : ''}・税引前${num(d.transportFee) ? `・交通費${yen(num(d.transportFee)!)}は別` : '・交通費別'}` } : { label: '給与見込み', value: '時給が未入力', tone: 'muted' });
-      if (num(d.breakMinutes)) out.push({ label: '休憩', value: `${num(d.breakMinutes)}分` });
+      const p = eventPay(ev, ctx.employers);
+      const transport = p.monthly ? '月額交通費は期間合計に加算' : p.transport ? `交通費${yen(p.transport)}込み` : '交通費別';
+      out.push(p.pay != null ? { label: '給与見込み', value: yen(p.pay + p.transport), tone: 'estimate', note: `実働${Math.floor(p.workMinutes / 60)}時間${p.workMinutes % 60 ? `${p.workMinutes % 60}分` : ''}・税引前・${transport}` } : { label: '給与見込み', value: '時給が未入力', tone: 'muted' });
+      if (p.breakMinutes) out.push({ label: '休憩', value: `${p.breakMinutes}分` });
       break;
     }
     case 'shiftRequest': {
@@ -414,10 +417,12 @@ export function specInsights(item: Task | CalEvent, spec: SpecValue, ctx: SpecCo
       const wp = str(d.workplace);
       const period = payPeriod(ev.start, num(d.closingDay) ?? 0);
       const shifts = ctx.events.filter((e) => e.start >= period.from && e.start < period.to && specOf(e)?.type === 'shift' && (!wp || workplaceOf(e, specOf(e), ctx.employers) === wp));
-      const pays = shifts.map((e) => { const s = specOf(e)!; return shiftPay(e.start, e.end, num(s.details.hourlyWage), num(s.details.breakMinutes)); });
-      const known = pays.filter((x): x is NonNullable<typeof x> => x != null);
+      const pays = shifts.map((e) => eventPay(e, ctx.employers));
+      const known = pays.filter((x) => x.pay != null);
+      const monthly = new Map(known.map((x) => [x.period, x.monthly]));
+      const total = known.reduce((s, x) => s + (x.pay ?? 0) + x.transport, 0) + [...monthly.values()].reduce((a, b) => a + b, 0);
       out.push({ label: '対象の勤務', value: `${shifts.length}回`, note: `${new Date(period.from).getMonth() + 1}/${new Date(period.from).getDate()}〜${new Date(period.to - 1).getMonth() + 1}/${new Date(period.to - 1).getDate()}` });
-      out.push(known.length ? { label: '見込み額', value: yen(known.reduce((s, x) => s + x.pay, 0)), tone: 'estimate', note: known.length < shifts.length ? `時給が未入力の勤務${shifts.length - known.length}回を除く・税引前` : '税引前・交通費別' } : { label: '見込み額', value: '時給の入った勤務がありません', tone: 'muted' });
+      out.push(known.length ? { label: '見込み額', value: yen(total), tone: 'estimate', note: known.length < shifts.length ? `時給が未入力の勤務${shifts.length - known.length}回を除く・税引前` : '税引前・交通費込み' } : { label: '見込み額', value: '時給の入った勤務がありません', tone: 'muted' });
       out.push(d.received === true ? { label: '入金', value: num(d.actualAmount) != null ? `確認済み ${yen(num(d.actualAmount)!)}` : '確認済み', tone: 'ok' } : { label: '入金', value: '未確認', tone: 'muted' });
       break;
     }
@@ -582,7 +587,7 @@ export function specInsights(item: Task | CalEvent, spec: SpecValue, ctx: SpecCo
 /** 種類を新しく選んだときの詳細の初期値 */
 export function defaultDetails(type: SpecTypeId): Record<string, unknown> {
   switch (type) {
-    case 'shift': return { breakMinutes: 0 };
+    case 'shift': return {};
     case 'language': return { areas: ['語彙', '文法', 'リスニング', 'リーディング'] };
     case 'routine': return { steps: SPEC_BY_ID.routine.steps };
     case 'project': return { testResult: '未記録' };
@@ -595,3 +600,49 @@ export function defaultDetails(type: SpecTypeId): Record<string, unknown> {
 }
 
 export { CHECK as makeCheckItem };
+
+/** iPhoneのPayCalculatorと同じ分単位の規則。休憩の未入力と明示した0分は区別する。 */
+export function eventPay(event: CalEvent, employers: readonly Employer[]) {
+  const employer = employers.find((e) => e.id === event.employerId);
+  const profile = employer?.pay;
+  const d = specOf(event)?.details ?? {};
+  const scheduled = Math.max(0, Math.floor((event.end - event.start) / MINUTE));
+  const rule = (profile?.breakRules ?? []).filter((r) => r.overMinutes >= 0 && r.breakMinutes >= 0 &&
+    (r.inclusive ? scheduled >= r.overMinutes : scheduled > r.overMinutes))
+    .sort((a, b) => b.overMinutes - a.overMinutes || b.breakMinutes - a.breakMinutes)[0];
+  const breakMinutes = Math.min(scheduled, Math.max(0, Math.trunc(num(d.breakMinutes) ?? rule?.breakMinutes ?? 0)));
+  const unit = Math.max(1, profile?.unitMinutes ?? 1);
+  const workMinutes = Math[profile?.unitRounding ?? 'floor']((scheduled - breakMinutes) / unit) * unit;
+  const wage = num(profile?.hourlyWage ?? d.hourlyWage);
+  const rate = (wage ?? 0) / 60;
+  const base = workMinutes * rate;
+  let premium = 0;
+  for (const r of profile?.premiums ?? []) {
+    if (!Number.isFinite(r.rate) || r.rate < 0) continue;
+    if (r.kind === 'weekday' && r.weekdays?.includes(new Date(event.start).getDay())) premium += base * r.rate;
+    if (r.kind === 'overtime') premium += rate * Math.max(0, workMinutes - Math.max(0, r.thresholdMinutes ?? 480)) * r.rate;
+    if (r.kind === 'night' && scheduled) {
+      const from = r.fromMinute ?? 1320, to = r.toMinute ?? 300;
+      if (from === to || from < 0 || from >= 1440 || to < 0 || to > 1440) continue;
+      let ms = 0;
+      for (let day = addDays(startOfDay(event.start), -1); day < event.end; day = addDays(day, 1)) {
+        const a = new Date(day).setMinutes(from);
+        const b = new Date(from < to ? day : addDays(day, 1)).setMinutes(to);
+        ms += Math.max(0, Math.min(b, event.end) - Math.max(a, event.start));
+      }
+      const overlap = Math.floor(ms / MINUTE);
+      const estimate = Math.round(breakMinutes * overlap / scheduled);
+      const rest = Math.min(breakMinutes, overlap, Math.max(breakMinutes - (scheduled - overlap), num(d.nightBreakMinutes) ?? estimate));
+      premium += rate * Math.min(workMinutes, overlap - rest) * r.rate;
+    }
+  }
+  const pay = wage == null || wage < 0 || !scheduled ? null : Math[profile?.yenRounding ?? (employer ? 'floor' : 'round')](base + premium);
+  const fare = Math.max(0, profile?.transportAmount ?? 0);
+  const mode = profile?.transportMode ?? 'none';
+  const transport = !employer ? Math.max(0, num(d.transportFee) ?? 0) : mode === 'roundTrip' ? 2 * fare : mode === 'oneWay' || mode === 'perShift' ? fare : 0;
+  const monthly = mode === 'monthly' ? fare : 0;
+  const day = new Date(event.start), closing = profile?.closingDay ?? 0;
+  const month = day.getMonth() + (closing > 0 && day.getDate() > closing ? 1 : 0);
+  const period = `${event.employerId}:${day.getFullYear() * 12 + month}`;
+  return { pay, transport, monthly, period, workMinutes, breakMinutes };
+}

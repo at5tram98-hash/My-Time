@@ -530,7 +530,7 @@ final class LiveActivityCoordinator {
         // バイト：勤務先の開始前の分数から、終わるまで。Compact は勤務先の略称（住所は出さない）
         for o in occ where !o.event.allDay && o.end > now {
             let emp = model.employer(o.event.employerId)
-            guard emp != nil || o.event.specType == .shift || model.calendar(o.event.calendarId)?.kind == .job else { continue }
+            guard isShift(o.event, model: model) else { continue }
             let p = emp?.pay ?? PayProfile()
             let from = o.start - EpochMs(p.noticeMinutes) * MINUTE
             let name = emp?.name ?? o.title
@@ -552,8 +552,7 @@ final class LiveActivityCoordinator {
         // 「次の予定まで あと何分」→ 始まったら「終わるまで あと何分」。ほかの人の予定・終日・中止は出さない
         let ownTimed = occ.filter { !$0.event.allDay && !model.isOtherPerson($0.event.calendarId) }.sorted { $0.start < $1.start }
         for o in ownTimed where o.end > now && o.start < time.addDays(now, 1) {
-            guard !isClass(o.event), o.event.specType != .shift, o.event.employerId == nil,
-                  model.calendar(o.event.calendarId)?.kind != .job else { continue }
+            guard !isClass(o.event), !isShift(o.event, model: model) else { continue }
             let from = o.start - EpochMs(prefs.eventLeadMinutes) * MINUTE
             let t = timed(start: o.start, end: o.end)
             let place = privacy ? nil : o.event.placeName.flatMap { $0.isEmpty ? nil : $0 }
@@ -601,8 +600,10 @@ final class LiveActivityCoordinator {
                     title = privacy ? "移動中" : "\(c.mode.label)・\(c.to)へ"
                     countdown = at(c.departMin); ends = at(c.arriveMin); phase = "active"; stale = ends
                     if c.mode.isRide {
-                        headline = privacy ? "\(time.hm(ends))着" : "\(c.to)で降りる \(time.hm(ends))"
-                        leading = Self.short(c.to, 5)
+                        let soon = ends - now <= 3 * MINUTE
+                        if !soon { stale = ends - 3 * MINUTE }
+                        headline = privacy || !soon || c.to.isEmpty ? "\(time.hm(ends))着" : "\(c.to)で降りる \(time.hm(ends))"
+                        leading = privacy ? time.hm(ends) : Self.short(c.to, 5)
                     } else if let r = ride, !privacy {
                         // 歩いている間は、次に乗る所と時刻
                         headline = "\(r.from) \(time.hm(at(r.departMin)))発"; leading = Self.short(r.from, 5)
@@ -820,14 +821,9 @@ enum LiveActions {
         switch kind {
         case "morning":
             let parts = value.split(separator: ":").map(String.init)
-            guard let op = parts.first else { return false }
-            guard let run = model.morning.active else { return true }
-            if parts.count >= 3, let index = Int(parts[2]) {
-                guard parts[1] == run.id, index == run.index else { return true }
-            }
-            if parts.count >= 4 {
-                guard parts[3] == (run.isPaused ? "paused" : "running") else { return true }
-            }
+            guard parts.count == 4, let op = parts.first, let index = Int(parts[2]) else { return false }
+            guard let run = model.morning.active, parts[1] == run.id, index == run.index,
+                  parts[3] == (run.isPaused ? "paused" : "running") else { return true }
             let ok: Bool
             switch op {
             case "complete", "skip":
@@ -843,24 +839,24 @@ enum LiveActions {
             return ok
         case "night":
             let parts = value.split(separator: ":").map(String.init)
-            guard parts.count >= 3, let run = model.night.active else { return true }
+            guard parts.count == 4, Int(parts[2]) != nil else { return false }
+            guard let run = model.night.active else { return true }
             guard parts[1] == run.id, Int(parts[2]) == run.index else { return true }
-            if parts.count >= 4 { guard parts[3] == (run.isPaused ? "paused" : "running") else { return true } }
+            guard parts[3] == (run.isPaused ? "paused" : "running") else { return true }
             switch parts[0] {
-            case "complete", "skip": model.advanceNight(skipped: parts[0] == "skip")
+            case "complete", "skip": return model.advanceNight(skipped: parts[0] == "skip")
             case "pause":
                 let at = model.now
-                model.controlNight { if $0.isPaused { $0.resume(now: at) } else { $0.pause(now: at) } }
+                return model.controlNight { if $0.isPaused { $0.resume(now: at) } else { $0.pause(now: at) } }
             default: return false
             }
-            return model.lastSaveSucceeded
         case "pauseTask", "resumeTask":
             let resume = kind == "resumeTask"
             // もう変わっていれば何もしない（連打・古い表示）
             guard let t = model.tasks.first(where: { $0.id == value }), t.status == (resume ? .paused : .running) else { return true }
             return model.perform(resume ? "再開しました" : "一時停止しました") { try model.repo.taskAction(value, resume ? .resume : .pause) }
         case "finishTask":
-            guard let t = model.tasks.first(where: { $0.id == value }), !t.isDone else { return true }
+            guard let t = model.tasks.first(where: { $0.id == value }), availableActions(t).contains(.finish) else { return true }
             return model.perform("完了しました", undo: { try model.repo.taskAction(value, .undoFinish) }) { try model.repo.taskAction(value, .finish) }
         default:
             return false

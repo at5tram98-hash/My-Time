@@ -6,7 +6,7 @@ import MyTimeCore
 /// バイトのシフトか（アルバイトのカレンダー、または種類が「勤務シフト」）
 @MainActor
 func isShift(_ e: MTEvent, model: AppModel) -> Bool {
-    e.specType == .shift || model.calendar(e.calendarId)?.kind == .job
+    e.specType == .shift || (e.specType == nil && model.calendar(e.calendarId)?.kind == .job)
 }
 
 /// 調整中か（extra.shiftPending。Web 版は知らない項目を残すだけ）

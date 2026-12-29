@@ -12,12 +12,9 @@ struct ShiftPay {
 
     init?(event: MTEvent, start: EpochMs, end: EpochMs, model: AppModel) {
         let details = event.extra?["spec"]?["details"]
-        let brk = details?["breakMinutes"]?.intValue.map(Int.init)
         employer = model.employer(event.employerId)
-        var profile = employer?.pay ?? PayProfile()
-        if employer == nil { profile.hourlyWage = details?["hourlyWage"]?.doubleValue }
-        wage = profile.hourlyWage
-        guard let r = PayCalculator.shift(start: start, end: end, profile: profile, breakOverride: brk, time: model.time) else { return nil }
+        wage = employer?.pay.hourlyWage ?? details?["hourlyWage"]?.doubleValue
+        guard let r = PayCalculator.shift(event: event, start: start, end: end, employer: employer, time: model.time) else { return nil }
         result = r
     }
 
@@ -45,16 +42,22 @@ struct ShiftPayScreen: View {
                 let occ = model.visibleEvents(from: start - 1, to: end + 1, includeStruck: true).first { $0.masterId == ev.id && $0.start == start }
                 let shown = occ?.event ?? ev
                 let pay = ShiftPay(event: shown, start: start, end: end, model: model)
-                if let pay, let wage = pay.wage {
+                if let pay, let wage = pay.wage, let hourly = Int(exactly: wage.rounded()), hourly >= 0 {
                     let r = pay.result
                     Section {
                         LayerHero(value: yen(r.total), caption: "この勤務の見込み", tint: .green)
                     }
                     .listRowBackground(Color.clear)
                     Section("内訳") {
-                        line("基本給", "\(yen(Int(wage))) × \(durationLabel(r.workMinutes))", yen(r.basePay))
+                        line("基本給", "\(yen(hourly)) × \(durationLabel(r.workMinutes))", yen(r.basePay))
                         if r.premiumPay > 0 { line("割増", nil, yen(r.premiumPay)) }
-                        if r.transport > 0 { line("交通費", nil, yen(r.transport)) }
+                        if let p = pay.employer?.pay, p.transportMode == .monthly {
+                            line("交通費（月額）", "期間の合計にのみ加算", yen(max(0, p.transportAmount)))
+                        } else if r.transport > 0 { line("交通費", nil, yen(r.transport)) }
+                        if r.breakMinutes > 0 && r.premiumPay > 0, pay.employer?.pay.premiums.contains(where: { $0.kind == .night }) == true,
+                           shown.extra?["spec"]?["details"]?["nightBreakMinutes"]?.intValue == nil {
+                            Text("深夜の休憩は勤務時間の割合で見積もっています。").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     time(r)
                 } else {
@@ -79,7 +82,7 @@ struct ShiftPayScreen: View {
                         if let emp = model.employer(ev.employerId) {
                             NavigationLink { EmployerEditor(employerId: emp.id) } label: {
                                 LayerRow(title: "時給と条件", symbol: "yensign", tint: .green,
-                                         value: emp.pay.hourlyWage.map { yen(Int($0)) } ?? "未設定")
+                                         value: emp.pay.hourlyWage.flatMap { Int(exactly: $0.rounded()) }.map { yen($0) } ?? "未設定")
                             }
                         }
                     }

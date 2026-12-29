@@ -28,9 +28,9 @@ extension Router {
         runningMinimized = false
     }
 
-    /// 自動で始まったとき：何も開いていなければ実行中の画面へ。見ているシートや入力は閉じず、上の1行だけを出す
+    /// 自動開始は上の1行だけ。手動で開いている画面を奪わない
     func offerRunning(taskId: String) {
-        guard !stack.isEmpty || showControlCenter else { return openRunning(taskId: taskId) }
+        guard running == nil || runningMinimized else { return }
         running = .task(taskId)
         runningMinimized = true
     }
@@ -132,7 +132,7 @@ extension AppModel {
         let later = nextUp(after: now, except: target)
         switch target {
         case .task(let id):
-            guard let t = tasks.first(where: { $0.id == id }), !t.isCancelled, t.status == .running || t.status == .paused else { return nil }
+            guard let t = tasks.first(where: { $0.id == id }), !t.isCancelled, !t.isArchived, t.status == .running || t.status == .paused else { return nil }
             var steps: [RunItem.Step] = []
             if let s = t.plannedStart { steps = Self.runSteps(SubSchedule.items(t.extra), base: s) }
             var tint = Color.accentColor
@@ -249,19 +249,30 @@ struct RunningView: View {
         ZStack {
             Color(.systemGroupedBackground).ignoresSafeArea()
             if let item {
-                ScrollView {
-                    VStack(spacing: 16) {
-                        LiveStage(item: item)
-                        RunClock(item: item, locked: locked).padding(.top, 8).padding(.bottom, 12)
-                        if locked { lockState }
-                        RunSteps(item: item, showAll: $showSteps)
-                        if !item.notes.isEmpty { notes(item.notes) }
-                        if !item.bring.isEmpty { bring(item.bring) }
+                TimelineView(.periodic(from: .now, by: 10)) { context in
+                    let moving = item.focus(at: model.time.ms(context.date)).now?.route != nil
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            if moving {
+                                RunJourney(item: item)
+                            } else {
+                                LiveStage(item: item)
+                                RunClock(item: item, locked: locked).padding(.top, 8).padding(.bottom, 12)
+                            }
+                            if locked { lockState }
+                            RunSteps(item: item, showAll: $showSteps)
+                            if !item.notes.isEmpty { notes(item.notes) }
+                            if !item.bring.isEmpty { bring(item.bring) }
+                        }
+                        .padding(.horizontal, 20).padding(.bottom, 24)
                     }
-                    .padding(.horizontal, 20).padding(.bottom, 24)
+                    .safeAreaInset(edge: .top, spacing: 0) { header(item) }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if locked || item.isPaused || (!moving && (item.style.clock != .quiet || item.task?.followsClock == false)) {
+                            controls(item)
+                        }
+                    }
                 }
-                .safeAreaInset(edge: .top, spacing: 0) { header(item) }
-                .safeAreaInset(edge: .bottom, spacing: 0) { controls(item) }
             } else if locked {
                 // 集中モードの途中で相手が消えた・まだ始めていないときも、ここから必ず終えられる
                 FocusCover(onMinimize: onMinimize, onSteps: {})
@@ -471,18 +482,18 @@ private struct RunSteps: View {
         TimelineView(.periodic(from: .now, by: 10)) { ctx in
             let f = item.focus(at: model.time.ms(ctx.date))
             VStack(spacing: 16) {
-                if !item.steps.isEmpty {
+                if !item.steps.isEmpty && (item.steps.count > 1 || f.now?.route == nil) {
                     VStack(alignment: .leading, spacing: 0) {
                         if showAll {
-                            title("やること", trailing: count)
+                            title("詳細スケジュール", trailing: count)
                             ForEach(item.steps) { row($0, current: $0.id == f.now?.id) }
                         } else {
-                            title("いま", trailing: count)
-                            if let s = f.now { row(s, current: true) } else {
-                                Text(item.steps.allSatisfy(\.done) ? "すべて済みました" : "決めたことはありません").foregroundStyle(.secondary).padding(.vertical, 10)
+                            if let current = f.now, current.route == nil { title("いま", trailing: count) }
+                            if let s = f.now { if s.route == nil { row(s, current: true) } } else if f.next == nil {
+                                Text(item.steps.allSatisfy(\.done) ? "すべて済みました" : "このあとの予定はありません").foregroundStyle(.secondary).padding(.vertical, 10)
                             }
                             if let n = f.next {
-                                Divider().padding(.vertical, 4)
+                                if f.now != nil && f.now?.route == nil { Divider().padding(.vertical, 4) }
                                 HStack(spacing: 10) {
                                     Text("次").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                                     Text(n.title).font(.subheadline).lineLimit(1)
@@ -492,7 +503,7 @@ private struct RunSteps: View {
                                 .padding(.vertical, 6)
                             }
                         }
-                        if item.steps.count > 2 {
+                        if item.steps.count > 1 {
                             Button(showAll ? "閉じる" : "すべて見る") { withAnimation(Motion.pop) { showAll.toggle() } }
                                 .font(.subheadline).padding(.top, 8)
                         }
@@ -513,7 +524,10 @@ private struct RunSteps: View {
         }
     }
 
-    private var count: String { "\(item.steps.filter(\.done).count)/\(item.steps.count)" }
+    private var count: String {
+        let actions = item.steps.filter { $0.route == nil }
+        return actions.isEmpty ? "" : "\(actions.filter(\.done).count)/\(actions.count)"
+    }
 
     private func title(_ text: String, trailing: String) -> some View {
         HStack {
@@ -524,7 +538,20 @@ private struct RunSteps: View {
         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
     }
 
-    private func row(_ s: RunItem.Step, current: Bool) -> some View {
+    @ViewBuilder private func row(_ s: RunItem.Step, current: Bool) -> some View {
+        if let route = s.route {
+            HStack(spacing: 12) {
+                Image(systemName: route.legs.first?.mode.symbol ?? "tram.fill").foregroundStyle(item.tint)
+                Text(s.title).lineLimit(2)
+                Spacer()
+                if let at = s.from { Text(model.hm(at)).monospacedDigit().foregroundStyle(.secondary) }
+            }.padding(.vertical, 10)
+        } else {
+            stepButton(s, current: current)
+        }
+    }
+
+    private func stepButton(_ s: RunItem.Step, current: Bool) -> some View {
         Button { withAnimation(Motion.pop) { model.toggleRunStep(s, of: item) } } label: {
             HStack(spacing: 12) {
                 Image(systemName: s.done ? "checkmark.circle.fill" : "circle").font(.title2)
@@ -533,7 +560,6 @@ private struct RunSteps: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(s.title).font(current ? .title3.weight(.semibold) : .body)
                         .foregroundStyle(s.done ? Color.secondary : Color.primary).strikethrough(s.done).multilineTextAlignment(.leading).lineLimit(2)
-                    if let r = s.route, !s.done { RouteStrip(route: r, large: current) }
                 }
                 Spacer(minLength: 8)
                 if let to = s.to, let from = s.from {
@@ -609,5 +635,35 @@ struct TopStatusBar<Trailing: View>: View {
             .padding(.horizontal, 12).padding(.vertical, 4)
         }
         .buttonStyle(PressableStyle())
+    }
+}
+
+/// 移動中は全体の時計より、次の乗降時刻と残り時間を優先する。
+private struct RunJourney: View {
+    let item: RunItem
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 10)) { ctx in
+            let now = model.time.ms(ctx.date)
+            let focus = item.focus(at: now)
+            if let s = focus.now, let route = s.route, let base = s.from,
+               let guide = route.guide(minute: Int((now - base) / MINUTE)) {
+                let minute = Int((now - base) / MINUTE)
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(item.title).font(.title2.bold()).lineLimit(2)
+                    RouteGuide(guide: guide, minute: minute, start: base)
+                    ProgressView(value: Double(minute), total: Double(max(1, route.minutes))).tint(guide.leg.paint)
+                    RouteStrip(route: route, large: true)
+                    if case .moving(let index) = route.position(minute: minute), index + 1 < route.legs.count {
+                        let next = route.legs[index + 1]
+                        let at = base + EpochMs(route.times()[index + 1].depart) * MINUTE
+                        LabeledContent("次は\(next.badge)", value: "\(model.hm(at))  \(next.from)")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 12)
+            } else {
+                RunClock(item: item, locked: false)
+            }
+        }
     }
 }

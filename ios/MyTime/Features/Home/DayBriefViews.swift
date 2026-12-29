@@ -173,7 +173,7 @@ struct FocusCard: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityIdentifier("dash.trip")
-        if moving {
+        if moving && left <= 3 {
             action(t.returning ? "家に着いた" : "着いた", "checkmark", .blue) { withAnimation(Motion.value) { model.tripArrived(t.key) }; feedback += 1 }
         }
     }
@@ -265,11 +265,11 @@ struct FocusCard: View {
         let task: MTTask? = { if case .task(let id)? = f.ref { return model.tasks.first { $0.id == id } }; return nil }()
         switch f.kind {
         case .running:
-            if let task { action(task.runStyle.finish, "checkmark", .green, soft: quiet(f)) { withAnimation(Motion.value) { model.finishTask(task.id) }; feedback += 1 } }
+            if let task, !task.followsClock && !task.usesRoutineScreen { action(task.runStyle.finish, "checkmark", .green, soft: quiet(f)) { withAnimation(Motion.value) { model.finishTask(task.id) }; feedback += 1 } }
         case .start, .resume:
             if let task {
-                if task.kind == .check { action("確認した", "checkmark", .blue) { withAnimation(Motion.value) { model.completeTask(task.id) }; feedback += 1 } }
-                else { action(f.kind == .resume ? "再開" : "開始", "play.fill", .blue) { model.startTask(task, router: router) } }
+                if task.kind == .check { action(task.checkActionTitle, "checkmark", .blue) { withAnimation(Motion.value) { model.completeTask(task.id) }; feedback += 1 } }
+                else if !task.followsClock { action(f.kind == .resume ? "再開" : "開始", "play.fill", .blue) { model.startTask(task, router: router) } }
             }
         case .suggest:
             if let task {
@@ -277,7 +277,7 @@ struct FocusCard: View {
                 else { action("この日に入れる", "calendar.badge.plus", .blue) { withAnimation(Motion.value) { model.placeTask(task.id, in: board.brief.slots) } } }
             }
         case .leave:
-            if case .event(let id)? = f.ref { action("出発した", "figure.walk", .orange) { withAnimation(Motion.value) { model.tripLeft(id) }; feedback += 1 } }
+            EmptyView()
         case .upcoming, .ongoing, .rest, .recap: EmptyView()
         }
     }

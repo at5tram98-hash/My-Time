@@ -30,7 +30,9 @@ final class SubRouteTests: XCTestCase {
         XCTAssertEqual(route.position(minute: 8), .moving(1))
         XCTAssertEqual(route.position(minute: 37), .arrived)
         XCTAssertEqual(route.guide(minute: 2)?.text, "上賀茂神社前で46に乗る")
-        XCTAssertEqual(route.guide(minute: 10)?.text, "北大路で降りる")
+        XCTAssertEqual(route.guide(minute: 10)?.text, "46・北大路へ")
+        XCTAssertEqual(route.guide(minute: 19)?.text, "46・北大路へ")
+        XCTAssertEqual(route.guide(minute: 20)?.text, "北大路で降りる")
         XCTAssertEqual(route.guide(minute: 24)?.text, "北大路で烏丸線に乗る")
         XCTAssertNil(route.guide(minute: 40))
     }

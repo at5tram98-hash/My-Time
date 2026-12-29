@@ -632,7 +632,7 @@ export function EditorSheet({ mode: initialMode, id, defaults, depth }: { mode: 
 
         {/* ---------------- 専用 ---------------- */}
         <div className="ed-page" hidden={page !== 'special'} data-testid="editor-page-special">
-          {v.specType && <SpecForm type={v.specType} values={v.specDetails} onChange={(d) => set('specDetails', d)} />}
+          {v.specType && <SpecForm linked={!!v.employerId} type={v.specType} values={v.specDetails} onChange={(d) => set('specDetails', d)} />}
           {v.mode === 'event' && evKind === 'class' && (
             <>
               <div className="group-header">授業</div>
