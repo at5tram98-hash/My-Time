@@ -10,6 +10,19 @@ iPhone 15 Pro を主な対象にした、ホーム画面に追加して使う予
 
 Google ログイン・同期・Drive バックアップを本番で使う設定：[`docs/setup-cloudflare-google.md`](docs/setup-cloudflare-google.md)
 
+## プロジェクトについて
+
+My Time は、予定・タスク・実績をひとつの時間軸で扱う、開発中の個人向け時間管理ソフトウェアです。授業、アルバイト、課題など、時間の決まった予定と進捗を管理したいタスクを分けて扱う設計を採用しています。
+
+- **Web / PWA:** React・TypeScript、IndexedDB（Dexie）による端末内保存。公開デモはサーバー連携なしで試せます。
+- **iOS:** SwiftUI・SwiftData によるネイティブ版。Web 版との移行ファイルを用いたデータ交換を実装しています。
+- **サーバー:** Cloudflare Workers・D1・Hono を利用する任意の同期とバックアップ機能。利用には別途設定が必要です。
+- **再現性:** 共通ドメインロジックと入力スキーマを分離し、単体・API・E2E テストを GitHub Actions で検証します。
+
+[公開デモ](https://at5tram98-hash.github.io/My-Time/) · [CI の実行履歴](https://github.com/at5tram98-hash/My-Time/actions) · [設計仕様](docs/My_Time_Claude_Code_3_Phases_Spec_v1.2.md) · [貢献ガイド](CONTRIBUTING.md) · [セキュリティ](SECURITY.md)
+
+現時点では開発・検証段階です。公開デモの端末内保存と、個別に設定したサーバー連携は区別してください。iOS 実機上のすべての動作や公開サービスの稼働を保証するものではありません。iOS の対応状況・制約は下記の資料を参照してください。
+
 ## iOS 版（SwiftUI ネイティブ・開発中）
 
 `ios/` に Xcode プロジェクトがあります（WebView ではなく SwiftUI＋SwiftData）。Web 版とは「端末間の移行ファイル」でデータをやり取りできます。
@@ -18,7 +31,8 @@ iPhone への入れ方・移行計画・機能対応表・未対応の一覧は 
 ## 起動
 
 ```bash
-pnpm install
+corepack enable     # Corepack が利用可能な場合（pnpm 10.28.0）
+pnpm install --frozen-lockfile
 pnpm dev            # http://localhost:5173（同じWi-FiのiPhoneからは表示されるIPで開く）
 pnpm build && pnpm preview   # 本番ビルドの確認（http://localhost:4173）
 ```
@@ -63,3 +77,9 @@ tests/fake-google/  E2E 用の模擬 Google（OAuth・JWKS・Drive）
 ```
 
 データはまず端末の IndexedDB に保存され、ログイン中はキューを Cloudflare Workers に送って端末間で同期します。期限削除は「その日のバックアップを Drive に保存して読み戻し確認できた日」だけ行います（[`docs/adr/0002-sync-store.md`](docs/adr/0002-sync-store.md)）。GitHub Pages 版はサーバーがないため端末内のみで動きます。
+
+## 開発への参加とライセンス
+
+不具合の再現報告、テスト改善、ドキュメントの修正などを歓迎します。手順は [CONTRIBUTING.md](CONTRIBUTING.md)、脆弱性の報告は [SECURITY.md](SECURITY.md) を確認してください。
+
+My Time のプロジェクトが権利を保有するオリジナルのソフトウェアソースコードは [MIT License](LICENSE) の下で提供します。第三者の素材・依存関係等については [NOTICE.md](NOTICE.md) の適用範囲を確認してください。
